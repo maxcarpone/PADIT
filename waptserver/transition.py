@@ -80,6 +80,26 @@ def verify_proof(certificate, uuid, signed_request):
     certificate.verify_content(hashlib.sha256(body).hexdigest(), signature)
 
 
+def enrollment_receipt(uuid, trace):
+    return dict(uuid=uuid, transition_id=trace['transition_id'],
+                state=trace['state'], expires_at=trace.get('expires_at'), server_now=int(time.time()))
+
+
+def transition_status(trace, uuid, requested_id, challenge, now=None):
+    now = int(time.time()) if now is None else now
+    result = dict(uuid=uuid, transition_id=transition_id(requested_id), challenge=challenge,
+                  state='unknown', expires_at=None, server_now=now)
+    if not trace or trace['transition_id'] != result['transition_id']:
+        return result
+    result['state'] = trace['state']
+    result['expires_at'] = trace.get('expires_at')
+    if result['state'] == 'provisional' and not protection_active(trace, now):
+        result['state'] = 'expired'
+    if result['state'] == 'confirmed':
+        result['transition_confirmation'] = trace.get('confirmation_evidence')
+    return result
+
+
 def protect_enrollment(current, requested, now):
     if current is None:
         return requested
@@ -109,7 +129,6 @@ def confirm_trace(current, received_id, version, now=None):
         raise ValueError('Provisional transition expired')
     confirmed = dict(current, state='confirmed',
                      confirmed_at=datetime.datetime.utcfromtimestamp(now).strftime('%Y-%m-%dT%H:%M:%SZ'))
-    confirmed.pop('expires_at', None)
     confirmed.pop('last_confirmed', None)
     return confirmed
 
@@ -156,6 +175,8 @@ def transition_nonce(data):
     sections = [data.get(name) for name in SECTIONS]
     present = [isinstance(section, dict) and NONCE_FIELD in section for section in sections]
     if not any(present):
+        if 'transition_id' in data:
+            raise ValueError('Transition inventory requires a confirmation nonce')
         return None
     if not all(present):
         raise ValueError('Transition inventory requires both confirmation sections')

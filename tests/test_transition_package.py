@@ -174,7 +174,7 @@ class TransitionPackageTest(unittest.TestCase):
             self.assertEqual(transition['schema_version'], 2)
             self.assertEqual(set(transition['components_sha256']), {
                 'waptagent.exe', 'waptagent.sha256', 'patchs/wapttransition.exe',
-                'padit_transition_confirmation.py', 'certificates/https.pem', 'certificates/packages.pem', 'signer-policy.json'})
+                'padit_transition_confirmation.py', 'certificates/https.pem', 'certificates/packages.pem', 'signer-policy.json', 'setup.py'})
             for name, digest in transition['components_sha256'].items():
                 self.assertEqual(hashlib.sha256(package.read(name)).hexdigest(), digest)
             namespace = {}
@@ -248,7 +248,7 @@ class TransitionPackageTest(unittest.TestCase):
                         raise RuntimeError('fixture preparation failed')
                     if native:
                         return invoke('stage', directory, digest)
-                    shutil.copytree(directory, payload, ignore=shutil.ignore_patterns('WAPT', 'setup.py'))
+                    shutil.copytree(directory, payload, ignore=shutil.ignore_patterns('WAPT'))
                     return payload
 
                 def record(self, image, snapshot, digest):

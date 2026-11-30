@@ -1175,6 +1175,139 @@ begin
   end;
 end;
 
+procedure TestM3AFinalization(const Root, Service: UnicodeString; FailStart: Boolean);
+var
+  Store: TTransitionStore;
+  Data: TJSONObject;
+  Receipt, Intent, Manifest, Nonce, Hashes, ID, Key, DB: UTF8String;
+  Path: UnicodeString;
+  Port: Integer;
+  H: THandle;
+
+  procedure PutProtected(const FileName: UnicodeString; const Value: UTF8String);
+  begin
+    H := OpenStorageFile(FileName, GENERIC_WRITE, 0, CREATE_ALWAYS);
+    Check(H <> INVALID_HANDLE_VALUE, 'Cannot open protected fixture output');
+    try
+      if Value <> '' then Check(FileWrite(H, Value[1], Length(Value)) = Length(Value), 'Cannot write fixture output');
+      Check(FlushFileBuffers(H), 'Cannot flush fixture output');
+    finally
+      CloseHandle(H);
+    end;
+  end;
+
+  procedure ExpectPrecomplete;
+  begin
+    try
+      Store.Advance(tsCompleted);
+      raise Exception.Create('Premature completion was accepted');
+    except
+      on E: ETransitionState do Check(Pos('confirmation', E.Message) > 0, E.Message);
+    end;
+  end;
+
+begin
+  Store := TTransitionStore.Create(Root + '\transition');
+  try
+    SeedPrepared(Store, Root);
+    Check(Store.RunBackup(Service), 'Cannot prepare M3A backup');
+    Check(Store.Advance(tsInstalling) and Store.Advance(tsVerifying), 'Cannot reach fixture VERIFYING');
+    ExpectPrecomplete;
+    Manifest := ReadText(Store.RootDirectory + 'backup\manifest.json');
+    Key := ReadText(Root + '\agent\private\machine.pem');
+    DB := ReadText(Root + '\custom-' + UnicodeString(#$6F22) + '\waptdb.sqlite');
+    Path := Store.RootDirectory + 'staging\remote_confirmation.receipt';
+    Data := TJSONObject(GetJSON(ReadText(Store.RootDirectory + 'state.json')));
+    try
+      ID := LowerCase(Copy(Data.Strings['transition_id'],2,36));
+      Data.Add('enrollment', GetJSON('{"status":"provisional","expires_at":2000000000}'));
+      Data.Add('remote_confirmation', GetJSON('{"status":"pending"}'));
+      WriteText(Store.RootDirectory + 'state.json', Data.FormatJSON);
+    finally
+      Data.Free;
+    end;
+    Nonce := StringOfChar('a', 32);
+    Hashes := '{"host_info":"' + StringOfChar('b', 64) + '","wapt_status":"' + StringOfChar('c', 64) + '"}';
+    Intent := '{"nonce":"' + Nonce + '","inventory_sha256":' + Hashes + '}';
+    PutProtected(Path + '.intent', Intent);
+    PutProtected(Path, '');
+    FreeAndNil(Store);
+    Store := TTransitionStore.Create(Root + '\transition');
+    CheckStorageFile(Path + '.intent');
+    Check(ReadText(Path + '.intent') = Intent, 'Pre-send fixture intent did not survive reopening');
+    Check(not Store.ConsumeFixtureRemoteReceipt, 'Missing receipt was accepted');
+    PutProtected(Path, '{"nonce":');
+    Check(not Store.ConsumeFixtureRemoteReceipt, 'Incomplete receipt was accepted');
+    Receipt := '{"uuid":"fixture-id","transition_id":"' + ID + '","confirmed_at":"2026-11-30T00:00:00Z",'+
+      '"nonce":"' + Nonce + '","inventory_sha256":' + Hashes + '}';
+    PutProtected(Path, StringReplace(Receipt, 'fixture-id', 'different-id', []));
+    try
+      Store.ConsumeFixtureRemoteReceipt;
+      raise Exception.Create('Incoherent receipt was accepted');
+    except
+      on E: ETransitionState do Check(Pos('identity differs', E.Message) > 0, E.Message);
+    end;
+    Check(Store.ReadState = tsVerifying, 'Invalid receipt advanced state');
+    PutProtected(Path, Receipt);
+    FreeAndNil(Store);
+    Store := TTransitionStore.Create(Root + '\transition');
+    PutProtected(Path, StringReplace(Receipt, '2026-11-30T00:00:00Z', '2026-02-30T00:00:00Z', []));
+    try
+      Store.ConsumeFixtureRemoteReceipt;
+      raise Exception.Create('Invalid calendar date was accepted');
+    except
+      on E: ETransitionState do Check(Pos('Invalid signed inventory', E.Message) > 0, E.Message);
+    end;
+    if FailStart then
+      PutProtected(Path, StringReplace(Receipt, '2026-11-30T00:00:00Z', '2026-11-30T00:00:00.123Z', []))
+    else PutProtected(Path, Receipt);
+    Check(Store.ConsumeFixtureRemoteReceipt, 'Valid receipt was not recovered');
+    FreeAndNil(Store);
+    Store := TTransitionStore.Create(Root + '\transition');
+    Check(Store.ReadState = tsVerifying, 'Persisted confirmation could not be reopened');
+    ExpectPrecomplete;
+    try
+      Store.Advance(tsRollingBack);
+      raise Exception.Create('Inconsistent transition to ROLLING_BACK allowed');
+    except
+      on E: ETransitionState do Check(Pos('pending or verified', E.Message) > 0, E.Message);
+    end;
+    try
+      Store.RunRollback(nil, nil, Service);
+      raise Exception.Create('Inconsistent restoration allowed');
+    except
+      on E: ETransitionState do Check(Pos('pending or verified', E.Message) > 0, E.Message);
+    end;
+    Check(TryStrToInt(ParamStr(4), Port) and (Port > 0) and (Port <= 65535), 'Invalid fixture port');
+    WriteText(ExtractFileDir(Root) + '\busy-queue', '1');
+    PutProtected(Store.RootDirectory + 'staging\fixture-task', 'simulated relay');
+    if FailStart then
+    begin
+      try
+        Store.FinishFixtureActivation(Service + '_missing', Port);
+        raise Exception.Create('Missing service activation accepted');
+      except
+        on E: ETransitionBackup do Check(Pos('service is unavailable', E.Message) > 0, E.Message);
+      end;
+      Check(Store.ReadState = tsVerifying, 'Failed activation advanced state');
+      Check(FileExists(Store.RootDirectory + 'staging\fixture-task'), 'Failed activation removed simulated task');
+    end
+    else
+    begin
+      Check(Store.FinishFixtureActivation(Service, Port), 'Fixture activation failed');
+      Check(Store.ReadState = tsCompleted, 'Activation did not complete');
+      Check(Windows.DeleteFileW(PWideChar(Store.RootDirectory + 'staging\fixture-task')), 'Cannot simulate terminal task cleanup');
+      Check(BackupServiceState(Service) = SERVICE_RUNNING, 'Completed fixture service stopped');
+    end;
+    Check(ReadText(Store.RootDirectory + 'backup\manifest.json') = Manifest, 'Backup manifest changed');
+    Check(ReadText(Root + '\agent\private\machine.pem') = Key, 'Fixture identity changed');
+    Check(ReadText(Root + '\custom-' + UnicodeString(#$6F22) + '\waptdb.sqlite') = DB, 'Fixture SQLite changed');
+  finally
+    if FileExists(ExtractFileDir(Root) + '\busy-queue') then Windows.DeleteFileW(PWideChar(ExtractFileDir(Root) + '\busy-queue'));
+    Store.Free;
+  end;
+end;
+
 procedure MakeHugeSparse(const FileName: UnicodeString);
 const
   SetSparse = $000900C4;
@@ -1209,6 +1342,7 @@ begin
       Root := UnicodeString(ParamStr(2));
       Service := UnicodeString(ParamStr(3));
       if Mode = 'setup-arguments' then TestSetupArguments
+      else if (Mode = 'm3a-ok') or (Mode = 'm3a-start-fail') then TestM3AFinalization(Root, Service, Mode = 'm3a-start-fail')
       else if Mode = 'l4-guards' then TestL4Guards
       else if Mode = 'l3-routing' then TestL3Routing
       else if (Mode = 'l3-backup-interrupted') or (Mode = 'l3-pending') or

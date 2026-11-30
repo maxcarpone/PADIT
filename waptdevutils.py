@@ -614,9 +614,11 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
         helper = 'padit_transition_confirmation.py'
         shutil.copyfile(os.path.join(os.path.dirname(__file__), 'templates', helper),
                         os.path.join(sources, helper))
+        shutil.copyfile(os.path.join(os.path.dirname(__file__), 'templates',
+            'padit_transition_setup.py'), os.path.join(sources, 'setup.py'))
         transition['components_sha256'] = dict((name, sha256_for_file(os.path.join(sources, *name.split('/'))))
             for name in ('waptagent.exe', 'patchs/wapttransition.exe', helper,
-                         'certificates/https.pem', 'certificates/packages.pem', 'waptagent.sha256', 'signer-policy.json'))
+                         'certificates/https.pem', 'certificates/packages.pem', 'waptagent.sha256', 'signer-policy.json', 'setup.py'))
         if (transition['components_sha256']['waptagent.exe'] != agent_sha256 or
                 transition['components_sha256']['patchs/wapttransition.exe'] != engine_sha256):
             raise RuntimeError('An Authenticode-verified executable changed during package assembly')
@@ -624,8 +626,6 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
         with open(os.path.join(sources, 'transition.json'), 'w') as output:
             json.dump(transition, output, indent=2, sort_keys=True)
             output.write('\n')
-        shutil.copyfile(os.path.join(os.path.dirname(__file__), 'templates',
-            'padit_transition_setup.py'), os.path.join(sources, 'setup.py'))
 
         entry = PackageEntry(package='%s-padit-transition' % prefix,
                              architecture='all', section='base', target_os='windows',

@@ -8,7 +8,7 @@ uses Windows, SysUtils, transitionsecurity;
 
 type
   EHandoff = class(Exception);
-  TPayloadLocks = array[0..7] of THandle;
+  TPayloadLocks = array[0..8] of THandle;
 
 procedure StagePayload(const SourceDir, Destination: UnicodeString; const ManifestDigest: string);
 procedure ReleasePayload(var Locks: TPayloadLocks);
@@ -23,9 +23,9 @@ implementation
 uses Classes, fpjson, jsonparser, jsonscanner, transitionstorage;
 
 const
-  Components: array[0..6] of UnicodeString = ('waptagent.exe', 'patchs/wapttransition.exe',
+  Components: array[0..7] of UnicodeString = ('waptagent.exe', 'patchs/wapttransition.exe',
     'padit_transition_confirmation.py', 'certificates/https.pem', 'certificates/packages.pem',
-    'waptagent.sha256', 'signer-policy.json');
+    'waptagent.sha256', 'signer-policy.json', 'setup.py');
   QueryLimited = $1000;
 
 procedure Require(Condition: Boolean; const MessageText: string);
@@ -83,7 +83,7 @@ begin
     (Data.Find('schema_version').AsJSON = '2') and (Data.Find('deployable', jtBoolean) <> nil) and
     not Data.Booleans['deployable'], 'Unsupported transition contract');
   Result := TJSONObject(Data.Find('components_sha256', jtObject));
-  Require((Result <> nil) and (Result.Count = Length(Components)), 'Invalid transition component list');
+  Require((Result <> nil) and (Result.Count in [Length(Components) - 1, Length(Components)]), 'Invalid transition component list');
 end;
 
 procedure ReleasePayload(var Locks: TPayloadLocks);
@@ -117,6 +117,8 @@ begin
       for I := Low(Components) to High(Components) do
       begin
         Name := Components[I];
+        if (Name = 'setup.py') and (Hashes.Count = Length(Components) - 1) and
+          (Hashes.Find('setup.py') = nil) then Continue;
         Locks[I + 1] := FileHandle(Root + UTF8Decode(StringReplace(UTF8Encode(Name), '/', '\', [rfReplaceAll])), True);
         Require(FileSHA256(Locks[I + 1]) = Hashes.Get(UTF8Encode(Name), ''),
           'Staged component SHA256 mismatch');
@@ -214,7 +216,8 @@ begin
   try
     Hashes := ComponentHashes(Data);
     for Name in Components do
-      CopyVerified(Name, Hashes.Get(UTF8Encode(Name), ''), Int64(2)*1024*1024*1024);
+      if (Name <> 'setup.py') or (Hashes.Find('setup.py') <> nil) then
+        CopyVerified(Name, Hashes.Get(UTF8Encode(Name), ''), Int64(2)*1024*1024*1024);
   finally
     Data.Free;
   end;

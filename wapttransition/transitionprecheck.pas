@@ -42,7 +42,7 @@ procedure TakeControlOfHistoricalService(Service: THistoricalService; InitialSta
 function RegistryValue(const Key, Name: UnicodeString; View: DWORD; out Value: UnicodeString): Boolean;
 function ResolvePath(const Path, Base: UnicodeString): UnicodeString;
 function ReadDocument(const Path: UnicodeString): UTF8String;
-procedure CheckTaskStatus(const JSON: UTF8String; PreparationTask: Integer = 0);
+procedure CheckTaskStatus(const JSON: UTF8String; PreparationTask: Integer = 0; AllowActivity: Boolean = False);
 function NormalURL(const URL: UTF8String): UTF8String;
 function HistoricalCommunityVersion(const AgentPath, RegisteredEdition: UnicodeString): UTF8String;
 function InspectLocalAgent(const InstallDir, ConfigPath, WorkingDir,
@@ -54,6 +54,7 @@ function InspectLocalAgent(const InstallDir, ConfigPath, WorkingDir,
 function FileSizeRequired(const Path: UnicodeString; const Diagnostic: string): QWord;
 function WaptExitIsActive: Boolean;
 procedure RequireRollbackProcessesIdle;
+procedure WaitForOperationalWapt(const Service: UnicodeString; Port: Integer);
 procedure RequireWaptIdle(Port: Integer; ServiceState: DWORD);
 function RunLocalPrecheck(Store: TTransitionStore; const PackageDir: UnicodeString;
   out Metadata: TLocalMetadata): Boolean;
@@ -61,7 +62,8 @@ function RunLocalPrecheck(Store: TTransitionStore; const PackageDir: UnicodeStri
 function OpenVerifiedInstaller(const PackageDir: UnicodeString; const Metadata: TLocalMetadata;
   const Policy: TTransitionSignerPolicy; out RepositoryURL: UTF8String; out Bundle: RawByteString; const ApprovedDigest: string = ''): THandle;
 procedure CheckInstalledCutover(const Metadata: TLocalMetadata; const RepositoryURL: UTF8String;
-  const HTTPSPath, PackageCAPath: UnicodeString; const HTTPSBundle, PackageBundle: RawByteString);
+  const HTTPSPath, PackageCAPath: UnicodeString; const HTTPSBundle, PackageBundle: RawByteString;
+  Operational: Boolean = False);
 procedure CheckPayload(const PackageDir: UnicodeString; Installer: THandle;
   const Metadata: TLocalMetadata; out RepositoryURL: UTF8String; out Bundle: RawByteString; const ApprovedDigest: string = '');
 procedure CheckTransitionSecurity(const PackageDir: UnicodeString;
@@ -222,7 +224,7 @@ begin
   end;
 end;
 
-procedure CheckTaskStatus(const JSON: UTF8String; PreparationTask: Integer);
+procedure CheckTaskStatus(const JSON: UTF8String; PreparationTask: Integer; AllowActivity: Boolean);
 var
   Data: TJSONObject;
   Running, Pending, RunningId, RunningClass: TJSONData;
@@ -233,6 +235,7 @@ begin
     Pending := Data.Find('pending', jtArray);
     Require((Running <> nil) and (Pending <> nil) and
       (Running.JSONType in [jtNull, jtObject]), 'Invalid local WAPT task status');
+    if AllowActivity then Exit;
     if Pending.Count <> 0 then raise EWaptTasksBusy.Create('Local WAPT tasks are pending');
     if Running.JSONType = jtObject then
     begin
@@ -250,7 +253,7 @@ begin
   end;
 end;
 
-procedure CheckRunningService(Port, PreparationTask: Integer; Deadline: QWord = 0);
+procedure CheckRunningService(Port, PreparationTask: Integer; Deadline: QWord = 0; AllowActivity: Boolean = False);
 var
   Session, Connection, Request: HINTERNET;
   Status, Size, ReadCount, Mode: DWORD;
@@ -285,7 +288,7 @@ begin
           SetString(Part, PAnsiChar(@Buffer[0]), ReadCount);
           Data := Data + Part;
         until ReadCount = 0;
-        CheckTaskStatus(Data, PreparationTask);
+        CheckTaskStatus(Data, PreparationTask, AllowActivity);
       finally
         WinHttpCloseHandle(Request);
       end;
@@ -678,6 +681,27 @@ begin
   CheckCommandLineAgent(0, True);
 end;
 
+procedure WaitForOperationalWapt(const Service: UnicodeString; Port: Integer);
+var
+  Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 15000;
+  repeat
+    try
+      Require(BackupServiceState(Service) = SERVICE_RUNNING, 'PADIT service is not running');
+      CheckRunningService(Port, 0, Deadline, True);
+      Require(BackupServiceState(Service) = SERVICE_RUNNING, 'PADIT service exited during readiness check');
+      Exit;
+    except
+      on E: ELocalPrecheck do
+      begin
+        if GetTickCount64 >= Deadline then raise;
+        Sleep(250);
+      end;
+    end;
+  until False;
+end;
+
 procedure RequireWaptIdle(Port: Integer; ServiceState: DWORD);
 begin
   Require(ServiceState in [SERVICE_RUNNING, SERVICE_STOPPED], 'WAPT service is missing or not stable');
@@ -873,15 +897,21 @@ begin
 end;
 
 procedure CheckInstalledCutover(const Metadata: TLocalMetadata; const RepositoryURL: UTF8String;
-  const HTTPSPath, PackageCAPath: UnicodeString; const HTTPSBundle, PackageBundle: RawByteString);
+  const HTTPSPath, PackageCAPath: UnicodeString; const HTTPSBundle, PackageBundle: RawByteString;
+  Operational: Boolean);
 var
   Config: TStringList;
   Ini: TMemIniFile;
   Community: Boolean;
   Forced: UTF8String;
 begin
-  Require(ServiceStatus('WAPTService') = SERVICE_STOPPED, 'WAPTService must remain stopped before local verification');
-  RequireRollbackProcessesIdle;
+  if Operational then
+    Require(ServiceStatus('WAPTService') = SERVICE_RUNNING, 'PADIT service is not operational')
+  else
+  begin
+    Require(ServiceStatus('WAPTService') = SERVICE_STOPPED, 'WAPTService must remain stopped before local verification');
+    RequireRollbackProcessesIdle;
+  end;
   Require(AgentVersion(IncludeTrailingPathDelimiter(UTF8Decode(Metadata.InstallDir)) + 'wapt-get.exe',
     Community) = Metadata.TargetVersion, 'Unexpected installed PADIT version');
   Config := TStringList.Create;
@@ -901,7 +931,7 @@ begin
     Ini.Free;
     Config.Free;
   end;
-  VerifyBackupDatabase(UTF8Decode(Metadata.DatabasePath));
+  if not Operational then VerifyBackupDatabase(UTF8Decode(Metadata.DatabasePath));
   CheckHistoricalIdentity(UTF8Decode(Metadata.CertificatePath), UTF8Decode(Metadata.KeyPath), Metadata.UUID);
 end;
 

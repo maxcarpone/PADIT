@@ -28,6 +28,222 @@ class ConfirmationTest(unittest.TestCase):
     def prepare(self):
         return confirmation.prepare_inventory(self.inventory, 'fixture-id', '1.8.3.7766', TRANSITION_ID)
 
+    def test_provisional_enrollment_bridge(self):
+        import shutil
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        original_path = sys.path[:]
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), original_path))
+        self.addCleanup(sys.modules.pop, 'padit_verified_snapshot', None)
+        state_path = os.path.join(root, 'state.json')
+        receipt = os.path.join(root, 'receipt')
+        with open(os.path.join(root, 'setup.py'), 'wb') as stream:
+            stream.write("def verify_installed_snapshot(config, install, work, uuid, mode):\n"
+                         "    if uuid != 'fixture-id' or mode != 'configured':\n"
+                         "        raise RuntimeError('Invalid local fixture identity')\n"
+                         "    return {'hostname': 'fixture.test'}\n")
+        state = dict(state='VERIFYING', enrollment=dict(status='pending'), transition_id=TRANSITION_ID,
+            host=dict(uuid='fixture-id', identification_mode='configured'),
+            target=dict(url='https://fixture.test', agent_version='1.8.3.7766'),
+            source=dict(url='https://source.test', agent_version='1.8.2.7393',
+                        install_dir=root, config_path='ini', key_path='key', certificate_path='cert'))
+        calls = []
+        mode = ['ok']
+        saved = [None]
+        now = int(time.time())
+        class Certificate(object):
+            def as_pem(self):
+                return 'fixture PEM'
+
+        self.addCleanup(setattr, confirmation, '_load_identity', confirmation._load_identity)
+        self.addCleanup(setattr, confirmation, '_signed_post', confirmation._signed_post)
+        confirmation._load_identity = lambda *args: (Certificate(), object())
+
+        def post(target, ca_path, cert, key, endpoint, data, timeout):
+            calls.append(endpoint)
+            self.assertEqual(endpoint, '/transition/enroll')
+            self.assertEqual(target, state['target']['url'])
+            self.assertEqual(json.loads(data)['host_info']['computer_fqdn'], 'fixture.test')
+            if mode[0] == 'uncertain':
+                raise confirmation.ConfirmationError('transport interrupted')
+            if mode[0] == 'refused':
+                return {'success': False}
+            request = server.enrollment_trace(json.loads(data)['transition'])
+            saved[0] = server.protect_enrollment(saved[0], request, now)
+            result = server.enrollment_receipt('fixture-id', saved[0])
+            if mode[0] == 'invalid':
+                result.pop('expires_at')
+            if mode[0] == 'invalid-expiry':
+                result['expires_at'] = True
+            return {'success': True, 'result': result}
+
+        confirmation._signed_post = post
+
+        def invoke():
+            with open(state_path, 'wb') as stream:
+                json.dump(state, stream)
+            with open(receipt, 'wb'):
+                pass
+            confirmation._run_local_enrollment(state_path, receipt, root, root)
+
+        invoke()
+        with open(receipt, 'rb') as stream:
+            self.assertEqual(json.load(stream), dict(transition_id=TRANSITION_ID, uuid='fixture-id',
+                                                    expires_at=saved[0]['expires_at']))
+        expiry = saved[0]['expires_at']
+        self.assertEqual(server.protect_enrollment(saved[0], dict(saved[0], expires_at=expiry + 60),
+                                                   now + 60)['expires_at'], expiry)
+        for mode[0] in ('refused', 'invalid', 'invalid-expiry', 'uncertain'):
+            self.assertRaises(confirmation.ConfirmationError, invoke)
+            self.assertEqual(os.path.getsize(receipt), 0)
+        count = len(calls)
+        state['host']['identification_mode'] = 'fqdn'
+        self.assertRaisesRegexp(RuntimeError, 'Invalid local fixture identity', invoke)
+        self.assertEqual(len(calls), count)
+        with open(state_path, 'rb') as stream:
+            actual = json.load(stream)
+        self.assertEqual(actual['state'], 'VERIFYING')
+        self.assertEqual(actual['enrollment'], {'status': 'pending'})
+
+    def test_signed_inventory_confirmation_bridge(self):
+        import hashlib
+        import shutil
+        from waptcrypto import SSLPrivateKey
+
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        previous_path = sys.path[:]
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), previous_path))
+        self.addCleanup(sys.modules.pop, 'padit_verified_snapshot', None)
+        old_helpers = sys.modules.get('setuphelpers')
+        if old_helpers is None:
+            self.addCleanup(sys.modules.pop, 'setuphelpers', None)
+        else:
+            self.addCleanup(sys.modules.__setitem__, 'setuphelpers', old_helpers)
+        helpers = types.ModuleType('setuphelpers')
+        helpers.get_file_properties = lambda path: {'FileVersion': '1.8.3.7766'}
+        helpers.host_info = lambda: {'computer_fqdn': 'unused.test'}
+        sys.modules['setuphelpers'] = helpers
+
+        key = SSLPrivateKey().create()
+        cert = key.build_sign_certificate(cn='fixture-id')
+        self.addCleanup(setattr, confirmation, '_load_identity', confirmation._load_identity)
+        self.addCleanup(setattr, confirmation, '_signed_post', confirmation._signed_post)
+        confirmation._load_identity = lambda *args: (cert, key)
+        with open(os.path.join(root, 'setup.py'), 'wb') as stream:
+            stream.write("def verify_installed_snapshot(config, install, work, uuid, mode):\n"
+                         "    if mode != 'configured': raise RuntimeError('Invalid fixture mode')\n"
+                         "    return {'uuid': uuid, 'hostname': 'historical.test'}\n")
+        state = dict(state='VERIFYING', transition_id=TRANSITION_ID,
+            enrollment=dict(status='provisional', expires_at=int(time.time()) + 3600),
+            remote_confirmation=dict(status='pending'),
+            host=dict(uuid='fixture-id', identification_mode='configured'),
+            target=dict(url='https://fixture.test', agent_version='1.8.3.7766'),
+            source=dict(install_dir=root, config_path='ini', key_path='key', certificate_path='cert'))
+        mode = ['ok']
+        confirmed = []
+        calls = []
+
+        def post(target, ca_path, supplied_cert, signing_key, endpoint, data, timeout):
+            self.assertEqual(endpoint, '/update_host')
+            calls.append(endpoint)
+            signed = json.loads(data)
+            self.assertEqual(signed['host_info']['computer_fqdn'], 'historical.test')
+            signature = signing_key.sign_content(hashlib.sha256(data).hexdigest())
+            if mode[0] == 'signature':
+                signature = 'invalid'
+            if mode[0] in ('nonce-absent', 'nonce-different'):
+                for section in ('host_info', 'wapt_status'):
+                    signed[section].pop(server.NONCE_FIELD)
+                if mode[0] == 'nonce-different':
+                    signed['host_info'][server.NONCE_FIELD] = 'a' * 32
+                    signed['wapt_status'][server.NONCE_FIELD] = 'b' * 32
+            try:
+                server.verify_proof(supplied_cert, signed['uuid'], (data, signature))
+                nonce = server.transition_nonce(signed)
+            except Exception:
+                return {'success': False}
+            if mode[0] == 'refused':
+                return {'success': False}
+            readback = server.inventory_readback(signed, signed, nonce)
+            readback.update(transition_id=TRANSITION_ID, confirmed_at='2026-11-30T12:00:00Z')
+            confirmed.append(readback.copy())
+            if mode[0] == 'interrupted':
+                raise confirmation.ConfirmationError('Response lost after confirmation')
+            if mode[0] == 'uuid':
+                readback['uuid'] = 'other-id'
+            if mode[0] == 'transition':
+                readback['transition_id'] = '12345678-1234-4321-8765-123456789abb'
+            if mode[0] == 'bad-receipt':
+                readback['inventory_sha256']['host_info'] = '0' * 64
+            return {'success': True, 'result': {'uuid': signed['uuid'], 'transition_confirmation': readback}}
+
+        confirmation._signed_post = post
+        state_path = os.path.join(root, 'state.json')
+        receipt_path = os.path.join(root, 'receipt')
+
+        def invoke():
+            with open(state_path, 'wb') as stream:
+                json.dump(state, stream)
+            with open(receipt_path, 'wb'):
+                pass
+            confirmation._run_local_enrollment(state_path, receipt_path, root, root, confirm=True)
+
+        invoke()
+        with open(receipt_path, 'rb') as stream:
+            receipt = json.load(stream)
+        self.assertEqual(receipt, confirmed[-1])
+        for mode[0] in ('nonce-absent', 'nonce-different', 'signature', 'uuid', 'transition',
+                        'refused', 'bad-receipt', 'interrupted'):
+            self.assertRaises(confirmation.ConfirmationError, invoke)
+            self.assertEqual(os.path.getsize(receipt_path), 0, mode[0])
+        with open(state_path, 'rb') as stream:
+            persisted = json.load(stream)
+        self.assertEqual(persisted['state'], 'VERIFYING')
+        self.assertEqual(persisted['remote_confirmation'], {'status': 'pending'})
+        before = len(calls)
+        helpers.get_file_properties = lambda path: {'FileVersion': '1.8.3.9999'}
+        self.assertRaises(confirmation.ConfirmationError, invoke)
+        self.assertEqual(len(calls), before)
+
+    def test_transition_reconciliation_receipts(self):
+        now = 1796040000
+        host = 'fixture-id'
+        challenge = 'b' * 32
+        intent = dict(nonce='a' * 32, inventory_sha256={'host_info': '1' * 64, 'wapt_status': '2' * 64})
+        trace = dict(transition_id=TRANSITION_ID, state='provisional', issued_at=now-86340, expires_at=now+60)
+        provisional = server.transition_status(trace, host, TRANSITION_ID, challenge, now)
+        self.assertEqual(confirmation.recover_transition_receipt(provisional, host, TRANSITION_ID)['expires_at'],
+                         now+60)
+        expired = server.transition_status(trace, host, TRANSITION_ID, challenge, now+60)
+        self.assertRaises(confirmation.ConfirmationExpired, confirmation.recover_transition_receipt,
+                          expired, host, TRANSITION_ID)
+        unknown = server.transition_status(None, host, TRANSITION_ID, challenge, now)
+        self.assertRaises(confirmation.ConfirmationError, confirmation.recover_transition_receipt,
+                          unknown, host, TRANSITION_ID)
+        self.assertRaises(confirmation.ConfirmationError, confirmation.recover_transition_receipt,
+                          provisional, host, TRANSITION_ID, intent)
+        evidence = dict(intent, uuid=host, transition_id=TRANSITION_ID, confirmed_at='2026-11-30T12:00:00Z')
+        trace.update(state='confirmed', confirmation_evidence=evidence)
+        confirmed = server.transition_status(trace, host, TRANSITION_ID, challenge, now+86400)
+        self.assertEqual(confirmation.recover_transition_receipt(confirmed, host, TRANSITION_ID, intent),
+                         evidence)
+        self.assertRaises(confirmation.ConfirmationError, confirmation.recover_transition_receipt,
+                          confirmed, host, TRANSITION_ID, dict(intent, nonce='c' * 32))
+        self.assertEqual(trace['expires_at'], now+60)
+
+        self.addCleanup(setattr, confirmation, '_load_identity', confirmation._load_identity)
+        self.addCleanup(setattr, confirmation, '_signed_post', confirmation._signed_post)
+        confirmation._load_identity = lambda *args: (None, None)
+
+        def unavailable(target, ca, cert, key, endpoint, data, timeout):
+            self.assertEqual(endpoint, '/transition/status')
+            raise confirmation.ConfirmationError('Fixture transport unavailable')
+
+        confirmation._signed_post = unavailable
+        self.assertRaisesRegexp(confirmation.ConfirmationError, 'unavailable',
+            confirmation._read_status, 'https://fixture.invalid', 'ca', 'key', 'cert', host, TRANSITION_ID)
+
     def test_same_version_requires_new_inventory(self):
         first, old, old_nonce = self.prepare()
         second, current, nonce = self.prepare()
@@ -248,7 +464,8 @@ class ConfirmationTest(unittest.TestCase):
                     trace = server.enrollment_trace(data['transition'])
                     fixture.assertEqual(data['host_certificate'], 'fixture certificate')
                     return Response(200, {'success': True, 'result': {
-                        'uuid': 'fixture-id', 'transition_id': trace['transition_id']}})
+                        'uuid': 'fixture-id', 'transition_id': trace['transition_id'],
+                        'state': 'provisional', 'expires_at': trace['expires_at']}})
                 return Response(200, {'success': True, 'result': {
                     'uuid': 'fixture-id', 'transition_confirmation':
                     dict(server.inventory_readback(data, data, server.transition_nonce(data)),

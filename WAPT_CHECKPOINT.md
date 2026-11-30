@@ -3362,6 +3362,78 @@ Qualification intégrale réalisée par Max et ChatGPT sur waptworm, Debian 12 e
 - Restent à qualifier sur VM dédiée le paquet avec signatures PADIT réelles et WAPT historique, les deux modes du Planificateur sous SYSTEM, l'arrêt et la reprise du service historique, l'inventaire exact des ajouts de l'installateur, la conservation de l'identité et de SQLite après installation, ainsi que les interruptions et retours arrière réels. Windows 7 SP1 et Server 2012 R2 restent à qualifier. La confirmation serveur relève du prochain lot 2F.2C.
 - Le hook de production demeure verrouillé. Les entrées natives publiques ne déclenchent pas la sauvegarde ni l'installation. Paquet NON DÉPLOYABLE, publication interdite.
 
+### W109-126-M1 — Enregistrement provisoire du serveur cible
+
+- Acquis conservés sans nouvelle exécution : L1 1/1, L2 8/8, L3 4/4 et qualification PostgreSQL réelle du lot 2F.1.
+- Depuis VERIFYING, l'orchestrateur verrouille et revérifie le contenu approuvé. Il compare la clé et le certificat installés à la sauvegarde historique vérifiée. Le collecteur signé est inclus dans le contenu préparé et contrôle SQLite en lecture seule, l'UUID et le mode historique d'identification avant le POST signé vers /transition/enroll sur HTTPS authentifié.
+- Le serveur retourne l'état et expires_at du même enregistrement protégé, y compris lors d'un rejeu. L'état local persiste pending avant l'appel puis provisional et l'échéance du serveur après validation du reçu. Une réponse incertaine garde pending sans rejeu ni restauration automatiques. Une échéance expirée est refusée. Aucun passage à COMPLETED.
+- Test de fixture Python M1 PASS et compilation Windows x86 PASS. Restent à qualifier le lancement du runtime PADIT installé, la persistance NTFS intégrée et les échanges avec un serveur de qualification. Le nonce et l'inventaire signé existants restent réservés à la confirmation définitive. La reprise complète appartient aux prochains sous-lots.
+- Hook de production toujours verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-M2 — Confirmation par inventaire signé
+
+- Depuis VERIFYING et après reçu provisoire, le runtime installé vérifie à nouveau l'identité en lecture seule et collecte host_info et la version PE pour wapt_status. Les deux sections portent le même nonce. Le POST signé passe par le canal HTTPS authentifié existant vers /update_host.
+- Le serveur refuse un identifiant de transition sans nonce. La confirmation transactionnelle existante relit les sections enregistrées pour produire les empreintes. Le client exige le nonce, les empreintes, l'UUID, l'identifiant de transition et l'horodatage. Le reçu validé est persisté séparément de l'enregistrement provisoire.
+- Une demande sans reçu exploitable laisse remote_confirmation à pending et bloque rejeu et restauration automatiques. Le marqueur et les données de récupération sont conservés. La réconciliation après interruption et la gestion globale de l'expiration relèvent de M3.
+- Banc M2 PASS avec signature cryptographique sur clé de fixture et transport simulé. Compilation Windows x86 PASS. VERIFYING est conservé après le reçu distant. Le démarrage opérationnel et la vérification finale du service doivent être raccordés et qualifiés avant COMPLETED. Le parcours intégré avec runtime installé, NTFS et serveur de qualification reste à tester.
+- Hook toujours verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-M3 — Réconciliation et finalisation locale
+
+- Nouveau contrat POST /transition/status en lecture seule. Corps signé avec UUID, identifiant de transition et challenge, transport HTTPS avec CA approuvée. Le serveur exige la preuve de possession de la clé déjà enregistrée sur une fiche unique, sous le verrou transactionnel UUID. Il retourne le challenge, l'heure serveur et l'état unknown, provisional, expired ou confirmed. Après confirmation, il restitue la preuve immuable enregistrée dans la même transaction que la confirmation. Aucune prolongation de la protection ni modification du parcours FOG.
+- Une demande pending récupère un reçu local valide ou consulte le serveur. La confirmation récupérée doit correspondre au nonce et aux deux empreintes enregistrés avant l'envoi. L'absence de fiche authentifiable, une demande inconnue, une preuve absente ou l'indisponibilité du serveur laissent l'issue incertaine. Aucun rejeu ni restauration automatique. Un provisoire expiré est signalé à partir de l'heure serveur. Le POST d'inscription conserve sa fenêtre de fraîcheur et peut être refusé si l'horloge du poste en sort.
+- L'inventaire normal du runtime PADIT remplace les deux sections minimales pour éviter de perdre des informations existantes. La preuve transactionnelle reste centrée sur host_info et wapt_status. Aucune réinscription classique ni modification des affectations n'est déclenchée par la consultation.
+- Après preuve distante persistée, le service peut être démarré. COMPLETED exige un service fonctionnel, une réponse de la file locale, la configuration et la version cibles, et la concordance de l'identité avec la sauvegarde. Un échec local conserve VERIFYING et la preuve distante. Nettoyage de la tâche après COMPLETED, sauvegardes et journaux conservés.
+- Fixture ciblée de réconciliation PASS et compilation x86 PASS. Restent à qualifier sur VM et serveur PostgreSQL/HTTPS dédiés : endpoint signé réel, scénario de redémarrage et reçu NTFS, inventaire complet et conservation des affectations, démarrage et non-démarrage du service PADIT, passage à COMPLETED et nettoyage. Aucun banc élevé intégré n'a été exécuté.
+- Hook de production verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-M3A — Garde de retour arrière et qualification locale
+
+- Le retour arrière ordinaire est interdit si la confirmation distante est pending ou verified. En cas d'échec du démarrage après confirmation, VERIFYING et la preuve distante sont préservés.
+- La disponibilité du nouvel agent exige un service SCM en cours d'exécution et un document valide renvoyé par la file locale. Les tâches actives et en attente sont acceptées pour ce contrôle. Les contrôles d'inactivité avant opérations destructives restent inchangés.
+- Pilote Windows x86 compilé. Banc autonome Maintenance prêt, avec stockage NTFS, service SCM fictif et HTTP de boucle locale réels. Le reçu distant et le nettoyage de tâche sont simulés. Les deux scénarios restent à exécuter. Ils couvrent l'intention durable, la reprise des reçus, les gardes de retour arrière et le succès ou l'échec de l'activation.
+- Hook de production verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-M3A.1 — Contrat UTC du reçu distant
+
+- Maintenance M3A : 0/2. Le moteur exigeait les millisecondes pour confirmed_at alors que le serveur émet un UTC à la seconde. Le reçu distant et sa relecture acceptent désormais les secondes ou trois millisecondes, en UTC canonique. Les dates impossibles et les décalages horaires sont refusés. Les horodatages internes conservent leur format strict avec millisecondes.
+- Contrôles ciblés Python et Pascal PASS, compilation x86 PASS. Le banc Maintenance rejoue exclusivement m3a-ok et m3a-start-fail avec calendrier invalide, formats valides et réouverture du stockage après persistance. Résultat NTFS/SCM encore attendu. Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-M3B — Qualification du serveur cible
+
+- Maintenance élevée : PASS m3a-ok, PASS m3a-start-fail, PASS M3A1 (2 scenarios). Qualification NTFS et SCM acquise sur service fictif, sans reprise de ces tests.
+- Banc distinct pour les routes réelles sur HTTPS de boucle locale et PostgreSQL 15 isolé. Vérification du socket Unix, du port 55432, du répertoire de données et de l'absence d'écoute TCP avant toute création de base. Base éphémère dédiée et certificat de fixture. Qualification serveur encore à exécuter sur waptworm.
+- La première preuve transactionnelle reste conservée pour la réconciliation. Une confirmation signée répétée avec un nouveau nonce conserve le comportement historique du lot 2F.1 et ne remplace pas cette première preuve. Une trace ancienne sans preuve répond confirmed sans fournir de preuve récupérable.
+- Hook de production verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-M4 — Clôture du lot 2F.2C
+
+- Bilan acquis sans relance : M1, M2 et M3 PASS sur fixtures. M3A 2/2 PASS en session Maintenance élevée, via le banc M3A1 avec NTFS et service SCM fictif.
+- M3B.9 sur waptworm : Ran 3 tests in 1.913s, OK, PASS M3B (3 scenarios), code retour 0. PostgreSQL 15 réel, HTTPS authentifié avec certificat de fixture et routes PADIT réelles. Le rejet volontaire SSLVerifyException est attendu.
+- Le banc Werkzeug borne la lecture WSGI au Content-Length avant de transmettre le corps à l'application. La correction de délimitation et le diagnostic du transport sont propres au banc. Aucun changement de production pour ce diagnostic.
+- M3B-S : instance PostgreSQL isolée arrêtée proprement. Instance principale 5432 online, PID 695934 inchangé. Répertoires et journaux de qualification conservés.
+- Revue M4 : la réservation vide d'un reçu ou de son intention peut survivre à une interruption avant la persistance de l'état pending. La reprise ne réutilise que des fichiers vides du stockage protégé et refuse toute empreinte ou preuve inattendue. Correction revue statiquement, à qualifier sur Windows.
+- 2F.3 : qualifier les binaires Windows x86 signés et le paquet signé par la chaîne historique WAPT, puis le parcours complet sur VM dédiée avec agent réel, relais SYSTEM, modes bandeau et extinction, arrêt et reprise du service, sauvegarde, installation, confirmation HTTPS, activation, nettoyage et retour arrière. Couvrir les interruptions aux frontières critiques, les réservations vides, les réponses perdues ou expirées, et la compatibilité des Windows ciblés.
+- 2F.4 : réimager avec FOG un poste migré sur le banc dédié. Vérifier la réinscription avec le même UUID et une nouvelle clé, la conservation de la fiche, de la description, des groupes et de la trace, ainsi que la récupération et l'application du paquet machine et des affectations individuelles.
+- Hook de production verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-M4A — Qualification ciblée des réservations NTFS
+
+- Banc Windows x86 compilé avec FPC 3.2.2 : PASS. Le banc appelle le même mécanisme de réservation et de choix de commande que le moteur, dans un stockage NTFS isolé. Le point d'entrée du banc est limité à sa compilation dédiée.
+- Cas couverts : fichier absent, reprise avec réservations vides, refus du reçu ou de l'intention non vide avec conservation exacte du contenu, puis choix de la seule commande de réconciliation après réouverture avec état pending. Aucun appel réseau n'est effectué par le banc.
+- Exécution NTFS par Max en Maintenance élevée : PASS, code retour 0. Archive W109-126-M4A-qualification.zip, SHA256 b0787c1800c31807d8c70c6344d9b43e6401e57ed82ffb128e17199b7b4ac565. Les qualifications M1 à M3B restent acquises.
+
+  ```text
+  PASS nonempty receipt refused and preserved
+  PASS missing reservation created; nonempty intent refused and preserved
+  PASS empty reservations reused after reopening
+  PASS pending selects read-only reconciliation and preserves existing content
+  PASS m4a
+  PASS M4A (exit 0)
+  ```
+
+- Lot 2F.2C clos. Le lot 2F.3 reste à engager. Hook de production verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
 ## Backlog post-RC1
 
 ### Gestion intelligente des réinstallations et réaffectations de postes

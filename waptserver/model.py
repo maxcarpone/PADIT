@@ -1343,7 +1343,7 @@ def update_host_data(data,server_conf=None, confirmation_nonce=None, enrollment=
     Returns:
         dict : with uuid,computer_fqdn,host_info from db after update
     """
-    from waptserver.transition import advisory_key, guard_identity, inventory_readback
+    from waptserver.transition import advisory_key, guard_identity, inventory_readback, enrollment_receipt
 
     data = dict(data)
     data.pop('padit_transition', None)
@@ -1376,7 +1376,7 @@ def update_host_data(data,server_conf=None, confirmation_nonce=None, enrollment=
             uuid, trace, already_enrolled = guard_identity(_transition_identity_rows(uuid), uuid, data,
                 enrollment, confirmation_nonce, signed_request, SSLCertificate)
             if already_enrolled:
-                return dict(uuid=signed_uuid, transition_id=trace['transition_id'])
+                return enrollment_receipt(signed_uuid, trace)
             data['uuid'] = uuid
             transition_request = enrollment is not None or confirmation_nonce is not None
 
@@ -1470,10 +1470,14 @@ def update_host_data(data,server_conf=None, confirmation_nonce=None, enrollment=
                 result['transition_confirmation'] = inventory_readback(signed, stored, confirmation_nonce)
                 result['transition_confirmation']['transition_id'] = trace['transition_id']
                 result['transition_confirmation']['confirmed_at'] = trace['confirmed_at']
+                evidence = result['transition_confirmation']
+                if trace.get('confirmation_evidence') is None:
+                    updhost.padit_transition = dict(trace, confirmation_evidence=evidence)
+                    updhost.save(only=[Hosts.padit_transition])
                 result['uuid'] = signed_uuid
             if enrollment is not None:
                 result['uuid'] = signed_uuid
-                result['transition_id'] = trace['transition_id']
+                result.update(enrollment_receipt(signed_uuid, trace))
             return result
 
         except Exception as e:

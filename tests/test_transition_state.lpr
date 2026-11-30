@@ -3,7 +3,8 @@ program test_transition_state;
 {$mode objfpc}{$H+}
 
 uses
-  Classes, SysUtils, Windows, fpjson, jsonparser, transitionstate;
+  Classes, SysUtils, Windows, fpjson, jsonparser, transitionstate
+  {$IFDEF M4A_FIXTURE}, transitionstorage{$ENDIF};
 
 procedure Check(Condition: Boolean; const Description: string);
 begin
@@ -254,6 +255,96 @@ begin
   end;
 end;
 
+{$IFDEF M4A_FIXTURE}
+procedure TestReceiptReservations(const Root: UnicodeString);
+var
+  Store: TTransitionStore;
+  Receipt, Intent, StatePath: UnicodeString;
+  Data: TJSONObject;
+
+  procedure Put(const Path: UnicodeString; const Content: UTF8String);
+  var
+    H: THandle;
+  begin
+    H := OpenStorageFile(Path, GENERIC_WRITE, 0, CREATE_ALWAYS);
+    if H = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    try
+      if Content <> '' then Check(FileWrite(H, Content[1], Length(Content)) = Length(Content), 'Short write');
+      Check(FlushFileBuffers(H), 'Cannot flush fixture data');
+    finally
+      CloseHandle(H);
+    end;
+  end;
+
+  procedure ExpectRefusal;
+  var
+    Before: UTF8String;
+  begin
+    Before := ReadText(StatePath);
+    try
+      Store.PrepareFixtureRemoteOperation;
+      raise Exception.Create('Nonempty reservation accepted');
+    except
+      on E: ETransitionState do
+        Check(Pos('Unexpected existing transition receipt or intent', E.Message) > 0, E.Message);
+    end;
+    Check(ReadText(StatePath) = Before, 'Refusal changed the persistent state');
+  end;
+
+  procedure Reopen;
+  begin
+    FreeAndNil(Store);
+    Store := TTransitionStore.Create(Root);
+  end;
+
+begin
+  Store := TTransitionStore.Create(Root);
+  try
+    Store.Initialize;
+    StatePath := Store.RootDirectory + 'state.json';
+    SeedInstallingFixture(StatePath);
+    Store.Advance(tsVerifying);
+    Data := TJSONObject(GetJSON(ReadText(StatePath)));
+    try
+      Data.Add('enrollment', GetJSON('{"status":"provisional","expires_at":2000000000}'));
+      WriteText(StatePath, Data.AsJSON);
+    finally
+      Data.Free;
+    end;
+    Receipt := Store.RootDirectory + 'staging\remote_confirmation.receipt';
+    Intent := Receipt + '.intent';
+    Check(not FileExists(Receipt) and not FileExists(Intent), 'Fixture reservations already exist');
+    Put(Receipt, 'existing receipt');
+    ExpectRefusal;
+    Check(ReadText(Receipt) = 'existing receipt', 'Receipt changed on refusal');
+    Check(not FileExists(Intent), 'Receipt refusal created an intent');
+    WriteLn('PASS nonempty receipt refused and preserved');
+    Check(Windows.DeleteFileW(PWideChar(Receipt)), 'Cannot remove fixture receipt');
+    Put(Intent, 'existing intent');
+    ExpectRefusal;
+    Check(ReadText(Intent) = 'existing intent', 'Intent changed on refusal');
+    CheckStorageFile(Receipt);
+    Check(FileExists(Receipt) and (ReadText(Receipt) = ''), 'Missing receipt was not reserved');
+    WriteLn('PASS missing reservation created; nonempty intent refused and preserved');
+    Put(Intent, '');
+    Reopen;
+    Check(Store.PrepareFixtureRemoteOperation = '--confirm', 'Empty reservations could not be reused');
+    Check(ReadText(Receipt) = '', 'Receipt reservation changed');
+    Check(ReadText(Intent) = '', 'Intent reservation changed');
+    WriteLn('PASS empty reservations reused after reopening');
+    Put(Receipt, 'pending receipt');
+    Put(Intent, 'pending intent');
+    Reopen;
+    Check(Store.PrepareFixtureRemoteOperation = '--recover-confirm', 'Pending attempt selected a new submission');
+    Check(ReadText(Receipt) = 'pending receipt', 'Pending receipt changed');
+    Check(ReadText(Intent) = 'pending intent', 'Pending intent changed');
+    WriteLn('PASS pending selects read-only reconciliation and preserves existing content');
+  finally
+    Store.Free;
+  end;
+end;
+{$ENDIF}
+
 var
   Root: UnicodeString;
   Store: TTransitionStore;
@@ -264,6 +355,10 @@ begin
     Command := ParamStr(1);
     Root := IncludeTrailingPathDelimiter(UnicodeString(ParamStr(2))) +
       UnicodeString(#$6F22) + '-transition';
+    {$IFDEF M4A_FIXTURE}
+    if Command = 'm4a' then TestReceiptReservations(Root)
+    else
+    {$ENDIF}
     if Command = 'review' then
     begin
       TestAborted(Root);

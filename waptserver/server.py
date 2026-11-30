@@ -542,6 +542,39 @@ def enroll_transition():
         return make_response(success=False, error_code='transition_enrollment_rejected')
 
 
+@app.route('/transition/status', methods=['POST'])
+@require_wapt_db
+def read_transition_status():
+    # Signed, challenge-bound lookup. It performs no writes.
+    from waptserver.model import _transition_identity_rows
+    from waptserver.transition import advisory_key, transition_status, verify_proof
+    try:
+        if request.content_length is None or not 0 < request.content_length <= 4096:
+            raise ValueError('Invalid transition status request size')
+        raw_data = request.data
+        data = ujson.loads(raw_data)
+        if not isinstance(data, dict) or set(data) != set(('uuid', 'transition_id', 'challenge')):
+            raise ValueError('Invalid transition status request')
+        if (not isinstance(data['uuid'], basestring) or
+                not re.match(r'\A[a-zA-Z0-9_.{}-]{1,255}\Z', data['uuid']) or
+                data['uuid'] in ('.', '..') or not isinstance(data['challenge'], basestring) or
+                not re.match(r'\A[a-f0-9]{32}\Z', data['challenge'])):
+            raise ValueError('Invalid transition status identity or challenge')
+        signature = request.headers.get('X-Signature', '').decode('base64')
+        with wapt_db.atomic():
+            wapt_db.execute_sql('SELECT pg_advisory_xact_lock(%s)', (advisory_key(data['uuid']),))
+            candidates = _transition_identity_rows(data['uuid'])
+            if len(candidates) != 1 or not candidates[0].host_certificate:
+                raise ValueError('No unique enrolled identity for transition status')
+            host = candidates[0]
+            verify_proof(SSLCertificate(crt_string=host.host_certificate), data['uuid'], (raw_data, signature))
+            return make_response(result=transition_status(host.padit_transition, data['uuid'],
+                data['transition_id'], data['challenge']), msg='transition_status')
+    except Exception as e:
+        logger.warning('Transition status rejected (%s)', type(e).__name__)
+        return make_response(success=False, error_code='transition_status_rejected')
+
+
 @app.route('/update_host',methods=['HEAD','POST'])
 @require_wapt_db
 def update_host():
