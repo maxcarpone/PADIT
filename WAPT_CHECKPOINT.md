@@ -3434,6 +3434,22 @@ Qualification intégrale réalisée par Max et ChatGPT sur waptworm, Debian 12 e
 
 - Lot 2F.2C clos. Le lot 2F.3 reste à engager. Hook de production verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
 
+### W109-126-N1 — Constat sur les templates de transition
+
+- Les deux templates de transition sont présents dans les sources. Le constructeur copie l'arbre templates et Inno Setup le prend en charge par joker avec skipifsourcedoesntexist. Le constructeur n'exigeait pas individuellement les deux fichiers, ce qui permettait d'omettre un template sans erreur explicite.
+
+### W109-126-N2 — Fiabilisation du constructeur Windows
+
+- Référence VM109 sur release/1.8.3, HEAD c45e607c14fb1901844015dfbedf219cfd006c2c. SOGrid local à e65c40fe, gitlink c65abdfa inchangé.
+- Une liste commune rend obligatoires templates/padit_transition_setup.py et templates/padit_transition_confirmation.py. Assert-File vérifie les sources puis l'arbre produit assemblé avant la compilation Inno Setup et signale le chemin exact de tout fichier manquant.
+- Syntaxe PowerShell et git diff --check PASS. Contrôles isolés PASS pour les deux fichiers présents et pour l'absence de chacun dans les sources et dans l'arbre assemblé. Aucun lancement de la construction produit, aucune reconstruction du runtime et aucune requalification du BuildKit.
+- Le hook demeure verrouillé et son raccordement à l'orchestrateur reste en attente. Paquet NON DÉPLOYABLE. Publication interdite.
+
+### W109-127 — Clôture de l'extension disque VM109
+
+- Disque virtuel agrandi de 80 à 100 Gio. Partition C: de 98,90 Gio avec 28,16 Gio disponibles. WinRE réactivé sur la partition 4.
+- Kit-staging, BuildKit et runtimes préservés. Aucun nettoyage supplémentaire requis.
+
 ## Backlog post-RC1
 
 ### Gestion intelligente des réinstallations et réaffectations de postes

@@ -334,6 +334,14 @@ Assert-Directory (Join-Path $SourceRoot 'languages')
 Assert-Directory (Join-Path $SourceRoot 'waptupgrade')
 Assert-Directory (Join-Path $SourceRoot 'waptsetup')
 
+$RequiredTransitionTemplates = @(
+    'templates\padit_transition_setup.py',
+    'templates\padit_transition_confirmation.py'
+)
+foreach ($template in $RequiredTransitionTemplates) {
+    Assert-File (Join-Path $SourceRoot $template)
+}
+
 Assert-File (Join-Path $SourceRoot 'COPYING.txt')
 Assert-File (Join-Path $SourceRoot 'cache\icons\unknown.png')
 Assert-File (Join-Path $SourceRoot 'waptsetup\waptsetup.iss')
@@ -1315,6 +1323,9 @@ $SetupExe = Join-Path $Output 'waptsetup\waptsetup.exe'
 
 Assert-File $IsccExe
 Assert-File $SetupIss
+foreach ($template in $RequiredTransitionTemplates) {
+    Assert-File (Join-Path $Output $template)
+}
 
 Push-Location $Output
 try {
