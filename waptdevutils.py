@@ -53,6 +53,7 @@ from iniparse import RawConfigParser
 import getpass
 
 import tempfile
+from contextlib import contextmanager
 from tempfile import mkdtemp
 
 from shutil import rmtree
@@ -472,10 +473,38 @@ def build_waptupgrade_package(wapt,mainrepo,sources_directory=None, target_direc
     return entry.as_dict()
 
 
+@contextmanager
+def _lock_transition_input(path):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.windll.kernel32
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    info = kernel.GetFileInformationByHandleEx
+    info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    info.restype = wintypes.BOOL
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+    handle = create(ensure_unicode(path), 0x80000000, 1, None, 3, 0x00200000, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise RuntimeError('Cannot lock the staged transition input')
+    try:
+        # FILE_ATTRIBUTE_TAG_INFO returns the file attributes and reparse tag.
+        attributes = (wintypes.DWORD * 2)()
+        if not info(handle, 9, attributes, ctypes.sizeof(attributes)) or attributes[0] & 0x410:
+            raise RuntimeError('Transition input must be a regular file without a reparse point')
+        yield
+    finally:
+        close(handle)
+
+
 def _verify_transition_executable(path):
     """Check the staged release PE with the Windows Authenticode trust policy."""
     import ctypes
-    from ctypes import wintypes
     import subprocess
 
     system = ctypes.create_unicode_buffer(32768)
@@ -490,15 +519,7 @@ def _verify_transition_executable(path):
                "if ($s.Status -ne 'Valid' -or -not $s.SignerCertificate) { exit 1 }; "
                "[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash("
                "$s.SignerCertificate.RawData)).Replace('-','').ToLowerInvariant()")
-    kernel = ctypes.windll.kernel32
-    create = kernel.CreateFileW
-    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    create.restype = wintypes.HANDLE
-    handle = create(ensure_unicode(path), 0x80000000, 1, None, 3, 0x00200000, None)
-    if handle in (None, ctypes.c_void_p(-1).value):
-        raise RuntimeError('Cannot lock the staged release executable')
-    try:
+    with _lock_transition_input(path):
         try:
             pin = subprocess.check_output([powershell, '-NoProfile', '-NonInteractive', '-Command', command],
                                   env=env, creationflags=0x08000000).strip()
@@ -507,30 +528,73 @@ def _verify_transition_executable(path):
         if len(pin) != 64 or any(char not in '0123456789abcdef' for char in pin):
             raise RuntimeError('Cannot identify the Authenticode signer')
         return sha256_for_file(path), pin
-    finally:
-        kernel.CloseHandle(handle)
+
+
+def _verify_isolated_transition_installer(engine, installer, certificate, installer_hash, signer_pin):
+    import subprocess
+
+    paths = []
+    for path in (engine, installer, certificate):
+        # Python 2 subprocess on Windows uses the ANSI process interface.
+        # A lossy conversion must not select a different executable or input.
+        original = ensure_unicode(path)
+        encoded = original.encode('mbcs')
+        if encoded.decode('mbcs') != original:
+            raise ValueError('Isolated Authenticode requires paths representable in the Windows code page')
+        paths.append(encoded)
+    try:
+        output = subprocess.check_output([paths[0], '--verify-isolated-installer',
+            paths[1], paths[2], installer_hash, signer_pin], creationflags=0x08000000)
+    except (OSError, subprocess.CalledProcessError):
+        raise RuntimeError('Isolated Authenticode verifier refused the installer or could not start')
+    if output.strip() != 'PASS isolated Authenticode':
+        raise RuntimeError('Unexpected isolated Authenticode verifier response')
 
 
 def build_transition_package(wapt, mainrepo, agent_path, source_server_url, target_server_url,
         target_repo_url, https_certificate_path, package_certificate_path,
         target_directory=None, key_password=None, sign_digests=None,
-        publish=False, wapt_server_user=None, wapt_server_passwd=None):
+        publish=False, wapt_server_user=None, wapt_server_passwd=None,
+        installer_trust='windows', approved_installer_der_path=None):
     """Build a signed, non-deployable PADIT transition package.
 
     The installer must already exist. The certificate inputs are PEM bundles
     (or single DER certificates) for HTTPS and package trust, respectively.
     URLs must be configuration values without credentials, queries or fragments.
     The source server may use HTTP or HTTPS. Target URLs require HTTPS.
-    The caller owns the returned localpath.
+    The caller owns the returned localpath. In isolated mode the caller must
+    provide the independently approved public DER certificate for the installer.
+    The trusted console configuration must set [global]
+    transition_engine_signer_sha256 to the approved engine signer's DER SHA256.
     """
+    import hashlib
     import re
     from ipaddress import IPv6Address
     from urlparse import urlsplit
+    from zipfile import ZipFile
 
     transition = {'schema_version': 2, 'deployable': False}
     if publish and not transition['deployable']:
         raise RuntimeError('Cannot publish a non-deployable PADIT transition package')
 
+    if installer_trust not in ('windows', 'isolated'):
+        raise ValueError('Unknown installer Authenticode policy')
+    if installer_trust == 'windows' and approved_installer_der_path is not None:
+        raise ValueError('An approved DER certificate is only accepted in isolated mode')
+    approved_der = None
+    if installer_trust == 'isolated':
+        pin_option = 'transition_engine_signer_sha256'
+        if not wapt.config.has_option('global', pin_option):
+            raise ValueError('An independently approved Authenticode engine signer pin is required')
+        approved_engine_pin = wapt.config.get('global', pin_option).strip().lower()
+        if not re.match(r'\A[0-9a-f]{64}\Z', approved_engine_pin):
+            raise ValueError('Invalid approved Authenticode engine signer pin')
+        if not approved_installer_der_path or not os.path.isfile(approved_installer_der_path):
+            raise ValueError('Isolated Authenticode requires an independently approved public DER certificate')
+        with open(approved_installer_der_path, 'rb') as stream:
+            approved_der = stream.read(65537)
+        if not 0 < len(approved_der) <= 65536:
+            raise ValueError('Invalid size for the approved installer DER certificate')
     if not agent_path or not os.path.isfile(agent_path):
         raise ValueError('An existing PADIT agent installer is required')
     prefix = (wapt.config.get('global', 'default_package_prefix')
@@ -580,67 +644,100 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
         os.mkdir(os.path.join(sources, 'certificates'))
         agent_copy = os.path.join(sources, 'waptagent.exe')
         shutil.copyfile(agent_path, agent_copy)
-        agent_version = get_file_properties(agent_copy).get('FileVersion')
-        if not agent_version or not re.match(r'\A1\.8\.3\.[0-9]+\Z', agent_version):
-            raise ValueError('The installer must have a PADIT 1.8.3 file version')
         engine_copy = os.path.join(sources, 'patchs', 'wapttransition.exe')
         shutil.copyfile(engine_path, engine_copy)
-        agent_sha256, installer_pin = _verify_transition_executable(agent_copy)
-        engine_sha256, engine_pin = _verify_transition_executable(engine_copy)
-        with open(os.path.join(sources, 'signer-policy.json'), 'w') as output:
-            json.dump(dict(engine_sha256=engine_pin, installer_sha256=installer_pin), output, sort_keys=True)
-        with open(os.path.join(sources, 'waptagent.sha256'), 'wb') as output:
-            output.write('%s  waptagent.exe\n' % agent_sha256)
-        transition.update(agent_version=agent_version, agent_sha256=agent_sha256)
+        with _lock_transition_input(agent_copy), _lock_transition_input(engine_copy):
+            agent_version = get_file_properties(agent_copy).get('FileVersion')
+            if not agent_version or not re.match(r'\A1\.8\.3\.[0-9]+\Z', agent_version):
+                raise ValueError('The installer must have a PADIT 1.8.3 file version')
+            trust_components = {}
+            if installer_trust == 'windows':
+                agent_sha256, installer_pin = _verify_transition_executable(agent_copy)
+                engine_sha256, engine_pin = _verify_transition_executable(engine_copy)
+                policy = dict(engine_sha256=engine_pin, installer_sha256=installer_pin)
+            else:
+                cert_name = 'certificates/authenticode-installer.der'
+                cert_copy = os.path.join(sources, *cert_name.split('/'))
+                with open(cert_copy, 'wb') as output:
+                    output.write(approved_der)
+                installer_pin = hashlib.sha256(approved_der).hexdigest()
+                engine_sha256, engine_pin = _verify_transition_executable(engine_copy)
+                if engine_pin != approved_engine_pin:
+                    raise RuntimeError('Authenticode engine signer differs from independently approved pin')
+                with _lock_transition_input(cert_copy):
+                    agent_sha256 = sha256_for_file(agent_copy)
+                    _verify_isolated_transition_installer(engine_copy, agent_copy, cert_copy,
+                        agent_sha256, installer_pin)
+                policy = dict(schema_version=2, installer_trust='isolated-self-signed',
+                              engine_sha256=approved_engine_pin, installer_sha256=installer_pin,
+                              installer_certificate=cert_name)
+                trust_components[cert_name] = installer_pin
+            with open(os.path.join(sources, 'signer-policy.json'), 'w') as output:
+                json.dump(policy, output, sort_keys=True)
+            with open(os.path.join(sources, 'waptagent.sha256'), 'wb') as output:
+                output.write('%s  waptagent.exe\n' % agent_sha256)
+            transition.update(agent_version=agent_version, agent_sha256=agent_sha256)
 
-        for field, path, filename in (
-                ('https_certificate', https_certificate_path, 'certificates/https.pem'),
-                ('package_certificate', package_certificate_path, 'certificates/packages.pem')):
-            if not path or not os.path.isfile(path):
-                raise ValueError('%s is required' % field)
-            with open(path, 'rb') as certificate_file:
-                certificate_data = certificate_file.read()
-            bundle = SSLCABundle().add_certificates_from_pem(pem_data=certificate_data)
-            if not bundle:
-                bundle = [SSLCertificate(crt_string=certificate_data)]
-                # Parse before opening the output file, including for empty inputs.
-                if not certificate_data:
-                    raise ValueError('%s must contain a public certificate' % field)
-            with open(os.path.join(sources, filename), 'wb') as output:
-                for cert in bundle:
-                    output.write(cert.as_pem())
-            transition[field] = filename
+            for field, path, filename in (
+                    ('https_certificate', https_certificate_path, 'certificates/https.pem'),
+                    ('package_certificate', package_certificate_path, 'certificates/packages.pem')):
+                if not path or not os.path.isfile(path):
+                    raise ValueError('%s is required' % field)
+                with open(path, 'rb') as certificate_file:
+                    certificate_data = certificate_file.read()
+                bundle = SSLCABundle().add_certificates_from_pem(pem_data=certificate_data)
+                if not bundle:
+                    bundle = [SSLCertificate(crt_string=certificate_data)]
+                    # Parse before opening the output file, including for empty inputs.
+                    if not certificate_data:
+                        raise ValueError('%s must contain a public certificate' % field)
+                with open(os.path.join(sources, filename), 'wb') as output:
+                    for cert in bundle:
+                        output.write(cert.as_pem())
+                transition[field] = filename
 
-        helper = 'padit_transition_confirmation.py'
-        shutil.copyfile(os.path.join(os.path.dirname(__file__), 'templates', helper),
-                        os.path.join(sources, helper))
-        shutil.copyfile(os.path.join(os.path.dirname(__file__), 'templates',
-            'padit_transition_setup.py'), os.path.join(sources, 'setup.py'))
-        transition['components_sha256'] = dict((name, sha256_for_file(os.path.join(sources, *name.split('/'))))
-            for name in ('waptagent.exe', 'patchs/wapttransition.exe', helper,
-                         'certificates/https.pem', 'certificates/packages.pem', 'waptagent.sha256', 'signer-policy.json', 'setup.py'))
-        if (transition['components_sha256']['waptagent.exe'] != agent_sha256 or
-                transition['components_sha256']['patchs/wapttransition.exe'] != engine_sha256):
-            raise RuntimeError('An Authenticode-verified executable changed during package assembly')
+            helper = 'padit_transition_confirmation.py'
+            shutil.copyfile(os.path.join(os.path.dirname(__file__), 'templates', helper),
+                            os.path.join(sources, helper))
+            shutil.copyfile(os.path.join(os.path.dirname(__file__), 'templates',
+                'padit_transition_setup.py'), os.path.join(sources, 'setup.py'))
+            transition['components_sha256'] = dict((name, sha256_for_file(os.path.join(sources, *name.split('/'))))
+                for name in ('waptagent.exe', 'patchs/wapttransition.exe', helper,
+                             'certificates/https.pem', 'certificates/packages.pem', 'waptagent.sha256', 'signer-policy.json', 'setup.py'))
+            for name, expected in trust_components.items():
+                actual = sha256_for_file(os.path.join(sources, *name.split('/')))
+                if actual != expected:
+                    raise RuntimeError('Approved installer certificate changed during package assembly')
+                transition['components_sha256'][name] = actual
+            if (transition['components_sha256']['waptagent.exe'] != agent_sha256 or
+                    transition['components_sha256']['patchs/wapttransition.exe'] != engine_sha256):
+                raise RuntimeError('An Authenticode-verified executable changed during package assembly')
 
-        with open(os.path.join(sources, 'transition.json'), 'w') as output:
-            json.dump(transition, output, indent=2, sort_keys=True)
-            output.write('\n')
+            with open(os.path.join(sources, 'transition.json'), 'w') as output:
+                json.dump(transition, output, indent=2, sort_keys=True)
+                output.write('\n')
 
-        entry = PackageEntry(package='%s-padit-transition' % prefix,
-                             architecture='all', section='base', target_os='windows',
-                             min_wapt_version='1.8.2', impacted_process='waptconsole,waptself',
-                             description='PADIT transition package - NOT DEPLOYABLE')
-        entry.sourcespath = sources
-        mainrepo.update()
-        existing = mainrepo.packages_matching(PackageRequest(entry.package))
-        revision = sorted(existing)[-1].version.split('-')[-1] if existing else '0'
-        entry.version = '%s-%s' % (agent_version, revision)
-        entry.inc_build()
-        entry.save_control_to_wapt()
-        entry.build_package(target_directory=build_directory)
-        entry.sign_package(private_key=key, certificate=certs,
-                           private_key_password=key_password, mds=ensure_list(sign_digests))
+            entry = PackageEntry(package='%s-padit-transition' % prefix,
+                                 architecture='all', section='base', target_os='windows',
+                                 min_wapt_version='1.8.2', impacted_process='waptconsole,waptself',
+                                 description='PADIT transition package - NOT DEPLOYABLE')
+            entry.sourcespath = sources
+            mainrepo.update()
+            existing = mainrepo.packages_matching(PackageRequest(entry.package))
+            revision = sorted(existing)[-1].version.split('-')[-1] if existing else '0'
+            entry.version = '%s-%s' % (agent_version, revision)
+            entry.inc_build()
+            entry.save_control_to_wapt()
+            entry.build_package(target_directory=build_directory)
+            entry.sign_package(private_key=key, certificate=certs,
+                               private_key_password=key_password, mds=ensure_list(sign_digests))
+            packaged_sha256 = hashlib.sha256()
+            with ZipFile(entry.localpath) as package:
+                with package.open('waptagent.exe') as packaged_installer:
+                    for block in iter(lambda: packaged_installer.read(1024 * 1024), ''):
+                        packaged_sha256.update(block)
+            if packaged_sha256.hexdigest() != agent_sha256:
+                raise RuntimeError('Packaged installer differs from the Authenticode-verified image')
 
         destination = os.path.join(target_directory, entry.filename)
         if os.path.exists(destination):

@@ -326,7 +326,36 @@ def _authenticate_transition_package(wapt, entry, package_dir):
         raise RuntimeError('Transition package signer did not authenticate its contents')
 
 
-def _approval_for_locked_package(wapt, entry, package_dir, signer_for, images, read):
+_INSTALLER_DER = 'certificates/authenticode-installer.der'
+
+
+def _strict_policy_object(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise RuntimeError('Duplicate transition signer policy field')
+    return data
+
+
+def _verify_isolated_installer(engine, installer, certificate, digest, pin):
+    import subprocess
+
+    argv = []
+    for path in (engine, installer, certificate):
+        path = unicode(path)
+        encoded = path.encode('mbcs')
+        if encoded.decode('mbcs') != path:
+            raise RuntimeError('Isolated verifier path is not representable in the Windows code page')
+        argv.append(encoded)
+    try:
+        output = subprocess.check_output([argv[0], '--verify-isolated-installer', argv[1],
+            argv[2], digest, pin], cwd=os.path.dirname(argv[0]), shell=False)
+    except (OSError, subprocess.CalledProcessError):
+        raise RuntimeError('Isolated Authenticode verifier refused the installer or could not start')
+    if output.strip() != 'PASS isolated Authenticode':
+        raise RuntimeError('Unexpected isolated Authenticode verifier response')
+
+
+def _approval_for_locked_package(wapt, entry, package_dir, signer_for, images, read, lock_staged_der):
     """Use the historical WAPT chain and the signed contents, never an executable's claimed pin."""
     import hashlib
 
@@ -334,25 +363,43 @@ def _approval_for_locked_package(wapt, entry, package_dir, signer_for, images, r
 
     manifest = read('transition.json', 65536)
     policy_bytes = read('signer-policy.json', 4096)
-    policy = json.loads(policy_bytes)
-    roles = {'engine_sha256': 'patchs/wapttransition.exe', 'installer_sha256': 'waptagent.exe'}
-    if (not isinstance(policy, dict) or set(policy) != set(roles) or
-            any(not isinstance(pin, basestring) or not re.match(r'\A[0-9a-f]{64}\Z', pin)
-                for pin in policy.values())):
-        raise RuntimeError('Invalid transition signer policy')
-    metadata = json.loads(manifest)
-    if (metadata.get('schema_version') != 2 or metadata.get('deployable') is not False or
-            metadata['components_sha256'].get('signer-policy.json') != hashlib.sha256(policy_bytes).hexdigest()):
+    metadata = json.loads(manifest, object_pairs_hook=_strict_policy_object)
+    hashes = metadata.get('components_sha256')
+    if (type(metadata.get('schema_version')) is not int or metadata['schema_version'] != 2 or
+            metadata.get('deployable') is not False or not isinstance(hashes, dict) or
+            hashes.get('signer-policy.json') != hashlib.sha256(policy_bytes).hexdigest()):
         raise RuntimeError('Transition manifest does not authenticate the signer policy')
-    for role, name in sorted(roles.items()):
+    policy = json.loads(policy_bytes, object_pairs_hook=_strict_policy_object)
+    roles = {'engine_sha256': 'patchs/wapttransition.exe', 'installer_sha256': 'waptagent.exe'}
+    if not isinstance(policy, dict):
+        raise RuntimeError('Invalid transition signer policy')
+    isolated = set(policy) != set(roles)
+    if isolated and (set(policy) != set(roles).union(('schema_version', 'installer_trust', 'installer_certificate')) or
+            type(policy['schema_version']) is not int or policy['schema_version'] != 2 or
+            policy['installer_trust'] != 'isolated-self-signed' or policy['installer_certificate'] != _INSTALLER_DER):
+        raise RuntimeError('Unsupported isolated transition signer policy')
+    if any(not isinstance(policy[role], basestring) or not re.match(r'\A[0-9a-f]{64}\Z', policy[role])
+            for role in roles):
+        raise RuntimeError('Invalid transition signer policy fingerprint')
+    if (_INSTALLER_DER in hashes) != isolated:
+        raise RuntimeError('Transition certificate does not match the signer policy')
+
+    for role in ('engine_sha256', 'installer_sha256'):
+        name = roles[role]
         path, handle = images[name]
         digest = hashlib.sha256()
         with open(path, 'rb') as stream:
             for block in iter(lambda: stream.read(1024 * 1024), ''):
                 digest.update(block)
-        if metadata['components_sha256'].get(name) != digest.hexdigest():
+        if hashes.get(name) != digest.hexdigest():
             raise RuntimeError('Transition image differs from the approved manifest')
-        if signer_for(path, handle) != policy[role]:
+        if role == 'installer_sha256' and isolated:
+            certificate, cert_bytes = lock_staged_der()
+            if hashlib.sha256(cert_bytes).hexdigest() != hashes[_INSTALLER_DER] or hashes[_INSTALLER_DER] != policy[role]:
+                raise RuntimeError('Approved DER differs from the transition manifest or signer pin')
+            _verify_isolated_installer(images[roles['engine_sha256']][0], path, certificate,
+                                       digest.hexdigest(), policy[role])
+        elif signer_for(path, handle) != policy[role]:
             raise RuntimeError('Unauthorized Authenticode signer for %s' % role)
     return hashlib.sha256(manifest).hexdigest()
 
@@ -440,7 +487,28 @@ def with_verified_transition_engine(wapt, entry, package_dir, protected_payload_
             with open(staged_path, 'rb') as staged:
                 if staged.read(maximum + 1) != read(name, maximum):
                     raise RuntimeError('Staged approval documents differ from the authenticated package')
-        digest = _approval_for_locked_package(wapt, entry, package_dir, _windows_authenticode_signer, paths, read)
+        def lock_staged_der():
+            for root in (package_dir, protected_payload_dir):
+                handles.append(_locked_path(os.path.join(root, 'certificates'), directory=True))
+            _check_protected_payload(os.path.join(protected_payload_dir, 'certificates'))
+            member = _INSTALLER_DER.split('/')
+            original = os.path.join(package_dir, *member)
+            staged = os.path.join(protected_payload_dir, *member)
+            try:
+                handles.append(_locked_path(original))
+                handles.append(_locked_path(staged))
+            except WindowsError:
+                raise RuntimeError('Missing or unsafe approved installer DER')
+            _check_protected_payload(staged)
+            paths[_INSTALLER_DER] = (original, None)
+            expected = read(_INSTALLER_DER, 65536)
+            with open(staged, 'rb') as stream:
+                if stream.read(65537) != expected:
+                    raise RuntimeError('Staged installer DER differs from the authenticated package')
+            return staged, expected
+
+        digest = _approval_for_locked_package(wapt, entry, package_dir,
+            _windows_authenticode_signer, paths, read, lock_staged_der)
         return use_engine(paths['patchs/wapttransition.exe'][0], digest)
     finally:
         for handle in reversed(handles):

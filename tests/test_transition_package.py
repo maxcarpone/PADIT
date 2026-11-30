@@ -97,6 +97,7 @@ class TransitionPackageTest(unittest.TestCase):
         cert_path = self.write('test.pem', self.cert.as_pem() + self.key.as_pem())
         self.repo = OfflineRepository()
         self.console = OfflineConsole(self.root, cert_path, self.cert, self.key)
+        self.console.config.set('global', 'transition_engine_signer_sha256', 'A' * 64)
         self.arguments = dict(wapt=self.console, mainrepo=self.repo, agent_path=self.agent,
                               source_server_url='http://source.example.test:8080/wapt',
                               target_server_url='https://target.example.test',
@@ -130,6 +131,142 @@ class TransitionPackageTest(unittest.TestCase):
     def build(self, **options):
         arguments = dict(self.arguments, **options)
         return waptdevutils.build_transition_package(**arguments)
+
+    def test_isolated_installer_policy_and_manifest(self):
+        der = 'public DER fixture'
+        approved = self.write('approved.der', der)
+        native_calls = []
+        def verify_native(engine, agent, certificate, image_sha, signer_sha):
+            self.assertEqual(self.signature_checks, ['wapttransition.exe'])
+            with open(certificate, 'rb') as stream:
+                self.assertEqual(stream.read(), der)
+            self.assertEqual(image_sha, hashlib.sha256('inert installer fixture').hexdigest())
+            self.assertEqual(signer_sha, hashlib.sha256(der).hexdigest())
+            for locked in (engine, agent, certificate):
+                with self.assertRaises(IOError):
+                    with open(locked, 'ab'):
+                        pass
+            native_calls.append((engine, agent))
+        original = waptdevutils._verify_isolated_transition_installer
+        self.addCleanup(setattr, waptdevutils, '_verify_isolated_transition_installer', original)
+        waptdevutils._verify_isolated_transition_installer = verify_native
+        result = self.build(installer_trust='isolated', approved_installer_der_path=approved)
+        self.assertFalse(result['deployable'])
+        self.assertEqual(len(native_calls), 1)
+        with zipfile.ZipFile(result['localpath']) as package:
+            policy = json.loads(package.read('signer-policy.json'))
+            name = 'certificates/authenticode-installer.der'
+            self.assertEqual(policy, dict(schema_version=2, installer_trust='isolated-self-signed',
+                engine_sha256='a' * 64, installer_sha256=hashlib.sha256(der).hexdigest(),
+                installer_certificate=name))
+            self.assertEqual(package.read(name), der)
+            manifest = json.loads(package.read('transition.json'))
+            self.assertEqual(manifest['components_sha256'][name], hashlib.sha256(der).hexdigest())
+            self.assertEqual(manifest['components_sha256']['signer-policy.json'],
+                             hashlib.sha256(package.read('signer-policy.json')).hexdigest())
+
+    def test_isolated_installer_rejects_missing_or_invalid_policy(self):
+        self.assertRaises(ValueError, self.build, installer_trust='isolated')
+        self.assertRaises(ValueError, self.build, installer_trust='unknown')
+        approved = self.write('approved.der', '')
+        self.assertRaises(ValueError, self.build, installer_trust='isolated',
+                          approved_installer_der_path=approved)
+        self.assertRaises(ValueError, self.build, approved_installer_der_path=approved)
+        self.assertEqual(self.signature_checks, [])
+        self.assertEqual(os.listdir(self.output), [])
+
+    def test_isolated_installer_native_refusal_and_errors_fail_closed(self):
+        import subprocess
+        approved = self.write('wrong.der', 'different public certificate')
+        original = subprocess.check_output
+        self.addCleanup(setattr, subprocess, 'check_output', original)
+        for failure in (subprocess.CalledProcessError(1, 'verifier'), OSError('cannot start'), None):
+            self.signature_checks[:] = []
+            def child(argv, **kwargs):
+                self.assertEqual(self.signature_checks, ['wapttransition.exe'])
+                self.assertEqual(argv[1], '--verify-isolated-installer')
+                if failure is not None:
+                    raise failure
+                return 'unexpected output'
+            subprocess.check_output = child
+            self.assertRaises(RuntimeError, self.build, installer_trust='isolated',
+                              approved_installer_der_path=approved)
+            self.assertEqual(self.signature_checks, ['wapttransition.exe'])
+            self.assertEqual(os.listdir(self.output), [])
+
+    def test_isolated_installer_engine_authentication_precedes_launch(self):
+        approved = self.write('approved.der', 'public DER fixture')
+        self.addCleanup(setattr, waptdevutils, '_verify_isolated_transition_installer',
+                        waptdevutils._verify_isolated_transition_installer)
+        def reject_engine(path):
+            self.assertEqual(os.path.basename(path), 'wapttransition.exe')
+            raise RuntimeError('fixture untrusted engine')
+        def forbidden(*args):
+            self.fail('Unauthenticated engine was invoked')
+        waptdevutils._verify_transition_executable = reject_engine
+        waptdevutils._verify_isolated_transition_installer = forbidden
+        self.assertRaises(RuntimeError, self.build, installer_trust='isolated',
+                          approved_installer_der_path=approved)
+        self.assertEqual(os.listdir(self.output), [])
+
+    def test_isolated_installer_rejects_unapproved_windows_trusted_engine(self):
+        approved = self.write('approved.der', 'public DER fixture')
+        self.console.config.set('global', 'transition_engine_signer_sha256', 'c' * 64)
+        original = waptdevutils._verify_isolated_transition_installer
+        self.addCleanup(setattr, waptdevutils, '_verify_isolated_transition_installer', original)
+        def forbidden(*args):
+            self.fail('Windows-trusted engine with the wrong policy pin was invoked')
+        waptdevutils._verify_isolated_transition_installer = forbidden
+        with self.assertRaisesRegexp(RuntimeError, 'differs from independently approved pin'):
+            self.build(installer_trust='isolated', approved_installer_der_path=approved)
+        self.assertEqual(self.signature_checks, ['wapttransition.exe'])
+        self.assertEqual(os.listdir(self.output), [])
+
+    def test_isolated_installer_requires_an_independent_engine_pin(self):
+        pin = 'transition_engine_signer_sha256'
+        approved = self.write('approved.der', 'public DER fixture')
+        self.console.config.remove_option('global', pin)
+        with self.assertRaisesRegexp(ValueError, 'independently approved'):
+            self.build(installer_trust='isolated', approved_installer_der_path=approved)
+        self.console.config.set('global', pin, 'invalid fingerprint')
+        with self.assertRaisesRegexp(ValueError, 'Invalid approved'):
+            self.build(installer_trust='isolated', approved_installer_der_path=approved)
+        self.assertEqual(self.signature_checks, [])
+        self.assertEqual(os.listdir(self.output), [])
+
+    def test_installer_stays_locked_from_pe_version_to_archive(self):
+        checks = []
+        original = PackageEntry.build_package
+        self.addCleanup(setattr, PackageEntry, 'build_package', original)
+        def check_locked(path, phase):
+            with self.assertRaises(WindowsError):
+                os.remove(path)
+            with self.assertRaises(WindowsError):
+                os.rename(path, path + '.away')
+            with self.assertRaises(IOError):
+                with open(path, 'ab'):
+                    pass
+            checks.append(phase)
+
+        def read_version(path):
+            check_locked(path, 'version')
+            return self.installer_properties(path)
+
+        def build_package(entry, *args, **kwargs):
+            check_locked(os.path.join(entry.sourcespath, 'waptagent.exe'), 'archive')
+            return original(entry, *args, **kwargs)
+
+        waptdevutils.get_file_properties = read_version
+        PackageEntry.build_package = build_package
+        result = self.build()
+        self.assertEqual(checks, ['version', 'archive'])
+        with zipfile.ZipFile(result['localpath']) as package:
+            data = package.read('waptagent.exe')
+            manifest = json.loads(package.read('transition.json'))
+            self.assertEqual(data, 'inert installer fixture')
+            self.assertEqual(manifest['agent_version'], '1.8.3.7759')
+            self.assertEqual(manifest['agent_sha256'], hashlib.sha256(data).hexdigest())
+            self.assertEqual(manifest['components_sha256']['waptagent.exe'], hashlib.sha256(data).hexdigest())
 
     def test_structure_hash_signature_and_no_secrets(self):
         result = self.build(wapt_server_user='admin-test', wapt_server_passwd='server-password-test')
@@ -374,6 +511,104 @@ class TransitionPackageTest(unittest.TestCase):
             with self.assertRaises(Exception):
                 gated()
         self.assertEqual(len(launches), 1)
+
+    def test_historical_isolated_policy_gate(self):
+        der = 'approved DER fixture'
+        certificate = self.write('approved.der', der)
+        self.addCleanup(setattr, waptdevutils, '_verify_isolated_transition_installer',
+                        waptdevutils._verify_isolated_transition_installer)
+        waptdevutils._verify_isolated_transition_installer = lambda *args: None
+        entry = PackageEntry(waptfile=self.build(installer_trust='isolated',
+            approved_installer_der_path=certificate)['localpath'])
+        source = os.path.join(self.root, 'authenticated-v2')
+        entry.unzip_package(target_dir=source, cabundle=self.cert)
+        stage = os.path.join(self.root, 'fixture-stage-v2')
+        shutil.copytree(source, stage)
+        self.console.cabundle = self.cert
+        namespace = {}
+        with open(os.path.join(source, 'setup.py'), 'rb') as script:
+            eval(compile(script.read(), 'setup.py', 'exec'), namespace)
+        calls = []
+        pin = ['a' * 64]
+        namespace['_check_protected_payload'] = lambda path: None
+
+        def signer(path, handle):
+            self.assertTrue(handle)
+            self.assertEqual(os.path.basename(path), 'wapttransition.exe')
+            return pin[0]
+
+        def isolated(engine, agent, cert, digest, signer_pin):
+            self.assertEqual(digest, hashlib.sha256('inert installer fixture').hexdigest())
+            self.assertEqual(signer_pin, hashlib.sha256(der).hexdigest())
+            for locked in (engine, agent, cert):
+                with self.assertRaises(IOError):
+                    with open(locked, 'ab'):
+                        pass
+            calls.append('isolated')
+
+        def gated():
+            namespace['with_verified_transition_engine'](self.console, entry, source, stage,
+                lambda engine, digest: calls.append('launch'))
+
+        namespace['_windows_authenticode_signer'] = signer
+        namespace['_verify_isolated_installer'] = isolated
+        gated()
+        self.assertEqual(calls, ['isolated', 'launch'])
+        del calls[:]
+        pin[0] = hashlib.sha256(der).hexdigest()
+        with self.assertRaisesRegexp(RuntimeError, 'Unauthorized.*engine'):
+            gated()
+        self.assertEqual(calls, [])
+        pin[0] = 'a' * 64
+        staged_der = os.path.join(stage, 'certificates', 'authenticode-installer.der')
+        os.remove(staged_der)
+        with self.assertRaisesRegexp(RuntimeError, 'Missing or unsafe'):
+            gated()
+        with open(staged_der, 'wb') as stream:
+            stream.write('changed')
+        with self.assertRaisesRegexp(RuntimeError, 'DER differs'):
+            gated()
+        self.assertEqual(calls, [])
+        with open(staged_der, 'wb') as stream:
+            stream.write(der)
+        with open(os.path.join(stage, 'transition.json'), 'ab') as stream:
+            stream.write(' ')
+        with self.assertRaisesRegexp(RuntimeError, 'approval documents differ'):
+            gated()
+        self.assertEqual(calls, [])
+
+    def test_historical_policy_v2_fails_closed(self):
+        namespace = {}
+        template = os.path.join(self.root, 'templates', 'padit_transition_setup.py')
+        with open(template, 'rb') as stream:
+            eval(compile(stream.read(), template, 'exec'), namespace)
+        der = 'approved fixture DER'
+        pin = hashlib.sha256(der).hexdigest()
+        policy = dict(schema_version=2, installer_trust='isolated-self-signed',
+                      installer_certificate=namespace['_INSTALLER_DER'], engine_sha256='a' * 64,
+                      installer_sha256=pin)
+        authenticated = []
+        namespace['_authenticate_transition_package'] = lambda *args: authenticated.append(True)
+
+        def reject(candidate, der_in_manifest, error):
+            raw_policy = json.dumps(candidate)
+            hashes = {'signer-policy.json': hashlib.sha256(raw_policy).hexdigest()}
+            if der_in_manifest:
+                hashes[namespace['_INSTALLER_DER']] = pin
+            docs = {'signer-policy.json': raw_policy, 'transition.json': json.dumps(dict(
+                schema_version=2, deployable=False, components_sha256=hashes))}
+            def read(name, limit):
+                self.assertTrue(authenticated)
+                return docs[name]
+            with self.assertRaisesRegexp(RuntimeError, error):
+                namespace['_approval_for_locked_package'](None, None, None, None, {}, read, None)
+            del authenticated[:]
+
+        reject(dict(policy, schema_version=3), True, 'Unsupported')
+        reject(dict(policy, installer_trust='windows'), True, 'Unsupported')
+        reject(dict(policy, installer_sha256='bad'), True, 'fingerprint')
+        reject(dict(engine_sha256='a' * 64, installer_sha256=pin), True, 'does not match')
+        reject(policy, False, 'does not match')
 
     def test_release_signature_policy_rejects_unsigned_fixture(self):
         waptdevutils._verify_transition_executable = self.release_signature_check

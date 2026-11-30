@@ -144,9 +144,56 @@ begin
   end;
 end;
 
+procedure VerifyRealPayload(const Payload: UnicodeString; const Expected: string);
+var
+  Locks: TPayloadLocks;
+begin
+  LockVerifiedPayload(Payload, Expected, Locks);
+  try
+    Check(Locks[PayloadInstallerDERLock] <> INVALID_HANDLE_VALUE, 'Isolated DER was not locked');
+    WriteLn('PASS reopened protected payload and verified persisted manifest, DER and PE signatures');
+  finally
+    ReleasePayload(Locks);
+  end;
+end;
+
+procedure TestIsolatedPolicy;
+var
+  Stream: TStringStream;
+  Policy: TTransitionSignerPolicy;
+  Pin: string;
+begin
+  Pin := StringOfChar('b', 64);
+  Stream := TStringStream.Create('{"schema_version":2,"installer_trust":"isolated-self-signed",' +
+    '"installer_certificate":"certificates/authenticode-installer.der","engine_sha256":"' +
+    StringOfChar('a', 64) + '","installer_sha256":"' + Pin + '"}');
+  try
+    Policy := ParseTransitionSignerPolicy(Stream);
+    Check(Policy.IsolatedInstaller and (Policy.InstallerSignerSHA256 = Pin), 'Invalid v2 policy dispatch');
+  finally
+    Stream.Free;
+  end;
+  WriteLn('PASS isolated signer policy v2');
+end;
+
 var
   Root: UnicodeString;
 begin
+  if (ParamCount = 4) and (ParamStr(1) = '--stage-approved') then
+  begin
+    StagePayload(UnicodeString(ParamStr(2)), UnicodeString(ParamStr(3)), ParamStr(4));
+    Halt(0);
+  end;
+  if (ParamCount = 3) and (ParamStr(1) = '--verify-approved') then
+  begin
+    VerifyRealPayload(UnicodeString(ParamStr(2)), ParamStr(3));
+    Halt(0);
+  end;
+  if ParamStr(1) = '--v2-policy-only' then
+  begin
+    TestIsolatedPolicy;
+    Halt(0);
+  end;
   Root := IncludeTrailingPathDelimiter(ExtractFileDir(UnicodeString(ParamStr(0)))) + 'isolated\';
   TestPolicy(IncludeTrailingPathDelimiter(ExtractFileDir(UnicodeString(ParamStr(0)))));
   if ParamStr(1) <> '--policy-only' then

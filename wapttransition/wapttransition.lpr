@@ -4,7 +4,7 @@ program wapttransition;
 {$apptype console}
 
 uses
-  SysUtils, Windows, transitionstate, transitionprecheck;
+  SysUtils, Windows, transitionstate, transitionprecheck, transitionauthenticode;
 
 {$R *.res}
 
@@ -75,6 +75,12 @@ begin
       PrintHelp
     else if (ParamCount = 1) and (ParamStr(1) = '--version') then
       WriteLn('wapttransition ', FileVersion)
+    else if (ParamCount = 5) and (ParamStr(1) = '--verify-isolated-installer') then
+    begin
+      CheckIsolatedInstallerFiles(UnicodeString(ParamStr(2)), UnicodeString(ParamStr(3)),
+        ParamStr(4), ParamStr(5));
+      WriteLn('PASS isolated Authenticode');
+    end
     else if (ParamCount = 2) and ((ParamStr(1) = '--historical-relay') or
       (ParamStr(1) = '--record-authenticated-payload')) then
       HandleStagedPayload

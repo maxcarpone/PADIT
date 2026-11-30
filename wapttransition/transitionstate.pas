@@ -1490,7 +1490,7 @@ begin
     Payload := FRoot + 'staging\payload';
     LockVerifiedPayload(Payload, Data.Get('payload_sha256', ''), Locks);
     try
-      if Locks[High(Locks)] = INVALID_HANDLE_VALUE then
+      if Locks[PayloadSetupLock] = INVALID_HANDLE_VALUE then
         raise ETransitionState.Create('Approved enrollment requires the staged identity collector');
       InstallDir := UTF8Decode(Field(Data.Objects['source'], 'install_dir', jtString).AsString);
       KeyPath := UTF8Decode(Field(Data.Objects['source'], 'key_path', jtString).AsString);

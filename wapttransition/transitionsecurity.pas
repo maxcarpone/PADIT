@@ -9,13 +9,12 @@ uses Classes, SysUtils, Windows;
 
 type
   ESecurityPrecheck = class(Exception);
-  // Maintenance will take these SHA256 pins from public signer certificates
-  // and provision them through trusted PADIT configuration outside the package.
-  // A future policy can allow N and N-1 independently for both roles during
-  // renewal. WinVerifyTrust remains required for each authorized signer.
   TTransitionSignerPolicy = record
     InstallerSignerSHA256, EngineSignerSHA256: string;
+    IsolatedInstaller: Boolean;
   end;
+
+const IsolatedInstallerDER = 'certificates/authenticode-installer.der';
 
 function ParseTransitionSignerPolicy(Stream: TStream): TTransitionSignerPolicy;
 function LoadTransitionSignerPolicy(const ProtectedRoot: UnicodeString): TTransitionSignerPolicy;
@@ -179,8 +178,16 @@ begin
     try
       Require(Data is TJSONObject, 'Invalid PADIT signer policy format');
       Policy := TJSONObject(Data);
-      Require((Policy.Count = 2) and (Policy.Find('engine_sha256', jtString) <> nil) and
+      Result.IsolatedInstaller := Policy.Count <> 2;
+      Require((Policy.Find('engine_sha256', jtString) <> nil) and
         (Policy.Find('installer_sha256', jtString) <> nil), 'Invalid PADIT signer policy fields');
+      if Result.IsolatedInstaller then
+        Require((Policy.Count = 5) and (Policy.Find('schema_version', jtNumber) <> nil) and
+          (Policy.Find('schema_version').AsJSON = '2') and
+          (Policy.Find('installer_trust', jtString) <> nil) and
+          (Policy.Strings['installer_trust'] = 'isolated-self-signed') and
+          (Policy.Find('installer_certificate', jtString) <> nil) and
+          (Policy.Strings['installer_certificate'] = IsolatedInstallerDER), 'Unsupported isolated signer policy');
       Result.EngineSignerSHA256 := Policy.Strings['engine_sha256'];
       Result.InstallerSignerSHA256 := Policy.Strings['installer_sha256'];
       Require(IsSHA256(Result.EngineSignerSHA256) and IsSHA256(Result.InstallerSignerSHA256),

@@ -6,21 +6,27 @@ interface
 
 uses Windows, SysUtils, transitionsecurity;
 
+const
+  PayloadSetupLock = 8;
+  PayloadInstallerDERLock = 9;
+
 type
   EHandoff = class(Exception);
-  TPayloadLocks = array[0..8] of THandle;
+  TPayloadLocks = array[0..PayloadInstallerDERLock] of THandle;
 
 procedure StagePayload(const SourceDir, Destination: UnicodeString; const ManifestDigest: string);
 procedure ReleasePayload(var Locks: TPayloadLocks);
 procedure LockVerifiedPayload(const Directory: UnicodeString; const ApprovedDigest: string;
   out Locks: TPayloadLocks);
+procedure CheckStagedInstallerAuthenticode(const Root: UnicodeString; Installer: THandle;
+  const Policy: TTransitionSignerPolicy; const ApprovedDigest: string);
 procedure CheckStagedPayload(const Directory: UnicodeString; const ApprovedDigest: string);
 function OpenProducer(PID: DWORD; Created: QWord; const ImagePath: UnicodeString): THandle;
 procedure WaitForProducer(Producer: THandle; Timeout: DWORD);
 
 implementation
 
-uses Classes, fpjson, jsonparser, jsonscanner, transitionstorage;
+uses Classes, fpjson, jsonparser, jsonscanner, transitionstorage, transitionauthenticode;
 
 const
   Components: array[0..7] of UnicodeString = ('waptagent.exe', 'patchs/wapttransition.exe',
@@ -83,7 +89,9 @@ begin
     (Data.Find('schema_version').AsJSON = '2') and (Data.Find('deployable', jtBoolean) <> nil) and
     not Data.Booleans['deployable'], 'Unsupported transition contract');
   Result := TJSONObject(Data.Find('components_sha256', jtObject));
-  Require((Result <> nil) and (Result.Count in [Length(Components) - 1, Length(Components)]), 'Invalid transition component list');
+  Require(Result <> nil, 'Missing transition component list');
+  Require(Result.Count = Length(Components) - Ord(Result.Find('setup.py') = nil) +
+    Ord(Result.Find(IsolatedInstallerDER) <> nil), 'Invalid transition component list');
 end;
 
 procedure ReleasePayload(var Locks: TPayloadLocks);
@@ -117,11 +125,17 @@ begin
       for I := Low(Components) to High(Components) do
       begin
         Name := Components[I];
-        if (Name = 'setup.py') and (Hashes.Count = Length(Components) - 1) and
-          (Hashes.Find('setup.py') = nil) then Continue;
+        if (Name = 'setup.py') and (Hashes.Find('setup.py') = nil) then Continue;
         Locks[I + 1] := FileHandle(Root + UTF8Decode(StringReplace(UTF8Encode(Name), '/', '\', [rfReplaceAll])), True);
         Require(FileSHA256(Locks[I + 1]) = Hashes.Get(UTF8Encode(Name), ''),
           'Staged component SHA256 mismatch');
+      end;
+      if Hashes.Find(IsolatedInstallerDER) <> nil then
+      begin
+        Require(Locks[PayloadSetupLock] <> INVALID_HANDLE_VALUE, 'Isolated policy requires signed setup.py');
+        Locks[PayloadInstallerDERLock] := FileHandle(Root + 'certificates\authenticode-installer.der', True);
+        Require(FileSHA256(Locks[PayloadInstallerDERLock]) = Hashes.Get(IsolatedInstallerDER, ''),
+          'Staged installer DER SHA256 mismatch');
       end;
     finally
       Data.Free;
@@ -140,6 +154,44 @@ begin
   ReleasePayload(Locks);
 end;
 
+procedure CheckInstallerWithLocks(const Root: UnicodeString; Installer: THandle;
+  const Policy: TTransitionSignerPolicy; const Locks: TPayloadLocks);
+begin
+  Require(Policy.IsolatedInstaller = (Locks[PayloadInstallerDERLock] <> INVALID_HANDLE_VALUE),
+    'Authenticated installer DER does not match the signer policy');
+  if Policy.IsolatedInstaller then
+    CheckIsolatedInstallerFromHandles(Installer, Locks[PayloadInstallerDERLock], FileSHA256(Locks[1]),
+      Policy.InstallerSignerSHA256)
+  else
+    CheckAuthenticode(IncludeTrailingPathDelimiter(Root) + 'waptagent.exe', Installer, Policy.InstallerSignerSHA256);
+end;
+
+procedure CheckStagedInstallerAuthenticode(const Root: UnicodeString; Installer: THandle;
+  const Policy: TTransitionSignerPolicy; const ApprovedDigest: string);
+var
+  Locks: TPayloadLocks;
+  Authenticated: TTransitionSignerPolicy;
+begin
+  if ApprovedDigest = '' then
+  begin
+    // Legacy fixture prechecks can supply a Windows policy without staging.
+    Require(not Policy.IsolatedInstaller, 'Isolated installer requires an approved manifest digest');
+    CheckAuthenticode(IncludeTrailingPathDelimiter(Root) + 'waptagent.exe', Installer, Policy.InstallerSignerSHA256);
+    Exit;
+  end;
+  LockPayload(Root, ApprovedDigest, Locks);
+  try
+    Authenticated := LoadTransitionSignerPolicy(Root);
+    Require((Policy.IsolatedInstaller = Authenticated.IsolatedInstaller) and
+      (Policy.InstallerSignerSHA256 = Authenticated.InstallerSignerSHA256) and
+      (Policy.EngineSignerSHA256 = Authenticated.EngineSignerSHA256),
+      'Installer policy differs from authenticated staging');
+    CheckInstallerWithLocks(Root, Installer, Authenticated, Locks);
+  finally
+    ReleasePayload(Locks);
+  end;
+end;
+
 procedure LockVerifiedPayload(const Directory: UnicodeString; const ApprovedDigest: string;
   out Locks: TPayloadLocks);
 var
@@ -151,8 +203,8 @@ begin
   LockPayload(Directory, ApprovedDigest, Locks);
   try
     Policy := LoadTransitionSignerPolicy(Root);
-    CheckAuthenticode(Root + 'waptagent.exe', Locks[1], Policy.InstallerSignerSHA256);
     CheckAuthenticode(Root + 'patchs\wapttransition.exe', Locks[2], Policy.EngineSignerSHA256);
+    CheckInstallerWithLocks(Root, Locks[1], Policy, Locks);
   except
     ReleasePayload(Locks);
     raise;
@@ -218,6 +270,8 @@ begin
     for Name in Components do
       if (Name <> 'setup.py') or (Hashes.Find('setup.py') <> nil) then
         CopyVerified(Name, Hashes.Get(UTF8Encode(Name), ''), Int64(2)*1024*1024*1024);
+    if Hashes.Find(IsolatedInstallerDER) <> nil then
+      CopyVerified(IsolatedInstallerDER, Hashes.Get(IsolatedInstallerDER, ''), 65536);
   finally
     Data.Free;
   end;

@@ -3450,6 +3450,93 @@ Qualification intégrale réalisée par Max et ChatGPT sur waptworm, Debian 12 e
 - Disque virtuel agrandi de 80 à 100 Gio. Partition C: de 98,90 Gio avec 28,16 Gio disponibles. WinRE réactivé sur la partition 4.
 - Kit-staging, BuildKit et runtimes préservés. Aucun nettoyage supplémentaire requis.
 
+### W109-126-N5C4 — Validation Authenticode isolée de l'installateur
+
+- Nouveau vérificateur Pascal Win32 pour un certificat autosigné explicitement approuvé. SHA256 du fichier entier, signature CMS et condensat Authenticode PE SHA256 vérifiés séparément. Le certificat signataire vérifié doit correspondre exactement au DER approuvé et à son empreinte. Contrôles d'autosignature, de validité courante, d'EKU Code Signing et de Key Usage digitalSignature si présent.
+- Uniquement une entrée de certificat PE, un signataire et un certificat CMS embarqué. Les signatures imbriquées sont refusées. Les attributs d'horodatage reconnus ne prolongent pas la validité du certificat et ne servent pas de preuve de confiance. La confiance du certificat autosigné repose sur l'approbation explicite du DER. Les CA et autorités d'horodatage privées restent hors périmètre. Le retrait du certificat approuvé devra être défini lors du raccordement.
+- Compilation du seul pilote Windows x86 avec le FPC 3.2.2 de Lazarus 4.8 : PASS. Essais avec certificats synthétiques et véritables signatures PE : 11/11 PASS. Le certificat positif est absent des magasins Root et TrustedPeople du compte et de la machine. Cas négatifs : mauvais certificat, mauvais pin, mauvais SHA256 fichier, PE altéré, CMS altéré, EKU incorrect, Key Usage incorrect, expiration, fichier non signé et signature imbriquée.
+- Pilote de qualification en lecture seule W109-126-N5C4-verifier.exe dans PADIT-transfer. Restent à qualifier l'agent réel 1.8.3.7774 avec le certificat public du parc obtenu indépendamment, SYSTEM, Windows 7 SP1 et Server 2008 R2 SP1. Confiance Windows et WinVerifyTrust inchangés pour les parcours existants. Aucun raccordement au générateur, au template historique ou à l'orchestrateur.
+- Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N5C5 / N5C6 — Qualification Maintenance et générateur
+
+- N5C5 Maintenance : PASS Verifier SHA256, PASS isolated Authenticode, PASS N5C5 (exit 0). Agent 1.8.3.7774 SHA256 9B8C06C208E2DFB01B8C939AD3535EDACFC46A37B6B6C897372485B856880C1A. Certificat public issu du répertoire SSL historique WAPT et approuvé indépendamment de l'EXE, SHA256 DER 1FD856F87E68B468839639287AA08E4413869C81D78E069CD6B1917CDD456734.
+- Décisions RC1 : aucune expiration propre au paquet. Le certificat doit rester valide à l'instant du contrôle isolé, sans prolongation par horodatage. La protection provisoire serveur reste limitée à 24 heures et distincte de la validité du paquet. Le comportement historique de réinscription FOG est préservé.
+- Le générateur utilise par défaut la confiance Windows et conserve sa politique historique. Le mode isolé exige un DER public approuvé fourni par l'appelant, authentifie le moteur sous Windows et maintient les trois fichiers verrouillés pendant l'appel natif. La politique version 2 du mode isolé contient les empreintes par rôle. Le DER et la politique sont liés au manifeste du paquet signé. Aucun repli de politique.
+- Nouvelle entrée native --verify-isolated-installer, sans effet sur le magasin Windows, l'installation ou l'état de transition. Le pilote utilise la même fonction de lecture et de validation. Aucun raccordement au template de préparation historique ni au relais. Le template historique refuse la nouvelle forme de politique.
+- Six tests ciblés de génération Python 2.7 PASS. Les verrous sont réels et les réponses du processus sont simulées dans les tests Python. Pilote Win32 sur signatures synthétiques 11/11 PASS. Compilation du seul projet wapttransition Win32 PASS avec Lazarus 4.8 / FPC 3.2.2.
+- L'appel de bout en bout avec le moteur compilé et signé reste à qualifier en Maintenance élevée. Le lancement du moteur en session Codex a retourné l'erreur UAC 740, conformément au manifeste requireAdministrator conservé. Sous Python 2.7, le générateur refuse les chemins non représentables sans perte dans la page de codes Windows.
+- Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N5C7 — Politique Authenticode isolée de la préparation à la reprise
+
+- Qualification N5C6A réelle en Maintenance élevée : PASS real Windows Authenticode and engine fingerprint ; PASS real generator -> isolated native verifier -> verified WAPT package ; PASS policy v2, role fingerprints and approved DER bound to the signed manifest ; PASS NON DEPLOYABLE, no publication ; PASS N5C6A (exit 0).
+- Le template Python 2.7 authentifie d'abord le paquet WAPT. Le manifeste authentifie ensuite la politique et, en v2 isolée, le DER d'installateur. Il vérifie le SHA256 des images et, avant tout lancement du moteur, la confiance Windows et l'empreinte par rôle du moteur. Il utilise ensuite --verify-isolated-installer ou le contrôle Windows historique selon la politique. Les fichiers et les répertoires concernés restent verrouillés pendant la validation et la remise au moteur.
+- Le stockage protégé vérifie le DER et les autres composants contre le manifeste approuvé. Relais et reprise rechargent la politique authentifiée et revérifient les signatures. Les précontrôles et la vérification immédiatement avant installation appliquent le même mode. Le moteur reste sous WinVerifyTrust. Les incohérences de politique et le repli vers Windows avec un DER v2 sont refusés.
+- Aucune expiration propre au paquet. Validité courante du certificat obligatoire en mode isolé, sans prolongation par horodatage. Protection provisoire de 24 heures inchangée. Retirer un certificat de la configuration ou refabriquer un paquet ne révoque pas une politique déjà signée et préparée. Ce lot n'introduit ni distribution d'une révocation ni expiration.
+- Tests ciblés Python 2.7 : 3/3 PASS. Les signatures de ces tests sont simulées et les verrous sont réels. Analyse Pascal de la politique v2 : PASS. Compilation Win32 du seul moteur et du banc : PASS. L'archive W109-126-N5C7-qualification.zip prépare les essais réels en Maintenance, avec DER du parc, moteur signé, NTFS protégé et relecture depuis un second processus. Exécution sous SYSTEM et parcours réel encore à qualifier.
+- Hook verrouillé. Relais non raccordé à RunLocalOrchestrator. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N5C7A — Qualification Authenticode réelle en Maintenance élevée
+
+- Max a qualifié le générateur réel, le template historique et le vérificateur natif avec le moteur signé, le DER du parc et le stockage NTFS protégé. Le manifeste persisté et ses composants ont été revérifiés après réouverture.
+
+  ```text
+  PASS real Windows Authenticode and engine fingerprint
+  PASS real generator -> isolated native verifier -> verified WAPT package
+  PASS policy v2, role fingerprints and approved DER bound to the signed manifest
+  PASS NON DEPLOYABLE, no publication
+  PASS reopened protected payload and verified persisted manifest, DER and PE signatures
+  PASS historical template with actual Authenticode, protected NTFS and native verifier
+  PASS N5C7 (exit 0)
+  PASS N5C7A (exit 0)
+  ```
+
+- N5C7B : contrôle sous SYSTEM encore à exécuter, en lecture seule avec le contenu protégé et l'empreinte approuvée du banc N5C7A. Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N5C7B / N5C8 — Qualification SYSTEM et revue finale
+
+- Qualification réelle N5C7B par Max en Maintenance :
+
+  ```text
+  Effective identity: AUTORITE NT\Système [S-1-5-18]
+  Bench exit: 0; scheduler result: 0
+  PASS reopened protected payload and verified persisted manifest, DER and PE signatures
+  PASS N5C7B (SYSTEM, bench exit 0)
+  ```
+
+- Revue cumulative : la signature WAPT authentifie le manifeste, la politique et le DER. Les parcours protégés lient la reprise à l'empreinte approuvée. Le moteur est vérifié par Windows et par son empreinte de rôle après génération. Les modes historique et isolé sont distincts, sans repli automatique.
+- Point bloquant de revue avant intégration : en mode isolé, le générateur accepte comme vérificateur un moteur dont la signature Windows est valide, puis inscrit l'empreinte constatée dans la politique. Aucun pin PADIT d'origine indépendante n'est comparé avant l'invocation. Le PASS avec le signataire Thouet Software ne couvre pas le refus d'un autre éditeur approuvé par Windows. Correction du code soumise à validation.
+- Point de cohérence : la version PE est lue avant le verrou utilisé pour le SHA256 et la signature de l'installateur. Cette lecture doit porter sur la même image verrouillée. Le précontrôle natif refuserait ensuite une version incohérente.
+- Décisions confirmées : aucune expiration propre au paquet, validité courante obligatoire du certificat en mode isolé, aucun prolongement par horodatage, protection provisoire serveur de 24 heures inchangée et comportement historique FOG préservé. Restent à qualifier Windows 7 SP1 et Windows Server 2008 R2 SP1.
+- Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N5C8A — Autorisation du moteur et cohérence de l'installateur
+
+- Le mode isolé exige le SHA256 DER du signataire moteur dans la configuration de confiance de la console, option transition_engine_signer_sha256 de la section [global]. L'administrateur de la distribution renseigne cette valeur depuis le certificat public de signature approuvé de la release ou les métadonnées authentifiées remises par le constructeur signé, avant de lancer le générateur. L'empreinte ne provient pas de l'EXE à vérifier. Aucun pin figé dans PADIT et aucun provisionnement automatique ajouté par ce lot.
+- Le générateur verrouille le moteur, exige Windows Authenticode valide et compare le signataire observé à la référence avant toute invocation. Une valeur absente, invalide ou divergente bloque la génération. Le mode Windows historique, sans invocation du moteur par le générateur, conserve son contrat.
+- Le verrou de lecture de l'installateur couvre la version PE, le SHA256, la signature et la création du paquet signé. Le générateur recontrôle le SHA256 des octets effectivement incorporés avant remise du paquet.
+- Tests Python 2.7 ciblés : 4/4 PASS. Signataire attendu et autre signataire Windows approuvé simulés, absence et valeur incorrecte refusées, verrous NTFS réels pendant la lecture PE et l'archivage. Le nouveau contrôle du pin reste à exercer avec la configuration approuvée en Maintenance si qualification réelle requise. Aucune relance des qualifications acquises sans rapport avec ces corrections.
+- Validité du paquet et protection provisoire serveur inchangées. Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N5C9 — Clôture du chantier Authenticode isolé
+
+- Qualification réelle N5C8B par Max en session Maintenance élevée :
+
+  ```text
+  PASS real Windows Authenticode and engine fingerprint
+  PASS absent approved engine pin refused before native invocation
+  PASS wrong approved engine pin refused after real Authenticode and before native invocation
+  PASS correct independently approved engine pin accepted with real native invocation
+  PASS real generator -> isolated native verifier -> verified WAPT package
+  PASS policy v2, role fingerprints and approved DER bound to the signed manifest
+  PASS NON DEPLOYABLE, no publication
+  PASS N5C8B (3 scenarios, exit 0)
+  ```
+
+- Chantier N5C clos. Restent au suivi la qualification Windows 7 SP1 et Server 2008 R2 SP1, l'intégration ergonomique des références de confiance dans la future interface de transition de la console sans imposer l'édition manuelle de l'INI, et le raccordement opérationnel du hook et du relais à l'orchestrateur.
+- Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite. N5D non commencé.
+
 ## Backlog post-RC1
 
 ### Gestion intelligente des réinstallations et réaffectations de postes

@@ -144,6 +144,7 @@ var
   Policy: TTransitionSignerPolicy;
   Diagnostic: RawByteString;
 begin
+  Policy := Default(TTransitionSignerPolicy);
   Policy.InstallerSignerSHA256 := ZeroHash;
   Policy.EngineSignerSHA256 := ZeroHash;
   Store := TTransitionStore.Create(Root + '\gate');

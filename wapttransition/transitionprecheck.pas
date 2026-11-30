@@ -982,7 +982,7 @@ begin
   Require(Result <> INVALID_HANDLE_VALUE, 'Cannot lock the staged installer for verification');
   try
     CheckPayload(PackageDir, Result, Metadata, RepositoryURL, Bundle, ApprovedDigest);
-    CheckAuthenticode(InstallerPath, Result, Policy.InstallerSignerSHA256);
+    CheckStagedInstallerAuthenticode(PackageDir, Result, Policy, ApprovedDigest);
   except
     CloseHandle(Result);
     raise;
