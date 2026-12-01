@@ -18,6 +18,7 @@ type
 
   TFixtureBackupCheckpoint = procedure(const BackupRoot: UnicodeString);
   ETransitionState = class(Exception);
+  ETransitionLockTimeout = class(ETransitionState);
 
   TLocalMetadata = record
     UUID, Hostname, IdentificationMode, SourceURL, SourceVersion,
@@ -48,13 +49,16 @@ type
     function AbandonInterruptedBackup(const ServiceName: UnicodeString; FixtureProcess: THandle = 0): Boolean;
     function RestoreSettledTransition(const RestoreScope, InstalledFiles: TBackupPaths;
       const IsolatedService: UnicodeString): Boolean;
-    function Load: TJSONObject;
+    function Load(const Path: UnicodeString = ''): TJSONObject;
+    function HistoricalSnapshotDigest: string;
+    procedure CheckClaimedRelayPrecheck(Data: TJSONObject);
+    procedure CheckRelayInactivity(Data: TJSONObject);
     procedure Save(Data: TJSONObject);
     function CommitState(Next: TTransitionState; const Diagnostic: string = '';
       const BackupDigest: string = ''; InitialServiceState: DWORD = 0;
       const InventoryDigest: string = ''): Boolean;
   public
-    constructor Create(const Root: UnicodeString = '');
+    constructor Create(const Root: UnicodeString = ''; LockWaitMS: DWORD = 0);
     destructor Destroy; override;
     // On return, state.json is committed. False reports a journal write failure only.
     function Initialize: Boolean;
@@ -94,10 +98,18 @@ type
     procedure StageHistoricalSnapshot(const Snapshot: UTF8String);
     procedure RecordAuthenticatedPayload(const ManifestDigest: string);
     procedure RecordFixturePayload(const Snapshot, ManifestDigest: UTF8String);
-    function ProgramHistoricalRelay(FixtureScheduler: TRelayScheduler = nil;
+    procedure ResumePreparedRelay(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil;
+      FixtureIdle: TProcedure = nil);
+    function ProgramPreparedRelay(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil;
       FixtureAtStartup: Boolean = False): string;
+    function ProgramHistoricalRelay(FixtureScheduler: TRelayScheduler = nil;
+      FixtureAtStartup: Boolean = False; const ExpectedID: string = ''): string;
     function VerifyHistoricalRelay(const TransitionID: string;
-      FixtureScheduler: TRelayScheduler = nil): TRelayEntryAction;
+      FixtureScheduler: TRelayScheduler = nil; FixtureIdle: TProcedure = nil): TRelayEntryAction;
+    function PrepareAuthenticatedPayload(const SourceDir: UnicodeString;
+      const Snapshot, ManifestDigest: UTF8String): string;
+    procedure ReopenPreparation(const TransitionID: string);
+    procedure AbandonPreparation(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil);
     procedure PrepareFixtureHandoff(const SourceDir: UnicodeString; const Snapshot, ManifestDigest: UTF8String);
     // The fixture owns the returned exclusive admission handle until it finishes.
     function AcquireFixtureHandoff(Producer: THandle; const Database: UnicodeString; Timeout: DWORD): THandle;
@@ -346,6 +358,15 @@ begin
   if Data.Find('payload_sha256') <> nil then
     if not IsConfirmationDigest(Field(Data, 'payload_sha256', jtString).AsString) then
       raise ETransitionState.Create('Invalid approved payload manifest digest');
+  if Data.Find('historical_sha256') <> nil then
+    if (Data.Find('payload_sha256') = nil) or
+      not IsConfirmationDigest(Field(Data, 'historical_sha256', jtString).AsString) then
+      raise ETransitionState.Create('Invalid approved historical snapshot digest');
+  if Data.Find('preparation_archiving') <> nil then
+    if (Current <> tsPrecheck) or (Data.Find('enrollment') <> nil) or
+      ((Data.Find('historical_sha256') = nil) <> (Data.Find('relay_claimed') = nil)) or
+      not Field(Data, 'preparation_archiving', jtBoolean).AsBoolean then
+      raise ETransitionState.Create('Invalid preparation archival intent');
   if Data.Find('relay_claimed') <> nil then
     if (Data.Find('payload_sha256') = nil) or not Field(Data, 'relay_claimed', jtBoolean).AsBoolean then
       raise ETransitionState.Create('Invalid historical relay claim');
@@ -384,7 +405,8 @@ begin
     end;
   end;
   if Data.Count <> 11 + Ord(Current = tsCompleted) + Ord(Data.Find('payload_sha256') <> nil) +
-    Ord(Data.Find('relay_claimed') <> nil) + Ord(Data.Find('enrollment') <> nil) + Ord(Data.Find('remote_confirmation') <> nil) then
+    Ord(Data.Find('relay_claimed') <> nil) + Ord(Data.Find('enrollment') <> nil) + Ord(Data.Find('remote_confirmation') <> nil) +
+    Ord(Data.Find('historical_sha256') <> nil) + Ord(Data.Find('preparation_archiving') <> nil) then
     raise ETransitionState.Create('Unexpected fields in state document');
   if Current = tsCompleted then
   begin
@@ -448,21 +470,30 @@ begin
     Field(Data, 'last_error', jtNull);
 end;
 
-constructor TTransitionStore.Create(const Root: UnicodeString);
+constructor TTransitionStore.Create(const Root: UnicodeString; LockWaitMS: DWORD);
+var
+  Started: QWord;
+  Elapsed: QWord;
+  ErrorCode: DWORD;
 begin
   inherited Create;
   FLock := INVALID_HANDLE_VALUE;
+  if LockWaitMS > 60000 then raise ETransitionState.Create('Invalid bounded transition lock wait');
   FIsolated := Root <> '';
   FRoot := SecureTransitionRoot(Root, FDirectoryPins);
-  try
+  Started := GetTickCount64;
+  repeat
     FLock := OpenStorageFile(FRoot + 'transition.lock', GENERIC_WRITE, 0, OPEN_ALWAYS);
-    if FLock = INVALID_HANDLE_VALUE then RaiseLastOSError;
-  except
-    on E: EOSError do
-      if E.ErrorCode = ERROR_SHARING_VIOLATION then
-        raise ETransitionState.Create('Another process holds the transition lock')
-      else raise;
-  end;
+    if FLock <> INVALID_HANDLE_VALUE then Break;
+    ErrorCode := GetLastError;
+    if ErrorCode <> ERROR_SHARING_VIOLATION then RaiseLastOSError(ErrorCode);
+    if LockWaitMS = 0 then raise ETransitionState.Create('Another process holds the transition lock');
+    Elapsed := GetTickCount64 - Started;
+    if Elapsed >= LockWaitMS then
+      raise ETransitionLockTimeout.Create('Historical relay lock wait expired; launch outcome remains uncertain');
+    if LockWaitMS - Elapsed < 100 then Sleep(DWORD(LockWaitMS - Elapsed))
+    else Sleep(100);
+  until False;
   SecureDirectory(FRoot + 'logs');
   SecureDirectory(FRoot + 'backup');
   SecureDirectory(FRoot + 'staging');
@@ -526,7 +557,7 @@ begin
   end;
 end;
 
-function TTransitionStore.Load: TJSONObject;
+function TTransitionStore.Load(const Path: UnicodeString): TJSONObject;
 var
   Handle: THandle;
   ErrorCode: DWORD;
@@ -534,9 +565,12 @@ var
   Parser: TJSONParser;
   Data: TJSONData;
   Payload: UTF8String;
+  StatePath: UnicodeString;
 begin
   Result := nil;
-  Handle := OpenStorageFile(FRoot + 'state.json', GENERIC_READ,
+  StatePath := Path;
+  if StatePath = '' then StatePath := FRoot + 'state.json';
+  Handle := OpenStorageFile(StatePath, GENERIC_READ,
     FILE_SHARE_READ, OPEN_EXISTING);
   if Handle = INVALID_HANDLE_VALUE then
   begin
@@ -766,8 +800,97 @@ begin
   end;
 end;
 
+procedure TTransitionStore.CheckClaimedRelayPrecheck(Data: TJSONObject);
+begin
+  if (Data.Strings['state'] <> StateNames[tsPrecheck]) or
+    (Data.Find('relay_claimed') = nil) or (Data.Find('historical_sha256', jtString) = nil) or
+    (Data.Find('enrollment') <> nil) or (Data.Find('remote_confirmation') <> nil) or
+    (Data.Objects['backup'].Find('service_initial_state') <> nil) or
+    (Data.Objects['backup'].Find('sha256') <> nil) or HasBackup or InstallerPending then
+    raise ETransitionState.Create('Claimed relay cannot be resolved in the current state');
+end;
+
+procedure TTransitionStore.CheckRelayInactivity(Data: TJSONObject);
+var
+  Snapshot: THandle;
+  Path: UnicodeString;
+begin
+  Path := FRoot + 'staging\historical.json';
+  Snapshot := OpenStorageFile(Path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
+  if Snapshot = INVALID_HANDLE_VALUE then
+    raise ETransitionState.Create('Protected historical snapshot is unavailable');
+  try
+    if (Data.Find('historical_sha256', jtString) = nil) or
+      (FileSHA256(Snapshot) <> Data.Strings['historical_sha256']) then
+      raise ETransitionState.Create('Protected historical snapshot SHA256 mismatch');
+    try
+      VerifyHistoricalPreparationIdle(ReadDocument(Path), 15 * 60 * 1000);
+      TryLog('PRECHECK historical preparation ended and WAPT is idle');
+    except
+      on E: Exception do
+      begin
+        TryLog('ERROR historical preparation inactivity: ' + E.Message);
+        raise;
+      end;
+    end;
+  finally
+    CloseHandle(Snapshot);
+  end;
+end;
+
+procedure TTransitionStore.ResumePreparedRelay(const TransitionID: string; FixtureScheduler: TRelayScheduler;
+  FixtureIdle: TProcedure);
+var
+  Data: TJSONObject;
+  Locks: TPayloadLocks;
+begin
+  if (FIsolated <> Assigned(FixtureScheduler)) or (Assigned(FixtureIdle) and not FIsolated) then
+    raise ETransitionState.Create('Relay resumption fixture requires isolated storage');
+  Data := Load;
+  try
+    if (Data <> nil) and (Data.Strings['transition_id'] = TransitionID) and
+      (Data.Find('relay_claimed') <> nil) then
+    begin
+      CheckClaimedRelayPrecheck(Data);
+      if Data.Find('preparation_archiving') <> nil then
+        raise ETransitionState.Create('Preparation archival is in progress');
+      CheckSettledRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), False, False);
+      if FIsolated then
+      begin
+        CheckStagedPayload(FRoot + 'staging\payload', Data.Strings['payload_sha256']);
+        if HistoricalSnapshotDigest <> Data.Strings['historical_sha256'] then
+          raise ETransitionState.Create('Protected historical snapshot SHA256 mismatch');
+        if Assigned(FixtureIdle) then FixtureIdle();
+      end
+      else
+      begin
+        RequireStagedRelayImage;
+        LockVerifiedPayload(FRoot + 'staging\payload', Data.Strings['payload_sha256'], Locks);
+        try
+          CheckRelayInactivity(Data);
+        finally
+          ReleasePayload(Locks);
+        end;
+      end;
+      Exit;
+    end;
+    ReopenPreparation(TransitionID);
+    if FIsolated then ProgramManagedRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), False, True)
+    else ScheduleHistoricalRelay(FRoot, UnicodeString(TransitionID), Data.Strings['payload_sha256'], True);
+  finally
+    Data.Free;
+  end;
+end;
+
+function TTransitionStore.ProgramPreparedRelay(const TransitionID: string;
+  FixtureScheduler: TRelayScheduler; FixtureAtStartup: Boolean): string;
+begin
+  if TransitionID = '' then raise ETransitionState.Create('Transition identifier is required');
+  Result := ProgramHistoricalRelay(FixtureScheduler, FixtureAtStartup, TransitionID);
+end;
+
 function TTransitionStore.ProgramHistoricalRelay(FixtureScheduler: TRelayScheduler;
-  FixtureAtStartup: Boolean): string;
+  FixtureAtStartup: Boolean; const ExpectedID: string): string;
 var
   Data: TJSONObject;
 begin
@@ -776,12 +899,14 @@ begin
   Data := Load;
   try
     if (Data = nil) or (ParseState(Data.Strings['state']) <> tsPrecheck) or
-      (Data.Find('payload_sha256', jtString) = nil) then
+      (Data.Find('payload_sha256', jtString) = nil) or (Data.Find('preparation_archiving') <> nil) then
       raise ETransitionState.Create('No fully staged historical relay');
     if (Data.Find('relay_claimed') <> nil) or InstallerPending then
       raise ETransitionState.Create('Historical relay is already claimed or installation is uncertain');
     try
       Result := Data.Strings['transition_id'];
+      if ExpectedID <> '' then ReopenPreparation(ExpectedID)
+      else if not FIsolated then ReopenPreparation(Result);
       if FIsolated then
       begin
         CheckStagedPayload(FRoot + 'staging\payload', Data.Strings['payload_sha256']);
@@ -802,24 +927,27 @@ begin
 end;
 
 function TTransitionStore.VerifyHistoricalRelay(const TransitionID: string;
-  FixtureScheduler: TRelayScheduler): TRelayEntryAction;
+  FixtureScheduler: TRelayScheduler; FixtureIdle: TProcedure): TRelayEntryAction;
 var
   Data: TJSONObject;
   Locks: TPayloadLocks;
   Current: TTransitionState;
   Action: TRelayEntryAction;
 begin
-  if FIsolated <> Assigned(FixtureScheduler) then
+  if (FIsolated <> Assigned(FixtureScheduler)) or (Assigned(FixtureIdle) and not FIsolated) then
     raise ETransitionState.Create('Fixture scheduler requires isolated storage');
   Data := Load;
   try
-    if (Data = nil) or (Data.Strings['transition_id'] <> TransitionID) then
+    if (Data = nil) or (Data.Strings['transition_id'] <> TransitionID) or
+      (Data.Find('preparation_archiving') <> nil) then
       raise ETransitionState.Create('No matching historical relay to verify');
     if FIsolated then
       CheckStagedPayload(FRoot + 'staging\payload', Data.Get('payload_sha256', ''))
     else
     begin
       RequireStagedRelayImage;
+      if (Data.Strings['state'] = StateNames[tsPrecheck]) and (Data.Find('relay_claimed') = nil) and
+        not InstallerPending then ReopenPreparation(TransitionID);
       LockVerifiedPayload(FRoot + 'staging\payload', Data.Get('payload_sha256', ''), Locks);
     end;
     try
@@ -846,6 +974,11 @@ begin
       end;
       if Action = reaRecovery then
         raise ETransitionState.Create('Historical relay requires recovery; disabled task and data preserved');
+      if (Action in [reaClaim, reaResume]) and (Current = tsPrecheck) then
+      begin
+        if not FIsolated then CheckRelayInactivity(Data)
+        else if Assigned(FixtureIdle) then FixtureIdle();
+      end;
       Result := Action;
       if Action = reaCleanup then TryLog('Historical relay task removed')
       else if Action = reaResume then TryLog('Historical relay already claimed; verified without taking control again')
@@ -858,24 +991,232 @@ begin
   end;
 end;
 
-procedure TTransitionStore.PrepareFixtureHandoff(const SourceDir: UnicodeString;
-  const Snapshot, ManifestDigest: UTF8String);
+function TTransitionStore.PrepareAuthenticatedPayload(const SourceDir: UnicodeString;
+  const Snapshot, ManifestDigest: UTF8String): string;
+var
+  Existing: TJSONObject;
+  Parsed: TJSONData;
+  Payload, Image: UnicodeString;
+  ImageLength: DWORD;
+  Locks: TPayloadLocks;
+begin
+  if not IsConfirmationDigest(ManifestDigest) then
+    raise ETransitionState.Create('Invalid approved manifest digest');
+  if (Length(Snapshot) = 0) or (Length(Snapshot) > MaxStateBytes) then
+    raise ETransitionState.Create('Invalid historical snapshot size');
+  if not FIsolated then
+  begin
+    Parsed := GetJSON(Snapshot);
+    try
+      if not (Parsed is TJSONObject) or
+        (TJSONObject(Parsed).Find('schema_version', jtNumber) = nil) or
+        (TJSONObject(Parsed).Find('schema_version').AsJSON <> '1') then
+        raise ETransitionState.Create('Invalid historical snapshot format');
+    finally
+      Parsed.Free;
+    end;
+    SetLength(Image, 32768);
+    ImageLength := GetModuleFileNameW(0, PWideChar(Image), Length(Image));
+    if (ImageLength = 0) or (ImageLength >= DWORD(Length(Image))) then RaiseLastOSError;
+    SetLength(Image, ImageLength);
+    if not UnicodeSameText(Image, IncludeTrailingPathDelimiter(SourceDir) + 'patchs\wapttransition.exe') then
+      raise ETransitionState.Create('Preparation must use the authenticated package engine');
+  end;
+  Existing := Load;
+  try
+    if Existing <> nil then
+    begin
+      if (Existing.Strings['state'] = StateNames[tsPrecheck]) and
+        (Existing.Find('historical_sha256') = nil) then
+        raise ETransitionState.Create('Interrupted preparation preserved; inspection required');
+      raise ETransitionState.Create('A transition state already exists; preparation refused');
+    end;
+  finally
+    Existing.Free;
+  end;
+  if DirectoryHasEntries(FRoot + 'staging') or HasBackup then
+    raise ETransitionState.Create('Existing staging or backup data prevents preparation');
+  // Persist the transition ID before copying. The final digest is the commit
+  // marker and is never written until staging and the snapshot are complete.
+  Initialize;
+  Payload := FRoot + 'staging\payload';
+  try
+    StagePayload(SourceDir, Payload, ManifestDigest);
+    if FIsolated then CheckStagedPayload(Payload, ManifestDigest)
+    else LockVerifiedPayload(Payload, ManifestDigest, Locks);
+    try
+      if not FIsolated and (Locks[PayloadSetupLock] = INVALID_HANDLE_VALUE) then
+        raise ETransitionState.Create('Authenticated preparation requires the signed setup.py');
+      StageHistoricalSnapshot(Snapshot);
+      Existing := Load;
+      try
+        Existing.Add('payload_sha256', ManifestDigest);
+        Existing.Add('historical_sha256', HistoricalSnapshotDigest);
+        Save(Existing);
+        Result := Existing.Strings['transition_id'];
+      finally
+        Existing.Free;
+      end;
+    finally
+      if not FIsolated then ReleasePayload(Locks);
+    end;
+  except
+    on E: Exception do
+    begin
+      TryLog('ERROR protected preparation interrupted or incomplete');
+      raise;
+    end;
+  end;
+  TryLog('PRECHECK Authenticated payload and historical snapshot prepared');
+end;
+
+function TTransitionStore.HistoricalSnapshotDigest: string;
+var
+  Handle: THandle;
+begin
+  Handle := OpenStorageFile(FRoot + 'staging\historical.json', GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
+  if Handle = INVALID_HANDLE_VALUE then
+    raise ETransitionState.Create('Protected historical snapshot is unavailable');
+  try
+    Result := FileSHA256(Handle);
+  finally
+    CloseHandle(Handle);
+  end;
+end;
+
+procedure TTransitionStore.ReopenPreparation(const TransitionID: string);
 var
   Data: TJSONObject;
+  ManifestDigest: string;
+  Locks: TPayloadLocks;
 begin
-  if not FIsolated then raise ETransitionState.Create('Handoff is restricted to isolated fixtures');
-  if not IsConfirmationDigest(ManifestDigest) then raise ETransitionState.Create('Invalid approved manifest digest');
-  Initialize;
-  StagePayload(SourceDir, FRoot + 'staging\payload', ManifestDigest);
-  StageHistoricalSnapshot(Snapshot);
   Data := Load;
   try
-    Data.Add('payload_sha256', ManifestDigest);
-    Save(Data);
+    if (Data = nil) or (Data.Strings['transition_id'] <> TransitionID) or
+      (Data.Strings['state'] <> StateNames[tsPrecheck]) or
+      (Data.Find('preparation_archiving') <> nil) or (Data.Find('relay_claimed') <> nil) or
+      InstallerPending or HasBackup then
+      raise ETransitionState.Create('No matching unopened PRECHECK preparation');
+    ManifestDigest := Data.Get('payload_sha256', '');
+    if (ManifestDigest = '') or (Data.Find('historical_sha256') = nil) then
+      raise ETransitionState.Create('Preparation lacks approved payload or historical snapshot digest');
+    if HistoricalSnapshotDigest <> Data.Strings['historical_sha256'] then
+      raise ETransitionState.Create('Protected historical snapshot SHA256 mismatch');
+    if FIsolated then CheckStagedPayload(FRoot + 'staging\payload', ManifestDigest)
+    else
+    begin
+      LockVerifiedPayload(FRoot + 'staging\payload', ManifestDigest, Locks);
+      ReleasePayload(Locks);
+    end;
   finally
     Data.Free;
   end;
-  TryLog('PRECHECK Isolated handoff payload staged and verified');
+end;
+
+procedure TTransitionStore.AbandonPreparation(const TransitionID: string;
+  FixtureScheduler: TRelayScheduler);
+var
+  Data: TJSONObject;
+  Id: TGUID;
+  ArchiveRoot, Archive: UnicodeString;
+
+  procedure MoveWithoutReplacement(const Source, Destination: UnicodeString);
+  begin
+    if not MoveFileExW(PWideChar(Source), PWideChar(Destination), MOVEFILE_WRITE_THROUGH) then
+      RaiseLastOSError;
+  end;
+
+  procedure ArchiveDirectory(const Name: UnicodeString);
+  var
+    Source, Destination: UnicodeString;
+  begin
+    Source := FRoot + Name;
+    Destination := Archive + Name;
+    CheckStorageTree(Source);
+    if DirectoryExists(Destination) then
+    begin
+      // The store constructor recreates a moved directory on reopen.
+      if DirectoryHasEntries(Source) then
+        raise ETransitionState.Create('Archival has conflicting source and destination directories');
+    end
+    else
+      MoveWithoutReplacement(Source, Destination);
+    CheckStorageTree(Destination);
+  end;
+
+begin
+  if FIsolated <> Assigned(FixtureScheduler) then
+    raise ETransitionState.Create('Preparation archive fixture requires isolated storage');
+  if not TryStringToGUID(TransitionID, Id) or (GUIDToString(Id) <> TransitionID) then
+    raise ETransitionState.Create('Invalid preparation identifier');
+  ArchiveRoot := FRoot + 'archive';
+  Archive := IncludeTrailingPathDelimiter(ArchiveRoot) + UnicodeString(TransitionID) + '\';
+  Data := Load;
+  try
+    if (Data = nil) and DirectoryExists(Archive) then
+    begin
+      // An interruption after the last rename may only have lost the reply.
+      CheckStorageTree(ExcludeTrailingPathDelimiter(Archive));
+      Data := Load(Archive + 'state.json');
+      if (Data <> nil) and (Data.Strings['transition_id'] = TransitionID) and
+        (Data.Find('preparation_archiving') <> nil) then
+      begin
+        CheckStorageTree(Archive + 'staging');
+        CheckStorageTree(Archive + 'logs');
+        Exit;
+      end;
+      raise ETransitionState.Create('Cannot verify completed preparation archive');
+    end;
+    if (Data = nil) or (Data.Strings['transition_id'] <> TransitionID) then
+      raise ETransitionState.Create('No preparation matches the identifier');
+    if (Data.Strings['state'] <> StateNames[tsPrecheck]) or
+      ((Data.Find('historical_sha256') = nil) <> (Data.Find('relay_claimed') = nil)) or
+      (Data.Find('remote_confirmation') <> nil) or
+      (Data.Find('enrollment') <> nil) or (Data.Objects['backup'].Find('service_initial_state') <> nil) or
+      (Data.Objects['backup'].Find('sha256') <> nil) or HasBackup or InstallerPending then
+      raise ETransitionState.Create('Preparation cannot be abandoned in the current state');
+    if Data.Find('relay_claimed') <> nil then
+    begin
+      CheckClaimedRelayPrecheck(Data);
+      if Data.Find('preparation_archiving') = nil then
+        CheckSettledRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), False, False)
+      else if not DirectoryExists(Archive + 'staging') then
+        CheckSettledRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), True, True)
+      else if FIsolated then RequireAbsentRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID))
+      else RequireAbsentHistoricalRelay(FRoot, UnicodeString(TransitionID));
+    end
+    else if FIsolated then RequireAbsentRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID))
+    else RequireAbsentHistoricalRelay(FRoot, UnicodeString(TransitionID));
+
+    SecureDirectory(ArchiveRoot);
+    if Data.Find('preparation_archiving') = nil then
+    begin
+      if GetFileAttributesW(PWideChar(ExcludeTrailingPathDelimiter(Archive))) <> INVALID_FILE_ATTRIBUTES then
+        raise ETransitionState.Create('Preparation archive already exists');
+      Data.Add('preparation_archiving', True);
+      Save(Data);
+    end;
+    SecureDirectory(ExcludeTrailingPathDelimiter(Archive));
+    CheckStorageTree(ExcludeTrailingPathDelimiter(Archive));
+    if (Data.Find('relay_claimed') <> nil) and not DirectoryExists(Archive + 'staging') then
+      CheckSettledRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), True, True);
+    ArchiveDirectory('staging');
+    ArchiveDirectory('logs');
+    SecureDirectory(FRoot + 'staging');
+    SecureDirectory(FRoot + 'logs');
+    // Verify both archived trees before moving the active state. This final
+    // same-volume rename frees the active slot and never overwrites an archive.
+    MoveWithoutReplacement(FRoot + 'state.json', Archive + 'state.json');
+  finally
+    Data.Free;
+  end;
+end;
+
+procedure TTransitionStore.PrepareFixtureHandoff(const SourceDir: UnicodeString;
+  const Snapshot, ManifestDigest: UTF8String);
+begin
+  if not FIsolated then raise ETransitionState.Create('Handoff is restricted to isolated fixtures');
+  PrepareAuthenticatedPayload(SourceDir, Snapshot, ManifestDigest);
 end;
 
 function TTransitionStore.AcquireFixtureHandoff(Producer: THandle;

@@ -153,7 +153,85 @@ begin
   end;
 end;
 
+procedure TestRelayIdle(const Failure: string; Events: array of string;
+  Initial: DWORD; ProcessPresent, DatabaseBusy: Boolean; Timeout: DWORD = 1500);
+var
+  Fixture: TFixture;
+  I: Integer;
 begin
+  Fixture := TFixture.Create;
+  try
+    Fixture.Current := Initial;
+    Fixture.ProcessPresent := ProcessPresent;
+    Fixture.DatabaseBusy := DatabaseBusy;
+    SetLength(Fixture.Queue, Length(Events));
+    for I := 0 to High(Events) do Fixture.Queue[I] := Events[I];
+    try
+      RequireHistoricalQuiescence(Fixture, Timeout);
+      Check(Failure = '', 'relay should have rejected the fixture');
+    except
+      on E: Exception do Check((Failure <> '') and (Pos(Failure, E.Message) > 0), E.Message);
+    end;
+    Check((Fixture.Stops = 0) and (Fixture.Restarts = 0), 'relay altered service state');
+    if Initial = SERVICE_RUNNING then
+      Check((Fixture.ProcessChecks = 0) and (Fixture.DatabaseChecks = 0),
+        'relay checked post-stop resources with active service')
+    else Check(Fixture.Polls = 0, 'relay polled an already stopped service');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure TestRelayProducer;
+var
+  Started, Exited, Kernel, UserTime: TFileTime;
+  Created: QWord;
+  Size: DWORD;
+  Image: UnicodeString;
+begin
+  Check(GetProcessTimes(GetCurrentProcess, Started, Exited, Kernel, UserTime), 'fixture creation time');
+  Created := (QWord(Started.dwHighDateTime) shl 32) or Started.dwLowDateTime;
+  SetLength(Image, 32768);
+  Size := GetModuleFileNameW(0, PWideChar(Image), Length(Image));
+  Check((Size > 0) and (Size < DWORD(Length(Image))), 'fixture image path');
+  SetLength(Image, Size);
+  WaitForPreparationProducer(GetCurrentProcessId, GetCurrentProcessId, 7, Created, Image, 20);
+  WaitForPreparationProducer(GetCurrentProcessId, 0, 0, Created - 1, Image, 20);
+  try
+    WaitForPreparationProducer(GetCurrentProcessId, 0, 0, Created, Image, 20);
+    raise Exception.Create('live producer was not rejected');
+  except
+    on E: Exception do Check(Pos('still active at deadline', E.Message) > 0, E.Message);
+  end;
+end;
+
+begin
+  if ParamStr(1) = 'n6b5-waptexit' then
+  begin
+    try
+      VerifyHistoricalPreparationIdle('{}', 100);
+      raise Exception.Create('waptexit was not rejected');
+    except
+      on E: Exception do Check(Pos('waptexit is still active', E.Message) > 0, E.Message);
+    end;
+    WriteLn('PASS N6B.5 waptexit');
+    Halt(0);
+  end;
+  if ParamStr(1) = 'n6b5' then
+  begin
+    TestRelayProducer;
+    TestRelayIdle('', [Active, Pending, Idle], SERVICE_RUNNING, False, False);
+    Test('new task after relay quiescence', 'pending', [Idle, Pending], SERVICE_RUNNING,
+      False, False, False, 0, 0);
+    TestRelayIdle('Timed out', [Pending], SERVICE_RUNNING, False, False, 50);
+    TestRelayIdle('unreachable', [''], SERVICE_RUNNING, False, False);
+    TestRelayIdle('Invalid', ['{}'], SERVICE_RUNNING, False, False);
+    TestRelayIdle('', [], SERVICE_STOPPED, False, False);
+    TestRelayIdle('process still running', [], SERVICE_STOPPED, True, False);
+    TestRelayIdle('writer still active', [], SERVICE_STOPPED, False, True);
+    WriteLn('PASS N6B.5 producer and relay inactivity');
+    Halt(0);
+  end;
   TestDatabaseWriter;
   Test('idle running service', '', [Idle], SERVICE_RUNNING, False, False, False, 1, 0);
   Test('active then idle', '', [Active, Idle], SERVICE_RUNNING, False, False, False, 1, 0);

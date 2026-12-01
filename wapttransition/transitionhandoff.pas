@@ -21,7 +21,7 @@ procedure LockVerifiedPayload(const Directory: UnicodeString; const ApprovedDige
 procedure CheckStagedInstallerAuthenticode(const Root: UnicodeString; Installer: THandle;
   const Policy: TTransitionSignerPolicy; const ApprovedDigest: string);
 procedure CheckStagedPayload(const Directory: UnicodeString; const ApprovedDigest: string);
-function OpenProducer(PID: DWORD; Created: QWord; const ImagePath: UnicodeString): THandle;
+function OpenProducer(PID: DWORD; Created: QWord; const ImagePath: UnicodeString; AllowExited: Boolean = False): THandle;
 procedure WaitForProducer(Producer: THandle; Timeout: DWORD);
 
 implementation
@@ -280,18 +280,24 @@ end;
 function ProducerImage(Process: THandle; Flags: DWORD; Path: PWideChar; var Size: DWORD): BOOL; stdcall;
   external 'kernel32.dll' name 'QueryFullProcessImageNameW';
 
-function OpenProducer(PID: DWORD; Created: QWord; const ImagePath: UnicodeString): THandle;
+function OpenProducer(PID: DWORD; Created: QWord; const ImagePath: UnicodeString; AllowExited: Boolean): THandle;
 var
   Image: UnicodeString;
   Size: DWORD;
   CreatedTime, ExitTime, KernelTime, UserTime: TFileTime;
 begin
   Result := OpenProcess(SYNCHRONIZE or QueryLimited, False, PID);
+  if (Result = 0) and AllowExited and (GetLastError = ERROR_INVALID_PARAMETER) then Exit;
   Require(Result <> 0, 'Cannot open historical producer');
   try
-    Require(GetProcessTimes(Result, CreatedTime, ExitTime, KernelTime, UserTime) and
-      (Created = ((QWord(CreatedTime.dwHighDateTime) shl 32) or CreatedTime.dwLowDateTime)),
-      'Historical producer identity does not match');
+    Require(GetProcessTimes(Result, CreatedTime, ExitTime, KernelTime, UserTime),
+      'Cannot read historical producer creation time');
+    if Created <> ((QWord(CreatedTime.dwHighDateTime) shl 32) or CreatedTime.dwLowDateTime) then
+    begin
+      Require(AllowExited, 'Historical producer identity does not match');
+      CloseHandle(Result);
+      Exit(0);
+    end;
     SetLength(Image, 32768);
     Size := Length(Image);
     Require(ProducerImage(Result, 0, PWideChar(Image), Size), 'Cannot identify historical producer image');

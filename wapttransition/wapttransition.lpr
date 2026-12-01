@@ -4,7 +4,7 @@ program wapttransition;
 {$apptype console}
 
 uses
-  SysUtils, Windows, transitionstate, transitionprecheck, transitionauthenticode;
+  SysUtils, Windows, transitionstate, transitionprecheck, transitionauthenticode, transitionrelay;
 
 {$R *.res}
 
@@ -48,13 +48,74 @@ end;
 procedure HandleStagedPayload;
 var
   Store: TTransitionStore;
+  Root: UnicodeString;
+  Nonce: string;
 begin
-  Store := TTransitionStore.Create;
+  if ParamStr(1) = '--historical-relay' then
+  begin
+    Nonce := BeginHistoricalRelayAttempt(UnicodeString(ParamStr(2)), Root);
+    try
+      Store := TTransitionStore.Create('', 30000);
+    except
+      on E: ETransitionLockTimeout do
+      begin
+        RecordManagedRelayTimeout(Root, Nonce);
+        raise;
+      end;
+    end;
+  end
+  else Store := TTransitionStore.Create;
   try
     if ParamStr(1) = '--record-authenticated-payload' then
       Store.RecordAuthenticatedPayload(ParamStr(2))
     else
       Store.VerifyHistoricalRelay(ParamStr(2));
+  finally
+    Store.Free;
+  end;
+end;
+
+procedure HandlePreparation;
+const
+  MaxSnapshot = 65536;
+var
+  Store: TTransitionStore;
+  Snapshot: UTF8String;
+  Buffer: array[0..4095] of AnsiChar;
+  Block: RawByteString;
+  Count: DWORD;
+begin
+  Snapshot := '';
+  repeat
+    if not ReadFile(GetStdHandle(STD_INPUT_HANDLE), Buffer[0], SizeOf(Buffer), Count, nil) then
+    begin
+      if GetLastError <> ERROR_BROKEN_PIPE then RaiseLastOSError;
+      Break;
+    end;
+    if Length(Snapshot) + Count > MaxSnapshot then
+      raise Exception.Create('Historical snapshot exceeds preparation limit');
+    SetString(Block, PAnsiChar(@Buffer[0]), Count);
+    Snapshot := Snapshot + Block;
+  until Count = 0;
+  Store := TTransitionStore.Create;
+  try
+    WriteLn(Store.PrepareAuthenticatedPayload(UnicodeString(ParamStr(2)), Snapshot, ParamStr(3)));
+  finally
+    Store.Free;
+  end;
+end;
+
+procedure HandlePreparationRecovery;
+var
+  Store: TTransitionStore;
+begin
+  Store := TTransitionStore.Create;
+  try
+    if ParamStr(1) = '--verify-preparation' then Store.ReopenPreparation(ParamStr(2))
+    else if ParamStr(1) = '--program-historical-relay' then Store.ProgramPreparedRelay(ParamStr(2))
+    else if ParamStr(1) = '--resume-historical-relay' then Store.ResumePreparedRelay(ParamStr(2))
+    else Store.AbandonPreparation(ParamStr(2));
+    WriteLn(ParamStr(2));
   finally
     Store.Free;
   end;
@@ -81,6 +142,13 @@ begin
         ParamStr(4), ParamStr(5));
       WriteLn('PASS isolated Authenticode');
     end
+    else if (ParamCount = 3) and (ParamStr(1) = '--prepare-authenticated-payload') then
+      HandlePreparation
+    else if (ParamCount = 2) and ((ParamStr(1) = '--verify-preparation') or
+      (ParamStr(1) = '--abandon-preparation') or
+      (ParamStr(1) = '--program-historical-relay') or
+      (ParamStr(1) = '--resume-historical-relay')) then
+      HandlePreparationRecovery
     else if (ParamCount = 2) and ((ParamStr(1) = '--historical-relay') or
       (ParamStr(1) = '--record-authenticated-payload')) then
       HandleStagedPayload
@@ -94,6 +162,11 @@ begin
       ExitCode := ExitUsage;
     end;
   except
+    on E: ETransitionLockTimeout do
+    begin
+      WriteLn(StdErr, 'wapttransition: ', E.Message);
+      ExitCode := 4;
+    end;
     on E: Exception do
     begin
       WriteLn(StdErr, 'wapttransition: ', E.Message);

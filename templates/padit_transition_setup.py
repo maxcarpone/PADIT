@@ -151,10 +151,25 @@ def _historical_database(database_path, preparation_row_id, preparation_package,
                 sqlite.sqlite3_close(db)
 
 
+def _preparation_process():
+    from ctypes import wintypes
+    kernel = ctypes.windll.kernel32
+    handle = wintypes.HANDLE(-1)
+    created, exited, kernel_time, user_time = (wintypes.FILETIME() for _ in range(4))
+    if not kernel.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                  ctypes.byref(kernel_time), ctypes.byref(user_time)):
+        raise ctypes.WinError()
+    image = ctypes.create_unicode_buffer(32768)
+    length = kernel.GetModuleFileNameW(None, image, len(image))
+    if not 0 < length < len(image):
+        raise ctypes.WinError()
+    return ((long(created.dwHighDateTime) << 32) | created.dwLowDateTime, image.value)
+
+
 def collect_historical_snapshot(config_path, install_dir, working_dir,
                                 preparation_row_id=None, preparation_package=None,
                                 preparation_task_id=None, check_integrity=False):
-    """Return JSON bytes for native staging. Only the future orchestrator may call this."""
+    """Return JSON bytes for native staging without modifying the historical installation."""
     from ConfigParser import RawConfigParser
     import setuphelpers
 
@@ -204,11 +219,13 @@ def collect_historical_snapshot(config_path, install_dir, working_dir,
             uuid in ('.', '..') or
             (registered_uuid and registered_uuid != uuid)):
         raise RuntimeError('Current and recorded WAPT identity do not agree')
+    created, image = _preparation_process() if preparation_row_id is not None else (None, None)
     return json.dumps(dict(schema_version=1, config_path=config_path,
         database_path=database_path, hostname=hostname, uuid=uuid,
         registered_uuid=registered_uuid or None, identification_mode=mode,
         preparation_pid=os.getpid() if preparation_row_id is not None else None,
-        preparation_task_id=preparation_task_id), ensure_ascii=True)
+        preparation_task_id=preparation_task_id, preparation_created=created,
+        preparation_image=image), ensure_ascii=True)
 
 
 def verify_installed_snapshot(config_path, install_dir, working_dir, expected_uuid, expected_mode):
@@ -427,12 +444,20 @@ def _check_protected_payload(path):
 
 
 def with_verified_transition_engine(wapt, entry, package_dir, protected_payload_dir, use_engine):
-    """Gate future first use. The callback must start the approved image before returning."""
+    """Gate first use of an already protected staged copy."""
+    if not protected_payload_dir:
+        raise RuntimeError('The first native launch requires a protected staged copy')
+    return _with_verified_payload(wapt, entry, package_dir, protected_payload_dir, use_engine)
+
+
+def _with_verified_payload(wapt, entry, package_dir, protected_payload_dir, use_engine):
     from ctypes import wintypes
 
     package_dir = os.path.abspath(package_dir)
-    protected_payload_dir = os.path.abspath(protected_payload_dir)
-    if os.path.normcase(package_dir) == os.path.normcase(protected_payload_dir):
+    if protected_payload_dir is not None:
+        protected_payload_dir = os.path.abspath(protected_payload_dir)
+    image_dir = protected_payload_dir or package_dir
+    if protected_payload_dir and os.path.normcase(package_dir) == os.path.normcase(image_dir):
         raise RuntimeError('The first native launch requires a protected staged copy')
     if not entry.localpath or not os.path.isfile(entry.localpath):
         raise RuntimeError('Transition requires an authenticated WAPT archive')
@@ -449,7 +474,7 @@ def with_verified_transition_engine(wapt, entry, package_dir, protected_payload_
     paths = {}
     try:
         directories = set()
-        for root in (os.path.dirname(os.path.abspath(entry.localpath)), package_dir, protected_payload_dir):
+        for root in (os.path.dirname(os.path.abspath(entry.localpath)), package_dir, image_dir):
             for directory in ancestors(root):
                 if directory not in directories:
                     handles.append(_locked_path(directory, directory=True))
@@ -458,14 +483,14 @@ def with_verified_transition_engine(wapt, entry, package_dir, protected_payload_
         handles.append(_locked_path(os.path.join(package_dir, 'WAPT'), directory=True))
         for name in (entry.get_manifest_filename('sha256'), entry.get_signature_filename('sha256')):
             handles.append(_locked_path(os.path.join(package_dir, *name.split('/'))))
-        handles.append(_locked_path(os.path.join(protected_payload_dir, 'patchs'), directory=True))
+        handles.append(_locked_path(os.path.join(image_dir, 'patchs'), directory=True))
         for name in ('transition.json', 'signer-policy.json'):
             path = os.path.join(package_dir, name)
             handle = _locked_path(path)
             handles.append(handle)
             paths[name] = (path, handle)
         for name in ('waptagent.exe', 'patchs/wapttransition.exe'):
-            path = os.path.join(protected_payload_dir, *name.split('/'))
+            path = os.path.join(image_dir, *name.split('/'))
             handle = _locked_path(path)
             handles.append(handle)
             paths[name] = (path, handle)
@@ -477,29 +502,32 @@ def with_verified_transition_engine(wapt, entry, package_dir, protected_payload_
                 raise RuntimeError('Invalid transition document size')
             return data
 
-        for path in (protected_payload_dir, os.path.join(protected_payload_dir, 'patchs'),
-                     paths['waptagent.exe'][0], paths['patchs/wapttransition.exe'][0]):
-            _check_protected_payload(path)
-        for name, maximum in (('transition.json', 65536), ('signer-policy.json', 4096)):
-            staged_path = os.path.join(protected_payload_dir, name)
-            handles.append(_locked_path(staged_path))
-            _check_protected_payload(staged_path)
-            with open(staged_path, 'rb') as staged:
-                if staged.read(maximum + 1) != read(name, maximum):
-                    raise RuntimeError('Staged approval documents differ from the authenticated package')
+        if protected_payload_dir:
+            for path in (protected_payload_dir, os.path.join(image_dir, 'patchs'),
+                         paths['waptagent.exe'][0], paths['patchs/wapttransition.exe'][0]):
+                _check_protected_payload(path)
+            for name, maximum in (('transition.json', 65536), ('signer-policy.json', 4096)):
+                staged_path = os.path.join(protected_payload_dir, name)
+                handles.append(_locked_path(staged_path))
+                _check_protected_payload(staged_path)
+                with open(staged_path, 'rb') as staged:
+                    if staged.read(maximum + 1) != read(name, maximum):
+                        raise RuntimeError('Staged approval documents differ from the authenticated package')
         def lock_staged_der():
-            for root in (package_dir, protected_payload_dir):
+            for root in (package_dir, image_dir):
                 handles.append(_locked_path(os.path.join(root, 'certificates'), directory=True))
-            _check_protected_payload(os.path.join(protected_payload_dir, 'certificates'))
+            if protected_payload_dir:
+                _check_protected_payload(os.path.join(image_dir, 'certificates'))
             member = _INSTALLER_DER.split('/')
             original = os.path.join(package_dir, *member)
-            staged = os.path.join(protected_payload_dir, *member)
+            staged = os.path.join(image_dir, *member)
             try:
                 handles.append(_locked_path(original))
                 handles.append(_locked_path(staged))
             except WindowsError:
                 raise RuntimeError('Missing or unsafe approved installer DER')
-            _check_protected_payload(staged)
+            if protected_payload_dir:
+                _check_protected_payload(staged)
             paths[_INSTALLER_DER] = (original, None)
             expected = read(_INSTALLER_DER, 65536)
             with open(staged, 'rb') as stream:
@@ -513,6 +541,45 @@ def with_verified_transition_engine(wapt, entry, package_dir, protected_payload_
     finally:
         for handle in reversed(handles):
             ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
+
+
+def _prepare_authenticated_payload(wapt, entry, package_dir, config_path, install_dir, working_dir,
+                                   invoke, **snapshot_options):
+    """Authenticate and stage without scheduling or changing the historical installation."""
+    package_dir = os.path.abspath(package_dir)
+
+    def prepare(engine, digest):
+        snapshot = collect_historical_snapshot(config_path, install_dir, working_dir, **snapshot_options)
+        return invoke(engine, package_dir, digest, snapshot)
+
+    return _with_verified_payload(wapt, entry, package_dir, None, prepare)
+
+
+def prepare_authenticated_transition(wapt, entry, package_dir, config_path, install_dir, working_dir,
+                                     **snapshot_options):
+    """Internal preparation entry point. The package install hook remains closed."""
+    import subprocess
+
+    def invoke(engine, source, digest, snapshot):
+        paths = []
+        for path in (engine, source):
+            path = unicode(path)
+            encoded = path.encode('mbcs')
+            if encoded.decode('mbcs') != path:
+                raise RuntimeError('Preparation path is not representable in the Windows code page')
+            paths.append(encoded)
+        child = subprocess.Popen([paths[0], '--prepare-authenticated-payload', paths[1], digest],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, cwd=os.path.dirname(paths[0]))
+        output = child.communicate(snapshot)[0].strip()
+        if child.returncode:
+            raise RuntimeError('Protected preparation refused: %s' % output)
+        if not re.match(r'\A\{[0-9A-Fa-f-]{36}\}\Z', output):
+            raise RuntimeError('Invalid native preparation identifier')
+        return output
+
+    return _prepare_authenticated_payload(wapt, entry, package_dir, config_path, install_dir, working_dir,
+                                          invoke, **snapshot_options)
 
 
 def record_verified_transition_payload(wapt, entry, package_dir, protected_payload_dir):

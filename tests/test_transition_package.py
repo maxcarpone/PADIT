@@ -18,6 +18,19 @@ from waptcrypto import SSLPrivateKey
 from waptpackage import PackageEntry
 
 
+def _parse_scheduler_xml(text):
+    """Parse the registered-task XML supplied as Unicode by COM."""
+    import xml.etree.ElementTree as ET
+
+    if not isinstance(text, unicode):
+        raise TypeError('Expected Unicode XML from Task Scheduler COM')
+    text = text.lstrip(u'\ufeff')
+    if text.startswith(u'<?xml '):
+        # The old encoding describes the serialization, not this BSTR.
+        _, text = text.split(u'?>', 1)
+    return ET.fromstring(text.encode('utf-8'))
+
+
 class OfflineRepository(object):
     def __init__(self):
         self.entries = []
@@ -448,6 +461,572 @@ class TransitionPackageTest(unittest.TestCase):
             self.assertEqual(fixture.relay(transition_id), 'READY FOR LOCAL ORCHESTRATOR')
             self.assertEqual(read_state()['state'], 'PRECHECK')
             self.assertTrue(read_state()['relay_claimed'])
+
+    def _preparation_fixture(self, isolated=False):
+        options = {}
+        if isolated:
+            der = self.write('approved-preparation.der', 'fixture preparation DER')
+            original = waptdevutils._verify_isolated_transition_installer
+            self.addCleanup(setattr, waptdevutils, '_verify_isolated_transition_installer', original)
+            waptdevutils._verify_isolated_transition_installer = lambda *args: None
+            options = dict(installer_trust='isolated', approved_installer_der_path=der)
+        entry = PackageEntry(waptfile=self.build(**options)['localpath'])
+        source = os.path.join(self.root, 'preparation-source')
+        entry.unzip_package(target_dir=source, cabundle=self.cert)
+        self.console.cabundle = self.cert
+        conf = self.write('wapt-get.ini',
+            '[global]\nfake_hostname=fixture.invalid\nuuid=fixture-id\ndbpath=fixture.sqlite\n')
+        db = sqlite3.connect(os.path.join(self.root, 'fixture.sqlite'))
+        try:
+            db.execute('CREATE TABLE wapt_params(name,value,create_date,ptype)')
+            db.execute('CREATE TABLE wapt_localstatus(id,package,process_id,install_status)')
+            db.execute("INSERT INTO wapt_params VALUES ('uuid','fixture-id','2026-01-01','str')")
+            db.commit()
+        finally:
+            db.close()
+        namespace = {}
+        with open(os.path.join(source, 'setup.py'), 'rb') as stream:
+            eval(compile(stream.read(), 'setup.py', 'exec'), namespace)
+        namespace['_windows_authenticode_signer'] = lambda path, handle: (
+            'a' if os.path.basename(path) == 'wapttransition.exe' else 'b') * 64
+        return entry, source, conf, namespace
+
+    def test_prepare_only_authenticated_python_boundary(self):
+        entry, source, conf, namespace = self._preparation_fixture()
+        calls = []
+
+        def capture(engine, directory, digest, snapshot):
+            self.assertEqual(directory, source)
+            self.assertEqual(json.loads(snapshot)['uuid'], 'fixture-id')
+            self.assertEqual(os.path.basename(engine), 'wapttransition.exe')
+            for path in (engine, os.path.join(source, 'waptagent.exe'),
+                         os.path.join(source, 'transition.json')):
+                with self.assertRaises(IOError):
+                    with open(path, 'ab'):
+                        pass
+            calls.append(digest)
+
+        prepare = namespace['_prepare_authenticated_payload']
+        prepare(self.console, entry, source, conf, self.root, self.root, capture)
+        self.assertEqual(len(calls), 1)
+        with open(os.path.join(source, 'transition.json'), 'ab') as stream:
+            stream.write(' ')
+        with self.assertRaises(Exception):
+            prepare(self.console, entry, source, conf, self.root, self.root, capture)
+        self.assertEqual(len(calls), 1)
+        self.assertRaises(RuntimeError, namespace['install'])
+
+    def test_prepare_only_isolated_policy_dispatch(self):
+        entry, source, conf, namespace = self._preparation_fixture(isolated=True)
+        events = []
+
+        def verify(engine, installer, certificate, digest, pin):
+            self.assertEqual(os.path.basename(engine), 'wapttransition.exe')
+            self.assertEqual(os.path.basename(installer), 'waptagent.exe')
+            self.assertEqual(os.path.basename(certificate), 'authenticode-installer.der')
+            with self.assertRaises(IOError):
+                with open(certificate, 'ab'):
+                    pass
+            events.append('verified')
+
+        namespace['_verify_isolated_installer'] = verify
+        namespace['_prepare_authenticated_payload'](self.console, entry, source, conf,
+            self.root, self.root, lambda *args: events.append('prepare'))
+        self.assertEqual(events, ['verified', 'prepare'])
+
+    def test_prepare_only_native_lifecycle(self):
+        driver = os.environ.get('PADIT_N6A_DRIVER')
+        if not driver:
+            self.skipTest('Elevated isolated NTFS driver required')
+        entry, source, conf, namespace = self._preparation_fixture()
+
+        def run(mode, root, *args, **kwargs):
+            process = subprocess.Popen([driver, mode, root] + list(args), stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            output = process.communicate(kwargs.get('data'))[0].strip()
+            return process.returncode, output
+
+        def read(path):
+            with open(path, 'rb') as stream:
+                return stream.read()
+
+        root = os.path.join(self.root, 'stable-store')
+        interrupted = os.path.join(self.root, 'interrupted-store')
+        pending = os.path.join(interrupted, 'state.json')
+        manifest_digest = hashlib.sha256(read(os.path.join(source, 'transition.json'))).hexdigest()
+
+        def capture(engine, directory, digest, snapshot):
+            rc, transition_id = run('prepare-only', root, directory, digest, data=snapshot + '\n')
+            self.assertEqual(rc, 0, transition_id)
+            state_path = os.path.join(root, 'state.json')
+            before = read(state_path)
+            state = json.loads(before)
+            self.assertEqual(state['state'], 'PRECHECK')
+            self.assertEqual(state['transition_id'], transition_id)
+            self.assertEqual(state['payload_sha256'], manifest_digest)
+            self.assertEqual(read(os.path.join(root, 'staging', 'historical.json')), snapshot)
+            self.assertFalse(os.path.exists(os.path.join(root, 'fixture-schedule')))
+            rc, text = run('prepare-only', root, directory, digest, data=snapshot + '\n')
+            self.assertNotEqual(rc, 0)
+            self.assertIn('already exists', text)
+            self.assertEqual(read(state_path), before)
+            return before, snapshot
+
+        before, snapshot = namespace['_prepare_authenticated_payload'](
+            self.console, entry, source, conf, self.root, self.root, capture)
+        # Fault after Initialize and staging has started, before committing approval.
+        with open(os.path.join(source, 'padit_transition_confirmation.py'), 'ab') as stream:
+            stream.write(' ')
+        rc, text = run('prepare-only', interrupted, source, manifest_digest, data=snapshot + '\n')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('source component SHA256 differs', text)
+        partial = read(pending)
+        self.assertNotIn('payload_sha256', json.loads(partial))
+        rc, text = run('prepare-only', interrupted, source, manifest_digest, data=snapshot + '\n')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('Interrupted preparation preserved', text)
+        self.assertEqual(read(pending), partial)
+        self.assertFalse(os.path.exists(os.path.join(interrupted, 'fixture-schedule')))
+        shutil.rmtree(source)
+        os.remove(entry.localpath)
+        rc, text = run('check-prepared', root, manifest_digest)
+        self.assertEqual(rc, 0, text)
+        self.assertIn('PASS protected preparation reopened', text)
+        self.assertEqual(read(os.path.join(root, 'state.json')), before)
+
+    def test_preparation_reopen_and_abandon(self):
+        driver = os.environ.get('PADIT_N6A_DRIVER')
+        if not driver:
+            self.skipTest('Elevated isolated NTFS driver required')
+        entry, source, conf, namespace = self._preparation_fixture()
+        snapshot = namespace['collect_historical_snapshot'](conf, self.root, self.root)
+        digest = hashlib.sha256(self._read_preparation_file(source, 'transition.json')).hexdigest()
+        root = os.path.join(self.root, 'preparation-complete')
+        partial = os.path.join(self.root, 'preparation-partial')
+        ordinary = os.path.join(self.root, 'preparation-abandon')
+        wrong_id = '{00000000-0000-0000-0000-000000000000}'
+
+        def run(mode, path, *args, **kwargs):
+            child = subprocess.Popen([driver, mode, path] + list(args), stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            output = child.communicate(kwargs.get('data'))[0].strip()
+            error = kwargs.get('error')
+            if error is None:
+                self.assertEqual(child.returncode, 0, output)
+            else:
+                self.assertNotEqual(child.returncode, 0, output)
+                self.assertIn(error, output)
+            return output
+
+        def write_at(path, data):
+            with open(path, 'wb') as stream:
+                stream.write(data)
+
+        def state_at(path):
+            return json.loads(self._read_preparation_file(path, 'state.json'))
+
+        def seed(path, state):
+            write_at(os.path.join(path, 'state.json'), json.dumps(state))
+
+        # Nominal persistence and reopening use the same protected implementation.
+        identifier = run('prepare-only', root, source, digest, data=snapshot + '\n')
+        initial = state_at(root)
+        self.assertEqual(initial['historical_sha256'], hashlib.sha256(snapshot).hexdigest())
+        self.assertEqual(run('reopen-preparation', root, identifier), identifier)
+        self.assertEqual(state_at(root), initial)
+        run('reopen-preparation', root, wrong_id, error='No matching')
+        historical = os.path.join(root, 'staging', 'historical.json')
+        write_at(historical, snapshot + ' ')
+        run('reopen-preparation', root, identifier, error='snapshot SHA256 mismatch')
+        write_at(historical, snapshot)
+        old = dict(initial)
+        del old['historical_sha256']
+        seed(root, old)
+        run('reopen-preparation', root, identifier, error='lacks approved')
+        seed(root, initial)
+        run('abandon-preparation', root, identifier, error='cannot be abandoned')
+
+        # Fault before approval. Preserve both the partial staging and its log.
+        component = 'padit_transition_confirmation.py'
+        original = self._read_preparation_file(source, component)
+        write_at(os.path.join(source, component), original + ' ')
+        run('prepare-only', partial, source, digest, data=snapshot + '\n',
+            error='source component SHA256 differs')
+        run('prepare-only', ordinary, source, digest, data=snapshot + '\n',
+            error='source component SHA256 differs')
+        write_at(os.path.join(source, component), original)
+        ordinary_id = state_at(ordinary)['transition_id']
+        self.assertEqual(run('abandon-preparation', ordinary, ordinary_id), ordinary_id)
+        archived_ordinary = os.path.join(ordinary, 'archive', ordinary_id)
+        self.assertTrue(state_at(archived_ordinary)['preparation_archiving'])
+        self.assertFalse(os.path.exists(os.path.join(ordinary, 'state.json')))
+        incomplete = state_at(partial)
+        previous_id = incomplete['transition_id']
+        run('abandon-preparation', partial, wrong_id, error='No preparation matches')
+        for path, value, error in (
+                ('fixture-schedule', 'boot', 'Existing historical relay'),
+                ('fixture-schedule', 'unknown', 'Invalid fixture schedule'),
+                ('backup/refuse.flag', 'backup', 'cannot be abandoned'),
+                ('staging/installer.pending', 'unknown', 'cannot be abandoned')):
+            marker = os.path.join(partial, *path.split('/'))
+            write_at(marker, value)
+            run('abandon-preparation', partial, previous_id, error=error)
+            self.assertEqual(state_at(partial), incomplete)
+            os.remove(marker)
+        pending = dict(incomplete, state='PRECHECK_FAILED', previous_state='PRECHECK',
+                       last_error='fixture failure')
+        seed(partial, pending)
+        run('abandon-preparation', partial, previous_id, error='cannot be abandoned')
+        seed(partial, incomplete)
+
+        # A colliding destination cannot be reused until this fixture models
+        # the already-persisted archival intent. The real operation then moves
+        # staging but stops on the conflicting logs directory.
+        run('simulate-archive-move', partial, previous_id)
+        archived = os.path.join(partial, 'archive', previous_id)
+        run('abandon-preparation', partial, previous_id, error='archive already exists')
+        self.assertEqual(state_at(partial), incomplete)
+        intent = dict(incomplete, preparation_archiving=True)
+        seed(partial, intent)
+        run('abandon-preparation', partial, previous_id, error='conflicting source and destination')
+        self.assertEqual(state_at(partial), intent)
+        self.assertTrue(os.path.isfile(os.path.join(archived, 'staging', 'payload', 'transition.json')))
+        self.assertFalse(os.path.exists(os.path.join(archived, 'state.json')))
+        self.assertFalse(os.path.isfile(os.path.join(partial, 'staging', 'payload', 'transition.json')))
+        run('prepare-only', partial, source, digest, data=snapshot + '\n',
+            error='Interrupted preparation preserved')
+        os.rmdir(os.path.join(archived, 'logs'))  # remove the artificial empty conflict only
+        self.assertEqual(run('abandon-preparation', partial, previous_id), previous_id)
+        self.assertEqual(state_at(archived), intent)
+        self.assertTrue(os.path.isfile(os.path.join(archived, 'logs', 'transition.log')))
+        self.assertFalse(os.path.exists(os.path.join(partial, 'state.json')))
+        self.assertEqual(run('abandon-preparation', partial, previous_id), previous_id)
+        next_id = run('prepare-only', partial, source, digest, data=snapshot + '\n')
+        self.assertNotEqual(next_id, previous_id)
+        self.assertEqual(run('reopen-preparation', partial, next_id), next_id)
+        self.assertEqual(state_at(archived), intent)
+
+    def _read_preparation_file(self, path, name):
+        with open(os.path.join(path, name), 'rb') as stream:
+            return stream.read()
+
+    def _n6b_driver(self):
+        driver = os.environ.get('PADIT_N6A_DRIVER')
+        if not driver:
+            self.skipTest('Elevated isolated NTFS driver required')
+        return driver
+
+    def _n6b_call(self, mode, root, *args, **kwargs):
+        child = subprocess.Popen([self._n6b_driver(), mode, root] + list(args),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = child.communicate(kwargs.get('data'))[0].strip()
+        error = kwargs.get('error')
+        if error is None:
+            self.assertEqual(child.returncode, 0, output)
+        else:
+            self.assertNotEqual(child.returncode, 0, output)
+            self.assertIn(error, output)
+        return output
+
+    def _n6b_prepare(self, source, namespace, conf, name):
+        root = os.path.join(self.root, name)
+        snapshot = namespace['collect_historical_snapshot'](conf, self.root, self.root)
+        digest = hashlib.sha256(self._read_preparation_file(source, 'transition.json')).hexdigest()
+        identifier = self._n6b_call('prepare-only', root, source, digest, data=snapshot + '\n')
+        return root, identifier
+
+    def test_prepared_relay_modes_and_lock(self):
+        self._n6b_driver()
+        entry, source, conf, namespace = self._preparation_fixture()
+        root, identifier = self._n6b_prepare(source, namespace, conf, 'n6b-immediate')
+        wrong_id = '{00000000-0000-0000-0000-000000000000}'
+        self._n6b_call('n6b-program', root, wrong_id, 'immediate', error='No matching')
+        with open(os.path.join(root, 'staging', 'historical.json'), 'ab') as stream:
+            stream.write(' ')
+        self._n6b_call('n6b-program', root, identifier, 'immediate', error='snapshot SHA256 mismatch')
+        self.assertFalse(os.path.exists(os.path.join(root, 'fixture-schedule')))
+
+        boot, boot_id = self._n6b_prepare(source, namespace, conf, 'n6b-boot')
+        self._n6b_call('n6b-program', boot, boot_id, 'register-error', error='Cannot register')
+        self.assertFalse(os.path.exists(os.path.join(boot, 'fixture-schedule')))
+        self.assertEqual(self._n6b_call('n6b-program', boot, boot_id, 'boot'), boot_id)
+        self.assertEqual(self._n6b_call('n6b-program', boot, boot_id, 'boot'), boot_id)
+        self.assertEqual(self._read_preparation_file(boot, 'fixture-schedule'), 'boot')
+        self.assertFalse(os.path.exists(os.path.join(boot, 'fixture-run-request')))
+
+        nominal, nominal_id = self._n6b_prepare(source, namespace, conf, 'n6b-nominal-now')
+        self.assertEqual(self._n6b_call('n6b-program', nominal, nominal_id, 'immediate'), nominal_id)
+        self.assertEqual(self._read_preparation_file(nominal, 'fixture-schedule'), 'immediate')
+        self.assertEqual(self._read_preparation_file(nominal, 'fixture-run-request'),
+                         'PADIT-Transition-' + nominal_id[1:-1])
+
+        immediate, immediate_id = self._n6b_prepare(source, namespace, conf, 'n6b-run')
+        self._n6b_call('n6b-program', immediate, immediate_id, 'run-uncertain', error='launch outcome is uncertain')
+        self.assertEqual(self._read_preparation_file(immediate, 'fixture-schedule'), 'immediate')
+        self.assertEqual(self._read_preparation_file(immediate, 'fixture-run-request'),
+                         'PADIT-Transition-' + immediate_id[1:-1])
+        self._n6b_call('n6b-program', immediate, immediate_id, 'immediate', error='uncertain launch outcome')
+
+        driver = self._n6b_driver()
+        holder = subprocess.Popen([driver, 'n6b-hold-lock', immediate],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), 'READY')
+            self._n6b_call('n6b-wait-lock', immediate, '250', error='lock wait expired')
+            waiter = subprocess.Popen([driver, 'n6b-wait-lock', immediate, '5000'],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertIsNone(waiter.poll())
+        finally:
+            holder.communicate('\n')
+        output = waiter.communicate()[0].strip()
+        self.assertEqual(waiter.returncode, 0, output)
+        self.assertIn('PASS lock acquired', output)
+
+    def test_relay_timeout_resume_fixtures(self):
+        driver = self._n6b_driver()
+        entry, source, conf, namespace = self._preparation_fixture()
+
+        def trace(root, status, last_run, code):
+            with open(os.path.join(root, 'fixture-observation'), 'wb') as stream:
+                stream.write('%s\n%d\n%d\n' % (status, last_run, code))
+
+        def attempt(root):
+            return json.loads(self._read_preparation_file(root, 'staging/relay-attempt.json'))
+
+        root, identifier = self._n6b_prepare(source, namespace, conf, 'resume-immediate')
+        state = self._read_preparation_file(root, 'state.json')
+        manifest = self._read_preparation_file(root, 'staging/payload/transition.json')
+        self._n6b_call('n6b4-fixture-program', root, identifier, 'immediate')
+        first = attempt(root)
+        trace(root, 'ready', 100, 4)
+        self._n6b_call('n6b4-fixture-resume', root, identifier, error='not attributable')
+        trace(root, 'busy', 100, 0)
+        nonce = self._n6b_call('n6b4-fixture-start', root, identifier)
+        self.assertEqual(nonce, first['nonce'])
+        self._n6b_call('n6b4-fixture-resume', root, identifier, error='active or queued')
+        trace(root, 'ready', 100, 1)
+        self._n6b_call('n6b4-fixture-resume', root, identifier, error='not attributable')
+        self._n6b_call('n6b4-fixture-timeout', root, nonce)
+        trace(root, 'ready', 100, 4)
+        schedule = os.path.join(root, 'fixture-schedule')
+        with open(schedule, 'wb') as stream:
+            stream.write('inconsistent')
+        self._n6b_call('n6b4-fixture-resume', root, identifier, error='Invalid fixture schedule')
+        with open(schedule, 'wb') as stream:
+            stream.write('immediate')
+        self.assertEqual(attempt(root), first)
+
+        holder = subprocess.Popen([driver, 'n6b-hold-lock', root],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), 'READY')
+            self._n6b_call('n6b4-fixture-resume', root, identifier, error='holds the transition lock')
+            self.assertEqual(attempt(root), first)
+        finally:
+            holder.communicate('\n')
+        self._n6b_call('n6b4-fixture-resume', root, identifier)
+        second = attempt(root)
+        self.assertEqual(second['transition_id'], identifier)
+        self.assertNotEqual(second['nonce'], nonce)
+        self.assertEqual(second['baseline'], '100')
+        trace(root, 'busy', 100, 0)
+        second_nonce = self._n6b_call('n6b4-fixture-start', root, identifier)
+        self._n6b_call('n6b4-fixture-timeout', root, second_nonce)
+        trace(root, 'ready', 100, 4)  # previous scheduler answer, even with a new receipt
+        self._n6b_call('n6b4-fixture-resume', root, identifier, error='not attributable')
+        self.assertEqual(attempt(root), second)
+        self.assertEqual(self._read_preparation_file(root, 'state.json'), state)
+        self.assertEqual(self._read_preparation_file(root, 'staging/payload/transition.json'), manifest)
+
+        boot, boot_id = self._n6b_prepare(source, namespace, conf, 'resume-boot')
+        self._n6b_call('n6b4-fixture-program', boot, boot_id, 'boot')
+        armed = attempt(boot)
+        self._n6b_call('n6b4-fixture-resume', boot, boot_id)
+        self.assertEqual(attempt(boot), armed)
+        self.assertEqual(self._read_preparation_file(boot, 'fixture-schedule'), 'boot')
+        self.assertFalse(os.path.exists(os.path.join(boot, 'fixture-run-request')))
+        trace(boot, 'busy', 200, 0)
+        boot_nonce = self._n6b_call('n6b4-fixture-start', boot, boot_id)
+        self.assertEqual(self._read_preparation_file(boot, 'fixture-schedule'), 'disabled')
+        self._n6b_call('n6b4-fixture-timeout', boot, boot_nonce)
+        self._n6b_call('n6b4-fixture-start', boot, boot_id, error='already consumed')
+        trace(boot, 'ready', 200, 4)
+        self._n6b_call('n6b4-fixture-resume', boot, boot_id)
+        self.assertEqual(self._read_preparation_file(boot, 'fixture-schedule'), 'boot')
+        self.assertNotEqual(attempt(boot)['nonce'], boot_nonce)
+        self.assertFalse(os.path.exists(os.path.join(boot, 'fixture-run-request')))
+
+    def test_relay_claimed_resolution_fixtures(self):
+        self._n6b_driver()
+        _, source, conf, namespace = self._preparation_fixture()
+
+        def trace(root, observation):
+            with open(os.path.join(root, 'fixture-observation'), 'wb') as stream:
+                stream.write(observation)
+
+        def read(root, name):
+            return self._read_preparation_file(root, name)
+
+        root, identifier = self._n6b_prepare(source, namespace, conf, 'claim-resolution')
+        self._n6b_call('n6b4-fixture-program', root, identifier)
+        trace(root, 'busy\n100\n0\n')
+        nonce = self._n6b_call('n6b4-fixture-start', root, identifier)
+        self._n6b_call('n6b4-fixture-claim', root, identifier, 'busy', error='fixture inactivity failed')
+        state = read(root, 'state.json')
+        attempt = read(root, 'staging/relay-attempt.json')
+        self.assertTrue(json.loads(state)['relay_claimed'])
+        self._n6b_call('n6b4-fixture-resolve', root, identifier, error='not disabled and idle')
+        self._n6b_call('n6b4-fixture-abandon', root, identifier, error='not disabled and idle')
+        trace(root, 'ready\n100\n1\n')
+        self.assertEqual(self._n6b_call('n6b4-fixture-resolve', root, identifier), 'PASS fixture inactivity')
+        self.assertEqual(read(root, 'state.json'), state)
+        self.assertEqual(read(root, 'staging/relay-attempt.json'), attempt)
+        pending = os.path.join(root, 'staging', 'installer.pending')
+        with open(pending, 'wb') as stream:
+            stream.write('uncertain')
+        self._n6b_call('n6b4-fixture-resolve', root, identifier, error='cannot be resolved')
+        self._n6b_call('n6b4-fixture-abandon', root, identifier, error='cannot be abandoned')
+        os.remove(pending)
+        self._n6b_call('n6b4-fixture-abandon', root, identifier)
+        archive = os.path.join(root, 'archive', identifier)
+        self.assertFalse(os.path.exists(os.path.join(root, 'state.json')))
+        self.assertFalse(os.path.exists(os.path.join(root, 'fixture-schedule')))
+        self.assertEqual(read(archive, 'staging/relay-attempt.json'), attempt)
+        self.assertTrue(os.path.isfile(os.path.join(archive, 'staging', 'relay-started-' + nonce)))
+        self.assertTrue(json.loads(read(archive, 'state.json'))['relay_claimed'])
+        self._n6b_call('n6b4-fixture-abandon', root, identifier)
+
+        interrupted, interrupted_id = self._n6b_prepare(source, namespace, conf, 'claim-interrupted')
+        self._n6b_call('n6b4-fixture-program', interrupted, interrupted_id)
+        trace(interrupted, 'busy\n200\n0\n')
+        self._n6b_call('n6b4-fixture-start', interrupted, interrupted_id)
+        self._n6b_call('n6b4-fixture-claim', interrupted, interrupted_id, 'interrupt',
+                       error='fixture interrupted after claim')
+        self.assertTrue(json.loads(read(interrupted, 'state.json'))['relay_claimed'])
+        trace(interrupted, 'ready\n200\n77\n')
+        self.assertEqual(self._n6b_call('n6b4-fixture-resolve', interrupted, interrupted_id),
+                         'PASS fixture inactivity')
+
+        missing, missing_id = self._n6b_prepare(source, namespace, conf, 'registration-interrupted')
+        self._n6b_call('n6b4-fixture-stage-attempt', missing, missing_id)
+        attempt = read(missing, 'staging/relay-attempt.json')
+        self._n6b_call('n6b4-fixture-program', missing, missing_id, error='explicit relay resumption')
+        self._n6b_call('n6b4-fixture-resume', missing, missing_id)
+        self.assertEqual(read(missing, 'staging/relay-attempt.json'), attempt)
+        self.assertIn(missing_id[1:-1], read(missing, 'fixture-run-request'))
+        self._n6b_call('n6b4-fixture-resume', missing, missing_id, error='not attributable')
+        os.remove(os.path.join(missing, 'fixture-schedule'))
+        self._n6b_call('n6b4-fixture-resume', missing, missing_id, error='uncertain execution')
+        self.assertEqual(read(missing, 'staging/relay-attempt.json'), attempt)
+
+    def test_relay_timeout_resume_real_scheduler(self):
+        if os.environ.get('PADIT_N6B_REAL_SCHEDULER') != 'fixture-only':
+            self.skipTest('Explicit real scheduler qualification opt-in required')
+        from win32com.client import Dispatch
+        import time
+
+        driver = self._n6b_driver()
+        with open(driver, 'rb') as stream:
+            self.write('wapttransition.exe', stream.read())
+        entry, source, conf, namespace = self._preparation_fixture()
+        root, identifier = self._n6b_prepare(source, namespace, conf, 'resume-real')
+        state = self._read_preparation_file(root, 'state.json')
+        name = 'PADIT-Transition-' + identifier[1:-1]
+        scheduler = Dispatch('Schedule.Service')
+        scheduler.Connect()
+        folder = scheduler.GetFolder('\\')
+
+        def wait_until(predicate):
+            deadline = time.time() + 40
+            while not predicate():
+                self.assertLess(time.time(), deadline, 'Scheduler did not settle')
+                time.sleep(0.1)
+
+        try:
+            self._n6b_call('n6b4-real-timeout', root, identifier)
+            task = folder.GetTask(name)
+            wait_until(lambda: task.State not in (2, 4) and task.GetInstances(0).Count == 0
+                       and task.LastTaskResult == 4)
+            self.assertEqual(self._read_preparation_file(root, 'fixture-system-entry'), 'S-1-5-18')
+            self.assertEqual(self._read_preparation_file(root, 'state.json'), state)
+            self._n6b_call('n6b4-real-resume', root, identifier)
+            wait_until(lambda: os.path.isfile(os.path.join(root, 'fixture-system-result')) and
+                       task.State not in (2, 4) and task.GetInstances(0).Count == 0 and task.LastTaskResult == 0)
+            self.assertEqual(folder.GetTask(name).Name, name)
+            self.assertEqual(self._read_preparation_file(root, 'fixture-system-result'), 'PASS SYSTEM relay claimed')
+            settled = json.loads(self._read_preparation_file(root, 'state.json'))
+            self.assertEqual(settled['transition_id'], identifier)
+            self.assertTrue(settled['relay_claimed'])
+            self.assertEqual(settled['state'], 'PRECHECK')
+        finally:
+            self._n6b_call('n6b-real-cleanup', root, identifier)
+
+    def test_prepared_relay_real_scheduler(self):
+        if os.environ.get('PADIT_N6B_REAL_SCHEDULER') != 'fixture-only':
+            self.skipTest('Explicit real scheduler qualification opt-in required')
+        driver = self._n6b_driver()
+        from pywintypes import com_error
+        from win32com.client import Dispatch
+        scheduler = Dispatch('Schedule.Service')
+        scheduler.Connect()
+        folder = scheduler.GetFolder('\\')
+
+        def task_name(identifier):
+            return 'PADIT-Transition-' + identifier[1:-1]
+
+        def cleanup(root, identifier):
+            self._n6b_call('n6b-real-cleanup', root, identifier)
+            try:
+                folder.GetTask(task_name(identifier))
+            except com_error as exc:
+                codes = [exc.hresult]
+                if exc.excepinfo and exc.excepinfo[5] is not None:
+                    codes.append(exc.excepinfo[5])
+                if any(code & 0xffffffff == 0x80070002 for code in codes):
+                    return
+                raise
+            self.fail('Fixture task remains registered: ' + task_name(identifier))
+
+        with open(driver, 'rb') as stream:
+            self.write('wapttransition.exe', stream.read())
+        entry, source, conf, namespace = self._preparation_fixture()
+
+        immediate, identifier = self._n6b_prepare(source, namespace, conf, 'n6b-real-immediate')
+        try:
+            self.assertEqual(self._n6b_call('n6b-real-program', immediate, identifier, 'immediate'), identifier)
+            import time
+            deadline = time.time() + 35
+            while not os.path.isfile(os.path.join(immediate, 'fixture-system-result')):
+                self.assertLess(time.time(), deadline, 'SYSTEM did not report the result')
+                time.sleep(0.1)
+            self.assertEqual(self._read_preparation_file(immediate, 'fixture-system-entry'), 'S-1-5-18')
+            self.assertEqual(self._read_preparation_file(immediate, 'fixture-system-result'), 'PASS SYSTEM relay claimed')
+            state = json.loads(self._read_preparation_file(immediate, 'state.json'))
+            self.assertEqual(state['state'], 'PRECHECK')
+            self.assertTrue(state['relay_claimed'])
+        finally:
+            cleanup(immediate, identifier)
+
+        boot, boot_id = self._n6b_prepare(source, namespace, conf, 'n6b-real-boot')
+        try:
+            self.assertEqual(self._n6b_call('n6b-real-program', boot, boot_id, 'boot'), boot_id)
+            self.assertEqual(self._n6b_call('n6b-real-program', boot, boot_id, 'boot'), boot_id)
+            document = _parse_scheduler_xml(folder.GetTask(task_name(boot_id)).Xml)
+            ns = '{http://schemas.microsoft.com/windows/2004/02/mit/task}'
+            self.assertEqual(len(document.findall('.//' + ns + 'BootTrigger')), 1)
+            self.assertFalse(os.path.exists(os.path.join(boot, 'fixture-system-entry')))
+            state_path = os.path.join(boot, 'state.json')
+            state = json.loads(self._read_preparation_file(boot, 'state.json'))
+            del state['historical_sha256']  # Simulate incomplete state with an extant task.
+            with open(state_path, 'wb') as stream:
+                json.dump(state, stream)
+            self._n6b_call('n6b-real-abandon', boot, boot_id, error='Existing historical relay')
+            self.assertEqual(json.loads(self._read_preparation_file(boot, 'state.json')), state)
+        finally:
+            cleanup(boot, boot_id)
+        self._n6b_call('n6b-real-abandon', boot, boot_id)
+        self.assertTrue(os.path.isfile(os.path.join(boot, 'archive', boot_id, 'state.json')))
+        self.assertFalse(os.path.exists(os.path.join(boot, 'state.json')))
 
     def test_historical_signer_policy_gate(self):
         entry = PackageEntry(waptfile=self.build()['localpath'])

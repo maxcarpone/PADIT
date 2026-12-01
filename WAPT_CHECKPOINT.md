@@ -3537,6 +3537,126 @@ Qualification intégrale réalisée par Max et ChatGPT sur waptworm, Debian 12 e
 - Chantier N5C clos. Restent au suivi la qualification Windows 7 SP1 et Server 2008 R2 SP1, l'intégration ergonomique des références de confiance dans la future interface de transition de la console sans imposer l'édition manuelle de l'INI, et le raccordement opérationnel du hook et du relais à l'orchestrateur.
 - Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite. N5D non commencé.
 
+### W109-126 — Checkpoint de fin de journée du 30/11/2026
+
+- N5C10 : intégration GitHub PASS. Commit officiel ebb8edb64d7010df874acdbe2d911d3d8cffb19a.
+- N5D1/N5D2 : worktree Product aligné. SOGrid c65abdfa, compteur Git 7775.
+- N5D3 : construction Windows x86 signée PASS. Version 1.8.3.7775. Installateur : C:\padit-04-product-7775\waptsetup\waptsetup.exe. Taille : 39581528 octets. SHA256 : 6D5801ADC990E113FAA4FF11922D6760973A86641077FF89E01A4C7BB66E150B.
+- N5D4 : moteur signé et templates PASS. SHA256 moteur : 298D64DFA1210123EABD7905127DD047F695A73F6E819441F02D9A92F939A477. SHA256 DER du signataire moteur approuvé : 6AC1CC6A5A51BF2778089FF29D5DF35786192C87E9DC610FF196C1FDC54647A8.
+- N5D5 : installation sur VM de qualification PASS. Moteur conforme, service Running.
+- N5D6 : Max confirme la génération de l'agent 7775. Son empreinte SHA256 et sa version PE restent à relever lors de la reprise.
+- Reprise : N5D7, qualification de la génération du véritable paquet de transition avec la politique de confiance isolée. N5D7 non commencé.
+- Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N5D7A / N5D7B — Artefacts du produit signé 7775
+
+- N5D7A PASS. Agent réel : C:\Users\Public\Documents\PADIT-transfer\waptagent-7775.exe, 38537672 octets. FileVersion et ProductVersion : 1.8.3.7775. SHA256 : C87D6734623D0DA538CDC72E3CB652444D36481B13166B6842D6EB3A5175D5AA.
+- Authenticode Windows de l'agent : UnknownError, racine non approuvée, attendu pour le certificat du parc. Certificat CN=0790007d, thumbprint 5E7D6D9A69B720F496AE994A48BD4335A857BE4B, valide du 17/12/2018 au 14/12/2028. DER approuvé indépendamment : W109-126-N5C5-approved.der dans PADIT-transfer, SHA256 1FD856F87E68B468839639287AA08E4413869C81D78E069CD6B1917CDD456734.
+- N5D7B PASS. Moteur définitif signé : C:\padit-04-product-7775\wapttransition.exe. SHA256 : 298D64DFA1210123EABD7905127DD047F695A73F6E819441F02D9A92F939A477. Référence approuvée SHA256 DER du signataire : 6AC1CC6A5A51BF2778089FF29D5DF35786192C87E9DC610FF196C1FDC54647A8.
+- N5D7C : procédure de génération locale avec le produit 7775 et la politique isolée v2. Les URL, certificats publics de confiance et paramètres de signature WAPT sont fournis en Maintenance. Qualification réelle de la génération en attente.
+- Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N5D7C.7 — Préparation de la qualification sur VM107
+
+- Paramètres confirmés par Max : source https://172.20.127.81, cible https://waptworm.genevoix-signoret-vinci.fr.lan, dépôt https://waptworm.genevoix-signoret-vinci.fr.lan/wapt, préfixe 0790007d. Même certificat de signature WAPT sur SCRAB et waptworm. La clé présumée reste sur son partage et sa correspondance doit être contrôlée par le banc.
+- Rotation HTTPS de waptworm confirmée : autosigné RSA 3072 / SHA256, CN et SAN waptworm.genevoix-signoret-vinci.fr.lan. Validation stricte 0 (ok), Nginx actif, clé mode 600. Sauvegarde : /opt/wapt/waptserver/ssl/.tls-backup-20261201-094923. SHA256 DER public : C134809707C34CBC9FBDD56F9F7038C9C413EDDCAFB1036122BEEB5750AA6EAE.
+- Banc autonome public pour VM107. Signature WAPT en session Maintenance normale via UNC. UAC uniquement pour le contrôle natif local, avec moteur 7775 installé, Authenticode et pin indépendant. Validation HTTPS stricte depuis VM107 et génération locale encore à exécuter. Aucune connexion à SCRAB dans le banc.
+- Suivi restauration serveur : lors d'un changement de FQDN, vérifier le CN et le SAN du certificat HTTPS, la chaîne approuvée et la validation stricte depuis un client avant reprise.
+- Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N5D8 — Clôture N5D7 et préparation du raccordement
+
+- N5D7C.7 PASS sur VM107 en Maintenance non élevée, avec élévation du seul contrôle natif.
+  - PASS strict HTTPS from VM107 using the approved certificate
+  - PASS elevated installed verifier with independent signer pin
+  - PASS N5D7C.7, WAPT signature and isolated policy v2, NON DEPLOYABLE
+- Paquet réel généré localement : C:\Users\Maintenance\AppData\Local\Temp\W109-126-N5D7C7-100f1c58607d49a28173d0a8b08b9b2f\qualification\output\0790007d-padit-transition_1.8.3.7775-1.wapt.
+- N5D7 clos. Prochaine étape : raccorder le hook et le relais à l'orchestrateur uniquement pour un pilote sur VM dédiée après qualification de la préparation, de l'inactivité, du périmètre de restauration et des reprises. Prévoir un instantané VM indépendant de la sauvegarde native.
+- Hook verrouillé, relais non raccordé à RunLocalOrchestrator. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N6A.1 — Préparation authentifiée seule
+
+- Découpage validé : N6A préparation réelle, N6B relais SYSTEM et inactivité, N6C orchestrateur et qualification du rollback, N6D migration pilote réelle. Seul N6A.1 est engagé.
+- Le point d'entrée interne du template authentifie d'abord le paquet WAPT et la politique moteur/installateur. Il réutilise les verrous et les modes Authenticode acquis, puis collecte l'identité et la configuration en lecture seule. La commande native --prepare-authenticated-payload reçoit l'instantané par entrée standard, prépare et revérifie le contenu sous NTFS protégé.
+- L'identifiant PRECHECK est persisté avant la copie. Le digest d'approbation est persisté après la validation du contenu et la synchronisation de l'instantané. Un PRECHECK sans digest est une préparation incomplète, conservée pour diagnostic et bloquant une nouvelle tentative. Toute préparation existante est refusée sans écrasement. Remédiation d'une préparation partielle à qualifier avant raccordement du relais.
+- Tests ciblés sur fixtures : 2/2 PASS sous Python 2.7. Signature WAPT, refus de modification, verrous et collecte SQLite réels dans ce banc, verdicts Authenticode simulés. Compilation Win32 du moteur et du pilote : PASS. Le cycle NTFS isolé reste à exécuter en Maintenance élevée : erreur de propriétaire 1307 en session Codex, protections inchangées. Archive W109-126-N6A1-qualification.zip, SHA256 7454b03b12dcb40d0febeed59c6ca3afd6699a870dc7d3f522a580413d7cade6.
+- Arrêt après préparation. Hook install() verrouillé. Aucun raccordement de l'orchestrateur, aucun arrêt du service ni programmation du relais. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N6A.2 / N6A.3 — Qualification NTFS et interruptions
+
+- N6A.2 PASS sur VM109 en Maintenance élevée : Ran 1 test in 2.878s, OK, PASS N6A.1 NTFS (exit 0).
+- Revue N6A.3 : avant PRECHECK, un fichier temporaire d'état peut subsister après un arrêt brutal sans devenir un état actif. Après PRECHECK et avant le digest, la préparation est incomplète, y compris si le contenu et l'instantané semblent complets. Après le digest, le contenu préparé reste disponible sans le répertoire d'origine et la programmation reste à effectuer.
+- Le code actuel préserve les données partielles et libère les verrous à la sortie. Il ne propose pas de remédiation de préparation incomplète. L'abandon de sauvegarde et le rollback interviennent dans d'autres phases.
+- Proposition soumise à validation : identifier explicitement une préparation complète et revérifiée. Pour une préparation incomplète, permettre un abandon explicite sous verrou, avec archivage NTFS protégé sans écrasement et opération reprenable après interruption. Refuser toute action en présence d'un relais actif ou incertain, d'une sauvegarde ou d'une installation engagée. Vérifier aussi la présence et l'intégrité de l'instantané avant toute future programmation.
+- Aucun changement de code pendant la revue. N6B non commencé. Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N6A.4 — Réouverture et abandon contrôlé
+
+- En fin de préparation, payload_sha256 et historical_sha256 sont persistés ensemble. --verify-preparation revalide l'identifiant PRECHECK, l'instantané, le manifeste et les composants sous verrou. Les anciens états sans les deux preuves sont refusés.
+- --abandon-preparation autorise un abandon explicite au seul identifiant PRECHECK incomplet. Toute tâche de relais présente ou non vérifiable, revendication de relais, sauvegarde engagée, installation incertaine ou phase incompatible bloque l'opération. Le Planificateur est consulté en lecture seule.
+- L'intention est persistée dans l'état actif avant tout déplacement de données. Staging et diagnostics sont déplacés dans archive/{transition_id} sur NTFS, sans remplacement. Les deux arbres sont vérifiés avant le déplacement final de state.json. La reprise reconnaît les éléments déjà déplacés, refuse les conflits et retrouve une archive terminée si la réponse a été perdue. Les archives restent conservées.
+- Compilation Win32 du moteur et du pilote : PASS. Nouveau banc Python 2.7 et ZIP vérifiés. Essai Codex bloqué à la création du stockage protégé par Windows 1307. Qualification NTFS ciblée encore à exécuter en Maintenance élevée. Archive W109-126-N6A4-qualification.zip, SHA256 ebfa3d8b4bef4a09bbf8e2c3ca3b00dc0f82bf67797d1117224bc8ffd1dcac27. Les qualifications acquises n'ont pas été relancées.
+- Aucun relais programmé, aucun raccordement de l'orchestrateur. Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N6A.5 / N6B.1 — Clôture N6A et programmation du relais SYSTEM
+
+- N6A.5 PASS sur VM109 en Maintenance élevée : Ran 1 test in 3.601s, OK, PASS N6A.4 NTFS (exit 0). N6A clos.
+- --program-historical-relay exige l'identifiant exact et la réouverture vérifiée du PRECHECK existant, manifeste, composants et historical.json inclus. Le Planificateur utilise le même identifiant, la même image protégée et le SID SYSTEM. Le choix reste déclenchement au prochain démarrage naturel si waptexit est actif, demande immédiate dans les autres cas.
+- Le relais seul tolère jusqu'à 30 secondes de contention du verrou. L'expiration renvoie le code 4, conserve la tâche et l'état, et ne déclenche aucune relance automatique. Une tâche au démarrage retrouve sa programmation existante. Une demande immédiate d'issue incertaine bloque une deuxième demande. La reconnaissance de SYSTEM accepte le SID et les noms résolus vers ce SID.
+- Compilation Win32 du moteur et du pilote : PASS. Le banc simulé a rencontré Windows 1307 avant d'atteindre les scénarios, lors de la création du stockage protégé sans élévation. Banc Maintenance prêt : fixtures de programmation et d'attente, tâches réelles isolées, prise de relais sous S-1-5-18, configuration du déclenchement au démarrage sans redémarrer, et refus puis autorisation de l'abandon selon la présence d'une tâche réelle. Archive W109-126-N6B1-qualification.zip, SHA256 04a4cd75486d1c768ce967de216ad1e5275031f22c347594defe902671a8ba36.
+- La fin réelle du traitement WAPT et l'inactivité de l'agent restent à qualifier avant le raccordement opérationnel. Aucun arrêt de service, installateur, redémarrage ou lancement de RunLocalOrchestrator. Hook public verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N6B.2A — Lecture XML du Planificateur dans le banc
+
+- Maintenance VM109 : Ran 2 tests in 12.825s, .E. Scénario simulé PASS. La prise de relais effective sous SYSTEM a passé les assertions du scénario réel. Échec du banc lors de l'analyse XML renvoyée par schtasks, avec déclaration d'encodage incohérente avec les octets reçus.
+- Le banc lit désormais le XML Unicode fourni par COM, sans deviner une page de codes console. Il retire le préambule de sérialisation et passe un flux UTF-8 cohérent à ElementTree. Contrôles locaux Python 2.7 PASS avec déclarations UTF-16, UTF-8, Windows-1252, BOM et texte accentué. Aucun changement de production.
+- Chaque tâche de fixture dispose d'un nettoyage en finally, incluant la levée d'une exception XML. Le banc corrigé vérifie aussi via COM la disparition de son identifiant exact. Le nettoyage de l'exécution précédente a bien été appelé d'après le chemin de code et le traceback, sans inspection du Planificateur depuis Codex.
+- Pilote Win32 réutilisé octet pour octet. Archive W109-126-N6B2A-qualification.zip, SHA256 4c89cd63c5132749a7f897b631c1579668a15aeca0c95602293163ebd7f7e8cc. Seul test_prepared_relay_real_scheduler est à rejouer en Maintenance élevée. Aucun redémarrage. Hook verrouillé, orchestrateur hors parcours. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N6B.3 — Reprise du relais et inactivité historique
+
+- N6B.2A PASS sur VM109 en Maintenance élevée : Ran 1 test in 10.471s, OK, PASS N6B.2A (real scheduler only, exit 0).
+- Code 4 : le processus relayeur a expiré sur le verrou avant la prise de contrôle. Proposition à valider : reprise explicite au même identifiant avec PRECHECK non revendiqué, digests revérifiés et la tâche exacte, sans instance active ni en attente. Lier le code retour à la dernière tentative définitivement terminée. Réutiliser la tâche immédiate seulement si la contention est prouvée. Le déclencheur au démarrage reste prévu pour le prochain démarrage naturel. Issue indéterminée : conserver et diagnostiquer, sans relance ni duplication.
+- Raccordements à qualifier : preuve de fin du traitement exact du paquet, transmission de son identité historique et contrôles sans dérogation avant l'arrêt SCM et la sauvegarde. Réutiliser la file locale, les délais bornés, les contrôles de processus, de tâches planifiées et de SQLite déjà disponibles. Une API indisponible avec service actif ne prouve pas l'inactivité. Fenêtre résiduelle historique de concurrence inchangée.
+- Analyse seule. Aucun raccordement de l'orchestrateur. Hook verrouillé. Paquet NON DÉPLOYABLE, publication interdite.
+
+### W109-126-N6B.4 — Reprise explicite après contention
+
+- Tentative persistée avant programmation ou lancement. La reprise conserve l'identifiant, la tâche et le contenu approuvé. Elle exige PRECHECK sans revendication, archivage, sauvegarde ou installation, puis revalide le manifeste, les composants et historical.json.
+- Le code 4 doit être définitif, postérieur au résultat de référence et accompagné des marqueurs de démarrage et de contention de la tentative. Un résultat ancien ou incertain et une instance active ou en attente bloquent la reprise.
+- Le premier déclenchement naturel reste armé. Le relais désactive le déclencheur de démarrage avant d'attendre le verrou. Seule une reprise explicite et corrélée peut le réarmer.
+- Compilation Win32 et test natif d'attribution PASS. Banc NTFS bloqué en session Codex par l'erreur 1307. Qualification NTFS et Planificateur réel sous SYSTEM à exécuter en Maintenance élevée. Déclenchement au démarrage prévu dans le banc simulé.
+- Hook verrouillé, paquet NON DÉPLOYABLE et publication interdite.
+
+- N6B.4A PASS sur VM109 en Maintenance élevée : Ran 2 tests in 40.324s, OK, PASS N6B.4 (exit 0). N6B.4 clôturé.
+
+### W109-126-N6B.5 — Inactivité après prise de relais
+
+- Instantané protégé : PID, heure de création Win32 et chemin du producteur. Le producteur ponctuel doit se terminer dans le délai. Pour le processus SCM permanent, une tâche de préparation liée est exigée et la file entière doit se vider sans dérogation.
+- Le relais vérifie waptexit avant et après l'attente. Il refuse une API indisponible ou invalide avec un service actif. Si le service est déjà arrêté, il vérifie les processus résiduels et les écritures SQLite. PRECHECK est conservé. Compilation Win32 et fixtures ciblées PASS.
+
+### W109-126-N6B.6 — Revue cumulative N6A/N6B
+
+- Intégration en attente : après revendication, une erreur ou une interruption au contrôle d'inactivité laisse PRECHECK revendiqué et la tâche désactivée. Les commandes actuelles ne permettent ni reprise explicite ni abandon archivé. Une interruption entre la persistance d'une tentative et la création de sa tâche laisse aussi une préparation complète sans procédure de résolution. Corrections soumises à validation.
+- Suivi pilote : déclenchement au prochain démarrage naturel, échec exceptionnel de désactivation de la tâche, qualification intégrée avec le service historique réel, nouveau contrôle d'inactivité au moment de la prise de contrôle. La fenêtre résiduelle de concurrence historique reste acceptée pour RC1.
+- VM107, 01/12/2026 : redémarrage demandé par Windows Update, waptexit observé, service WAPT démarré automatiquement après délai, moteur 1.8.3.7775 et signature Authenticode conformes. Observation du démarrage naturel uniquement. La qualification complète de waptupgrade et du relais reste à faire.
+- Hook verrouillé, RunLocalOrchestrator() hors du parcours, paquet NON DÉPLOYABLE et publication interdite.
+
+### W109-126-N6B.6A — Résolution explicite des deux blocages
+
+- En PRECHECK revendiqué, la reprise explicite depuis le moteur protégé exige une tâche identifiée, désactivée et sans instance active ou en attente. Elle revalide le contenu et rejoue uniquement l'inactivité. La revendication et les preuves sont conservées.
+- L'abandon archivé d'un PRECHECK revendiqué exige les mêmes garanties concernant la tâche et l'absence de sauvegarde, d'installation ou d'opération distante. L'intention d'archivage précède le retrait de la tâche.
+- En l'absence de la tâche, la reprise explicite conserve le même identifiant et la même tentative uniquement si le marqueur de préprogrammation est présent et qu'aucune demande d'enregistrement n'a été engagée. L'intention persistée avant l'appel au Planificateur bloque les cas incertains.
+- Compilation Win32 du moteur et du banc PASS. Essai local du banc arrêté à la création du stockage protégé par l'erreur NTFS 1307 en session Codex. Qualification ciblée avec Planificateur et inactivité simulés en Maintenance élevée encore attendue avant intégration.
+- Hook verrouillé, RunLocalOrchestrator() hors du parcours, paquet NON DÉPLOYABLE et publication interdite.
+
+### W109-126-N6B.7 — Clôture N6A et N6B
+
+- N6B.6B validé sur VM109 en Maintenance élevée : Ran 1 test in 4.437s, OK, PASS N6B.6A (exit 0). Le banc utilise le stockage NTFS réel, avec Planificateur et contrôle d'inactivité simulés.
+- N6A et N6B clôturés. Suspension de l'intégration Git levée.
+- Restent à qualifier : déclenchement réel au prochain démarrage naturel, échec exceptionnel de désactivation de la tâche, parcours intégré avec le service historique réel, recontrôle d'inactivité lors de la prise de contrôle et résolution des états bloquants avec Planificateur et contrôle d'inactivité réels. La fenêtre résiduelle de concurrence historique reste acceptée pour RC1.
+- Hook verrouillé, RunLocalOrchestrator() hors du parcours, paquet NON DÉPLOYABLE et publication interdite.
+
 ## Backlog post-RC1
 
 ### Gestion intelligente des réinstallations et réaffectations de postes

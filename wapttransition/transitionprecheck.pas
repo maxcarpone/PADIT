@@ -35,6 +35,10 @@ type
     procedure CheckDatabase; override;
   end;
 
+procedure WaitForPreparationProducer(PID, ServicePID, TaskID: DWORD; Created: QWord;
+  const Image: UnicodeString; Timeout: DWORD);
+procedure RequireHistoricalQuiescence(Service: THistoricalService; Timeout: DWORD);
+procedure VerifyHistoricalPreparationIdle(const Snapshot: UTF8String; Timeout: DWORD);
 function WaitForHistoricalIdle(Service: THistoricalService; Timeout: DWORD): DWORD;
 procedure RestoreHistoricalService(Service: THistoricalService; InitialState: DWORD);
 procedure TakeControlOfHistoricalService(Service: THistoricalService; InitialState: DWORD);
@@ -734,6 +738,113 @@ begin
       end;
     end;
   until False;
+end;
+
+function QueryServiceProcessStatus(Service: SC_HANDLE; Level: DWORD; Buffer: Pointer;
+  Size: DWORD; Needed: PDWORD): BOOL; stdcall; external 'advapi32.dll' name 'QueryServiceStatusEx';
+
+function HistoricalServicePID: DWORD;
+var
+  Manager, Service: SC_HANDLE;
+  Status: packed record
+    Basic: TServiceStatus;
+    PID, Flags: DWORD;
+  end;
+  Needed: DWORD;
+begin
+  Manager := OpenSCManagerW(nil, nil, SC_MANAGER_CONNECT);
+  if Manager = 0 then RaiseLastOSError;
+  try
+    Service := OpenServiceW(Manager, 'waptservice', SERVICE_QUERY_STATUS);
+    if Service = 0 then RaiseLastOSError;
+    try
+      if not QueryServiceProcessStatus(Service, 0, @Status, SizeOf(Status), @Needed) then RaiseLastOSError;
+      Require(Status.Basic.dwCurrentState in [SERVICE_RUNNING, SERVICE_STOPPED],
+        'Historical WAPT service is not stable');
+      Result := Status.PID;
+    finally
+      CloseServiceHandle(Service);
+    end;
+  finally
+    CloseServiceHandle(Manager);
+  end;
+end;
+
+procedure WaitForPreparationProducer(PID, ServicePID, TaskID: DWORD; Created: QWord;
+  const Image: UnicodeString; Timeout: DWORD);
+var
+  Producer: THandle;
+begin
+  Producer := OpenProducer(PID, Created, Image, True);
+  if Producer = 0 then Exit;
+  try
+    if PID = ServicePID then
+      Require(TaskID > 0, 'Historical service producer lacks a bound preparation task')
+    else
+      WaitForProducer(Producer, Timeout);
+  finally
+    CloseHandle(Producer);
+  end;
+end;
+
+procedure RequireHistoricalQuiescence(Service: THistoricalService; Timeout: DWORD);
+begin
+  if WaitForHistoricalIdle(Service, Timeout) = SERVICE_STOPPED then
+  begin
+    Service.CheckProcesses;
+    Service.CheckDatabase;
+    Require(Service.State = SERVICE_STOPPED, 'Historical WAPT service resumed during the idle check');
+  end;
+end;
+
+procedure VerifyHistoricalPreparationIdle(const Snapshot: UTF8String; Timeout: DWORD);
+var
+  Data: TJSONObject;
+  Created: QWord;
+  PID, TaskID, Port: Integer;
+  Deadline, Now: QWord;
+  Ini: TMemIniFile;
+  Config: TStringList;
+  Service: TWindowsHistoricalService;
+begin
+  Require((Timeout > 0) and (Timeout <> INFINITE), 'Historical WAPT wait must be bounded');
+  Deadline := GetTickCount64 + Timeout;
+  Require(not WaptExitIsActive, 'Historical waptexit is still active');
+  Data := ParseObject(Snapshot, 'Invalid protected historical snapshot');
+  try
+    PID := OptionalIdentifier(Data, 'preparation_pid');
+    TaskID := OptionalIdentifier(Data, 'preparation_task_id');
+    Require((PID > 0) and (Data.Find('preparation_created', jtNumber) <> nil) and
+      TryStrToQWord(Data.Find('preparation_created').AsString, Created) and (Created > 0),
+      'Historical preparation lacks producer identity');
+    WaitForPreparationProducer(PID, HistoricalServicePID, TaskID, Created,
+      UTF8Decode(RequiredString(Data, 'preparation_image')), Timeout);
+    Ini := TMemIniFile.Create('');
+    Config := TStringList.Create;
+    try
+      Config.Text := RawByteString(ReadDocument(UTF8Decode(RequiredString(Data, 'config_path'))));
+      Ini.SetStrings(Config);
+      Require(TryStrToInt(Ini.ReadString('global', 'waptservice_port', '8088'), Port) and
+        (Port > 0) and (Port <= 65535), 'Invalid WAPT service port');
+    finally
+      Config.Free;
+      Ini.Free;
+    end;
+    Service := TWindowsHistoricalService.Create('waptservice',
+      UTF8Decode(RequiredString(Data, 'database_path')), Port);
+    try
+      // The service queue covers the preparation task through its final writes.
+      // No task ID or process exemption is used here.
+      Now := GetTickCount64;
+      Require(Now < Deadline, 'Timed out waiting for historical WAPT tasks');
+      RequireHistoricalQuiescence(Service, DWORD(Deadline - Now));
+      Require(not WaptExitIsActive, 'Historical waptexit resumed during the idle check');
+    finally
+      Service.Free;
+    end;
+  finally
+    Data.Free;
+  end;
 end;
 
 procedure TakeControlOfHistoricalService(Service: THistoricalService; InitialState: DWORD);
