@@ -15,7 +15,7 @@ procedure DiscoverWaptShortcuts(const InstallDir: UnicodeString; Paths: TStrings
 function MergeWaptPath(const Current, InstallDir: UnicodeString; Saved: TJSONArray): UnicodeString;
 procedure RestoreWaptPath(const BackupRoot, InstallDir: UnicodeString; Entries: TJSONArray);
 procedure RestoreWaptServiceConfig(const BackupRoot, ServiceName: UnicodeString; Entries: TJSONArray);
-function VerifyHistoricalUninstallRegistry(const BackupRoot, InstallDir: UnicodeString; Entries: TJSONArray): UnicodeString;
+function VerifyHistoricalUninstallRegistry(const BackupRoot, InstallDir: UnicodeString; Entries: TJSONArray; VerifyBackupContents: Boolean = True): UnicodeString;
 procedure RestoreWaptRegistry(const BackupRoot: UnicodeString; Entries: TJSONArray;
   const FixtureName: UnicodeString = '');
 procedure RestoreWaptTasks(const BackupRoot, InstallDir, ServiceName: UnicodeString; Entries: TJSONArray);
@@ -707,7 +707,7 @@ begin
     'Restored WAPT registry contains unexpected subkeys');
 end;
 
-function VerifyHistoricalUninstallRegistry(const BackupRoot, InstallDir: UnicodeString; Entries: TJSONArray): UnicodeString;
+function VerifyHistoricalUninstallRegistry(const BackupRoot, InstallDir: UnicodeString; Entries: TJSONArray; VerifyBackupContents: Boolean): UnicodeString;
 
 const
   Relative = 'registry\uninstall32.hiv';
@@ -765,6 +765,7 @@ begin
     if (Length(Result) > 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
       Result := Copy(Result, 2, Length(Result) - 2);
     Require(Pos('"', Result) = 0, 'Unsupported historical Inno uninstall command');
+    if not VerifyBackupContents then Exit;
     Hive := OpenStorageFile(IncludeTrailingPathDelimiter(BackupRoot) + Relative,
       GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
     Require(Hive <> INVALID_HANDLE_VALUE, 'Cannot open the backed-up uninstall registry key');

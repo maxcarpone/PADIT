@@ -470,6 +470,137 @@ begin
   end;
 end;
 
+procedure TestOrchestratorRouteContract;
+var
+  Plan, Checked: TJSONObject;
+  Scope: TJSONArray;
+  EnvelopeHash, BodyHash, StateHash, Raw: string;
+  Arguments: UnicodeString;
+
+  procedure Reject(const Envelope, Body: string);
+  begin
+    try
+      Checked := VerifyLocalRestorePlan(Raw, StateHash, 'fixture', EnvelopeHash,
+        Envelope, EnvelopeHash, EnvelopeHash, 'C:\Agent', Body);
+      Checked.Free;
+      Check(False, 'Expected inventory binding refusal');
+    except
+      on E: ETransitionBackup do
+        if Pos('does not match', E.Message) = 0 then raise;
+    end;
+  end;
+
+begin
+  EnvelopeHash := BytesSHA256('authenticated envelope');
+  BodyHash := BytesSHA256('{"effects":[]}');
+  Plan := TJSONObject.Create;
+  try
+    Plan.Add('schema_version', 1);
+    Plan.Add('transition_id', 'fixture');
+    Plan.Add('manifest_sha256', EnvelopeHash);
+    Plan.Add('inventory_sha256', EnvelopeHash);
+    Plan.Add('inventory_body_sha256', BodyHash);
+    Plan.Add('installer_sha256', EnvelopeHash);
+    Plan.Add('backup_sha256', EnvelopeHash);
+    Plan.Add('install_dir', 'C:\Agent');
+    Scope := TJSONArray.Create;
+    Plan.Add('scope', Scope);
+    Scope.Add('C:\Agent');
+    Plan.Add('installed_candidates', TJSONArray.Create);
+    Plan.Add('new_directories', TJSONArray.Create);
+    Plan.Add('historical_uninstall', TJSONArray.Create);
+    Plan.Add('candidate_sha256', TJSONObject.Create);
+    Plan.Add('replacement_sha256', TJSONObject.Create);
+    Raw := Plan.AsJSON;
+    StateHash := BytesSHA256(Raw);
+    Checked := VerifyLocalRestorePlan(Raw, StateHash, 'fixture', EnvelopeHash,
+      EnvelopeHash, EnvelopeHash, EnvelopeHash, 'C:\Agent', BodyHash);
+    Checked.Free;
+    Reject(BodyHash, BodyHash);
+    Reject(EnvelopeHash, EnvelopeHash);
+    Reject(EnvelopeHash, '');
+  finally
+    Plan.Free;
+  end;
+  Arguments := TransitionSetupArguments('C:\Agent', 'C:\custom.ini', 'C:\Trust',
+    'C:\server.pem', 'C:\packages.pem', 'https://target.example', 'https://repo.example',
+    'C:\Stage With Space\route.ini', BodyHash);
+  Check(Pos('/TRANSITION_CONTENT_MAP="C:\Stage With Space\route.ini"', Arguments) > 0,
+    'Missing quoted Inno routing path');
+  Check(Pos('/TRANSITION_CONTENT_SHA256=' + UnicodeString(BodyHash), Arguments) > 0,
+    'Missing Inno routing digest');
+  try
+    TransitionSetupArguments('C:\Agent', 'C:\custom.ini', 'C:\Trust', 'C:\server.pem',
+      'C:\packages.pem', 'https://target.example', 'https://repo.example', 'C:\route.ini', 'invalid');
+    Check(False, 'Expected invalid map digest refusal');
+  except
+    on E: ETransitionInstall do
+      if Pos('map digest', E.Message) = 0 then raise;
+  end;
+end;
+
+{$IFDEF N6C3B_FIXTURE}
+procedure TestOrchestratorDurability(const Root: UnicodeString; SimulateClearedMarker: Boolean; Success: Boolean = True);
+var
+  Store, Concurrent: TTransitionStore;
+  Data: TJSONObject;
+  StatePath, Marker: UnicodeString;
+  Digest: string;
+begin
+  Check(ForceDirectories(Root), 'Cannot create isolated fixture root');
+  Digest := BytesSHA256('fixture plan binding');
+  Store := TTransitionStore.Create(Root + '\transition');
+  try
+    Check(Store.Initialize, 'Cannot initialize installer outcome fixture');
+    try
+      Concurrent := TTransitionStore.Create(Root + '\transition');
+      Concurrent.Free;
+      Check(False, 'Second store acquired the transition lock');
+    except
+      on E: ETransitionState do
+        if Pos('transition lock', E.Message) = 0 then raise;
+    end;
+    StatePath := Store.RootDirectory + 'state.json';
+    Marker := Store.RootDirectory + 'staging\installer.pending';
+    Data := TJSONObject(GetJSON(ReadText(StatePath), True));
+    try
+      Data.Strings['state'] := 'INSTALLING';
+      Data.Strings['previous_state'] := 'BACKUP_VERIFIED';
+      Data.Objects['backup'].Booleans['verified'] := True;
+      Data.Objects['backup'].Strings['manifest'] := 'backup/manifest.json';
+      Data.Objects['backup'].Strings['sha256'] := Digest;
+      Data.Add('payload_sha256', Digest);
+      Data.Add('restore_plan_sha256', Digest);
+      WriteText(StatePath, Data.AsJSON);
+    finally
+      Data.Free;
+    end;
+    Check(not Store.FixtureCommitSettledInstaller, 'Missing marker was treated as successful installation');
+    Check(ClassifyLocalResume(Store.ReadState, False, True) = lraRecovery, 'Unknown outcome allowed rollback');
+    WriteText(Marker, '');
+    Check(not Store.FixtureCommitSettledInstaller, 'Presence of pending marker proved installer outcome');
+    Store.FixtureRecordInstallerOutcome(Success);
+    Check(FileExists(Marker), 'Marker removed before restart could see durable success');
+  finally
+    Store.Free;
+  end;
+
+  if SimulateClearedMarker then Check(DeleteFileW(PWideChar(Marker)), 'Cannot simulate post-marker interruption');
+  Store := TTransitionStore.Create(Root + '\transition');
+  try
+    Check(Store.FixtureCommitSettledInstaller, 'Durable outcome not recovered after reopening');
+    Check(not FileExists(Marker), 'Settled installer marker was not cleared');
+    if Success then
+      Check(Store.ReadState = tsVerifying, 'Settled installer did not enter VERIFYING')
+    else
+      Check(Store.ReadState = tsRollingBack, 'Certain installer failure did not enter ROLLING_BACK');
+    Check(not Store.FixtureCommitSettledInstaller, 'Settled installation committed twice');
+  finally
+    Store.Free;
+  end;
+end;
+{$ENDIF}
+
 procedure TestSetupArguments;
 const
   UncertainCodes: array[0..3] of DWORD = (8, 9, 1641, TransitionRestartCode);
@@ -1757,7 +1888,7 @@ begin
   end;
 end;
 
-procedure TestInnoContentRoutes(const Root: UnicodeString; PlanOnly: Boolean = False; UnicodeCandidates: Boolean = False);
+procedure TestInnoContentRoutes(const Root: UnicodeString; PlanOnly: Boolean = False; UnicodeCandidates: Boolean = False; VerifyPublications: Boolean = False);
 const
   Attempt = '{E866DE23-DD77-4738-A217-248016DD04C1}';
   TransitionID = '{8DBCABF8-45AF-408F-B7E7-3B576987B6AC}';
@@ -1770,6 +1901,7 @@ var
   ObservedWin32, Attr: DWORD;
   I: Integer;
   RoundTrip: TJSONObject;
+  Captured: TJSONArray;
   ParentFound, ChildFound: Boolean;
   First, Second: UnicodeString;
 
@@ -1920,7 +2052,7 @@ begin
       Root + '\cache', Root + '\db.sqlite', Root + '\machine.pem', Root + '\machine.crt', Hash, Hash);
     Plan.Add('transition_id', TransitionID);
     Plan.Add('installer_sha256', BytesSHA256('fixture installer'));
-    Plan.Add('inventory_sha256', BytesSHA256(Raw));
+    Plan.Add('inventory_body_sha256', BytesSHA256(Raw));
     PlanDigest := BytesSHA256(Plan.AsJSON);
     RoundTrip := TJSONObject(GetJSON(Plan.AsJSON, True));
     try
@@ -2035,6 +2167,28 @@ begin
     ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False);
     ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False);
     Check(ReadText(Candidate) = 'fixture bytes', 'Routed file was not published from the private slot');
+    if VerifyPublications then
+    begin
+      Step('capture final attributed files under the approved map', Candidate);
+      Captured := TJSONArray.Create;
+      try
+        WriteText(Existing, 'fixture bytes');
+        ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False, Captured);
+        Check((Captured.Count = 1) and (UTF8Decode(Captured.Objects[0].Strings['path']) = Candidate),
+          'Durable inventory contains an unexpected route');
+        WriteText(Existing, 'changed replacement');
+        try
+          ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False, Captured);
+          Check(False, 'Changed replacement reached durable inventory');
+        except
+          on E: ETransitionBackup do
+            if Pos('replacement differs from inventory', E.Message) = 0 then raise;
+        end;
+        WriteText(Existing, 'historical');
+      finally
+        Captured.Free;
+      end;
+    end;
     ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, True);
     Step('reject nonempty directory', Nested);
     WriteText(Nested + '\foreign.txt', 'foreign');
@@ -2247,6 +2401,20 @@ begin
       else if Mode = 'n6c2d6a-unicode' then TestSitePackagesTree(Root, True)
       else if Mode = 'n6c2d4-tree' then TestSitePackagesTree(Root)
       else if Mode = 'n6c2d-plan' then TestLocalRestorePlan(Root)
+{$IFDEF N6C3B_FIXTURE}
+      else if Mode = 'n6c3c-failed-outcome' then
+      begin
+        TestOrchestratorDurability(Root + '\pending-present', False, False);
+        TestOrchestratorDurability(Root + '\pending-removed', True, False);
+      end
+      else if Mode = 'n6c3b-durable' then
+      begin
+        TestOrchestratorDurability(Root + '\pending-present', False);
+        TestOrchestratorDurability(Root + '\pending-removed', True);
+      end
+{$ENDIF}
+      else if Mode = 'n6c3b-publications' then TestInnoContentRoutes(Root, False, False, True)
+      else if Mode = 'n6c3b-route-contract' then TestOrchestratorRouteContract
       else if Mode = 'setup-arguments' then TestSetupArguments
       else if (Mode = 'm3a-ok') or (Mode = 'm3a-start-fail') then TestM3AFinalization(Root, Service, Mode = 'm3a-start-fail')
       else if Mode = 'l4-guards' then TestL4Guards

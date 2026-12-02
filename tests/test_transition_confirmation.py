@@ -28,6 +28,48 @@ class ConfirmationTest(unittest.TestCase):
     def prepare(self):
         return confirmation.prepare_inventory(self.inventory, 'fixture-id', '1.8.3.7766', TRANSITION_ID)
 
+    def test_recover_confirmation_checks_status_before_reading_intent(self):
+        import shutil
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        original_path = sys.path[:]
+        self.addCleanup(lambda: sys.path.__setitem__(slice(None), original_path))
+        self.addCleanup(sys.modules.pop, 'padit_verified_snapshot', None)
+        self.addCleanup(setattr, confirmation, '_read_status', confirmation._read_status)
+        self.addCleanup(setattr, confirmation, '_signed_post', confirmation._signed_post)
+        state_path = os.path.join(root, 'state.json')
+        receipt = os.path.join(root, 'receipt')
+        with open(os.path.join(root, 'setup.py'), 'wb') as stream:
+            stream.write('def verify_installed_snapshot(*args):\n    return {}\n')
+        with open(state_path, 'wb') as stream:
+            json.dump(dict(state='VERIFYING', transition_id=TRANSITION_ID,
+                enrollment=dict(status='provisional', expires_at=10),
+                remote_confirmation=dict(status='pending'),
+                source=dict(install_dir=root, config_path='ini', key_path='key', certificate_path='cert'),
+                host=dict(uuid='fixture-id', identification_mode='configured'),
+                target=dict(url='https://fixture.invalid')), stream)
+        with open(receipt + '.intent', 'wb'):
+            pass
+        calls = []
+        status = dict(state='expired', expires_at=10, server_now=11)
+
+        def read_status(*args):
+            calls.append(args[-1])
+            return status
+
+        def reject_submission(*args):
+            self.fail('Recovery attempted to submit an inventory')
+
+        confirmation._read_status = read_status
+        confirmation._signed_post = reject_submission
+        self.assertRaises(confirmation.ConfirmationExpired, confirmation._run_local_enrollment,
+            state_path, receipt, root, root, True, True, True)
+        status['expires_at'] = 12
+        self.assertRaises(confirmation.ConfirmationError, confirmation._run_local_enrollment,
+            state_path, receipt, root, root, True, True, True)
+        self.assertEqual(calls, [TRANSITION_ID, TRANSITION_ID])
+        self.assertFalse(os.path.exists(receipt))
+
     def test_provisional_enrollment_bridge(self):
         import shutil
         root = tempfile.mkdtemp()

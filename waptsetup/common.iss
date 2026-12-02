@@ -587,7 +587,8 @@ begin
   if not RegGetValueNames(HKLM32, ProductUninstallKey, Names) then
     RaiseException('PADIT could not inspect its finalization metadata.');
   for I := 0 to GetArrayLength(Names) - 1 do
-    if (CompareText(Names[I], 'Engine') <> 0) and (CompareText(Names[I], 'Retired') <> 0) then
+    if (CompareText(Names[I], 'Engine') <> 0) and (CompareText(Names[I], 'Retired') <> 0) and
+       (CompareText(Names[I], 'Owner') <> 0) then
       RaiseException('PADIT found foreign values in its finalization key.');
   { A single nonrecursive Win32 delete retires both values or retains the receipt. }
   Code := DeleteProductMarkerKey($80000002, ProductUninstallKey, $0200, 0);

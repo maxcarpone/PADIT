@@ -15,7 +15,8 @@ const
   TransitionRestartCode = 3010;
 
 function TransitionSetupArguments(const InstallDir, ConfigPath, PackagesDir, HTTPSCA, PackageCA,
-  ServerURL, RepositoryURL: UnicodeString): UnicodeString;
+  ServerURL, RepositoryURL: UnicodeString; const ContentMap: UnicodeString = '';
+  const ContentDigest: string = ''): UnicodeString;
 procedure CheckSetupExit(Code: DWORD);
 
 // Keep the verified installer handle open with writes and deletion denied.
@@ -43,7 +44,11 @@ function QueryJob(Job: THandle; InfoClass: Integer; Info: Pointer; Size: DWORD;
   external 'kernel32.dll' name 'QueryInformationJobObject';
 
 function TransitionSetupArguments(const InstallDir, ConfigPath, PackagesDir, HTTPSCA, PackageCA,
-  ServerURL, RepositoryURL: UnicodeString): UnicodeString;
+  ServerURL, RepositoryURL: UnicodeString; const ContentMap: UnicodeString;
+  const ContentDigest: string): UnicodeString;
+
+var
+  C: Char;
 
   function Quoted(const Value: UnicodeString): UnicodeString;
   var
@@ -83,6 +88,14 @@ begin
     ' /TRANSITION_PACKAGES_DIR=' + LocalPath(PackagesDir) +
     ' /verify_cert=' + LocalPath(HTTPSCA) + ' /CopyPackagesTrustedCA=' + LocalPath(PackageCA) +
     ' /wapt_server=' + HTTPS(ServerURL) + ' /repo_url=' + HTTPS(RepositoryURL);
+  if (ContentMap <> '') or (ContentDigest <> '') then
+  begin
+    if Length(ContentDigest) <> 64 then raise ETransitionInstall.Create('Invalid Inno content map digest');
+    for C in ContentDigest do
+      if not (C in ['0'..'9', 'a'..'f']) then raise ETransitionInstall.Create('Invalid Inno content map digest');
+    Result := Result + ' /TRANSITION_CONTENT_MAP=' + LocalPath(ContentMap) +
+      ' /TRANSITION_CONTENT_SHA256=' + UnicodeString(ContentDigest);
+  end;
 end;
 
 procedure CheckSetupExit(Code: DWORD);

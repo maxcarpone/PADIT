@@ -90,6 +90,51 @@ class TransitionInnoTest(unittest.TestCase):
         self.assertIn('if Code <> 0 then RaiseException', code)
         self.assertNotIn('RegDeleteValue', code)
 
+    def test_production_orchestration_boundaries(self):
+        def unit(name):
+            path = os.path.join(os.path.dirname(SETUP), 'wapttransition', name)
+            with open(path, 'rb') as source:
+                return source.read().decode('utf-8-sig')
+
+        cli = unit('wapttransition.lpr')
+        relay = cli.split('procedure HandleStagedPayload', 1)[1].split('procedure HandlePreparation', 1)[0]
+        self.assertIn('if Store.VerifyHistoricalRelay(ParamStr(2), nil, nil, True) = reaClaim then', relay)
+        self.assertLess(relay.index('Store.RunLocalOrchestrator'), relay.index('Store.Free'))
+        state = unit('transitionstate.pas').split('implementation', 1)[1]
+        resume = state.split('function TTransitionStore.ResumeClaimedOrchestration', 1)[1]
+        resume = resume.split('procedure TTransitionStore.RecordInstallerOutcome', 1)[0]
+        self.assertIn('CheckSettledRelay(nil', resume)
+        self.assertNotIn('ScheduleHistoricalRelay', resume)
+        install = state.split('function TTransitionStore.InstallApprovedPayload', 1)[1]
+        install = install.split('function TTransitionStore.RunFixtureOrchestrator', 1)[0]
+        for first, last in (
+            ('RequireInstallableRestorePlan;', 'OpenStorageFile(MarkerPath'),
+            ('PublishTransitionTrustFiles(', 'RunLockedInstaller('),
+            ('RunLockedInstaller(', 'RecordInstallerOutcome(True);'),
+            ('RecordInstallerOutcome(True);', 'FinishSettledInstaller'),
+            ('RunLockedInstaller(', 'CloseHandle(Map)'),
+        ):
+            self.assertLess(install.index(first), install.index(last))
+        local = state.split('procedure TTransitionStore.CompleteLocalVerification', 1)[1]
+        local = local.split('function TTransitionStore.RunLocalOrchestrator', 1)[0]
+        for first, last in (
+            ('ReconcileInnoFiles(', 'VerifyHistoricalUninstallRegistry('),
+            ('VerifyHistoricalUninstallRegistry(', 'PersistUninstallInventory('),
+            ('PersistUninstallInventory(', 'RegisterProductUninstall('),
+            ('RegisterProductUninstall(', "Data.Add('local_install_verified'"),
+        ):
+            self.assertLess(local.index(first), local.index(last))
+        failure = install.split('if OutcomeSaved then raise;', 1)[1]
+        self.assertLess(failure.index('RecordInstallerOutcome(False);'),
+                        failure.index('FinishSettledInstaller'))
+        self.assertLess(failure.index('FinishSettledInstaller'),
+                        failure.index('RestoreSettledTransition('))
+        settled = state.split('procedure TTransitionStore.CommitSettledInstaller', 1)[1]
+        settled = settled.split('{$IFDEF N6C3B_FIXTURE}', 1)[0]
+        self.assertLess(settled.index('DeleteFileW'), settled.index('CommitState(tsRollingBack)'))
+        self.assertIn('Remote operations require durable local verification', state)
+        self.assertIn('Activation requires durable local installation verification', state)
+
     def test_existing_transition_guards(self):
         common = recipe('common.iss')
         run = common.split('[Run]', 1)[1].split('[Icons]', 1)[0]

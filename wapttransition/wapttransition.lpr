@@ -83,8 +83,8 @@ begin
   try
     if ParamStr(1) = '--record-authenticated-payload' then
       Store.RecordAuthenticatedPayload(ParamStr(2))
-    else
-      Store.VerifyHistoricalRelay(ParamStr(2));
+    else if Store.VerifyHistoricalRelay(ParamStr(2), nil, nil, True) = reaClaim then
+      Store.RunLocalOrchestrator(15 * 60 * 1000, nil, nil);
   finally
     Store.Free;
   end;
@@ -136,6 +136,19 @@ begin
   end;
 end;
 
+procedure HandleOrchestrationResume;
+var
+  Store: TTransitionStore;
+begin
+  Store := TTransitionStore.Create;
+  try
+    Store.ResumeClaimedOrchestration(ParamStr(2), 15 * 60 * 1000,
+      ParamStr(1) = '--rollback-local-transition');
+  finally
+    Store.Free;
+  end;
+end;
+
 procedure PrintHelp;
 begin
   WriteLn('PADIT Transition');
@@ -167,6 +180,9 @@ begin
       (ParamStr(1) = '--program-historical-relay') or
       (ParamStr(1) = '--resume-historical-relay')) then
       HandlePreparationRecovery
+    else if (ParamCount = 2) and ((ParamStr(1) = '--resume-local-transition') or
+      (ParamStr(1) = '--rollback-local-transition')) then
+      HandleOrchestrationResume
     else if (ParamCount = 2) and ((ParamStr(1) = '--historical-relay') or
       (ParamStr(1) = '--record-authenticated-payload')) then
       HandleStagedPayload

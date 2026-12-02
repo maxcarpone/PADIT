@@ -103,7 +103,7 @@ def get_private_key_encrypted(certificate_path,password=None):
 _AGENT_INVENTORY = 'agent-inventory.json'
 _INVENTORY_MARKER = 'PI1-'
 _INVENTORY_LIMIT = 4 * 1024 * 1024
-_INVENTORY_CODE_SHA256 = '7872f0532653e69d9f0e6078699f80779cf5f4b522f345a7f6528a5e68427e20'
+_INVENTORY_CODE_SHA256 = '34ec5f402fc5209f900a7aea984168a6641a1a0753658dde55e16c2f6383bede'
 
 
 def _inventory_json(data):

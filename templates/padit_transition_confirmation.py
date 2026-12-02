@@ -214,6 +214,9 @@ def _read_status(target, ca_path, key_path, cert_path, expected_uuid, transition
 def recover_transition_receipt(status, expected_uuid, transition_id, intent=None):
     """Extract proof from the same transition; never treat unknown/expired as authorization to retry."""
     if status.get('state') == 'expired':
+        expires = status.get('expires_at')
+        if type(expires) not in (int, long) or not 0 < expires <= status['server_now']:
+            raise ConfirmationError('Invalid original enrollment expiry')
         raise ConfirmationExpired('Original provisional enrollment expired')
     if intent is None:
         expires = status.get('expires_at')
@@ -253,14 +256,16 @@ def _run_local_enrollment(state_path, receipt_path, payload, working_dir, confir
     if reconcile:
         snapshot.verify_installed_snapshot(source['config_path'], source['install_dir'],
             working_dir, host['uuid'], host['identification_mode'])
+        status = _read_status(target['url'], ca_path, source['key_path'], source['certificate_path'],
+                              host['uuid'], state['transition_id'])
+        if status.get('state') == 'expired':
+            recover_transition_receipt(status, host['uuid'], state['transition_id'])
         intent = None
         if confirm:
             with open(receipt_path + '.intent', 'rb') as stream:
                 intent = json.loads(stream.read(4097))
             if not isinstance(intent, dict):
                 raise ConfirmationError('Invalid saved confirmation intent')
-        status = _read_status(target['url'], ca_path, source['key_path'], source['certificate_path'],
-                              host['uuid'], state['transition_id'])
         receipt = recover_transition_receipt(status, host['uuid'], state['transition_id'], intent)
     elif confirm:
         import setuphelpers

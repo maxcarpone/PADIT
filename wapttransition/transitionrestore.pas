@@ -15,7 +15,8 @@ function BuildLocalRestorePlan(Inventory, Backup: TJSONObject; const StoreRoot, 
   ConfigPath, PackagesDir, CacheDir, Database, KeyPath, CertPath: UnicodeString;
   const HTTPSDigest, PackageDigest: string): TJSONObject;
 function VerifyLocalRestorePlan(const Raw: RawByteString; const PlanDigest, TransitionID, Approved,
-  InventoryDigest, InstallerDigest, BackupDigest: string; const InstallDir: UnicodeString): TJSONObject;
+  InventoryDigest, InstallerDigest, BackupDigest: string; const InstallDir: UnicodeString;
+  const InventoryBodyDigest: string = ''): TJSONObject;
 procedure LocalRestorePlanPaths(Plan: TJSONObject; out Scope, InstalledFiles: TBackupPaths);
 // Keep the returned handle open while Inno uses the map. Publish the attributed
 // directories before the individual files, and reverse that order on rollback.
@@ -25,7 +26,7 @@ function OpenInnoContentMap(Plan: TJSONObject; const InventoryRaw: RawByteString
 procedure ReconcileInnoDirectories(Plan: TJSONObject; const PlanDigest, Attempt: string;
   const ProofDir: UnicodeString; Rollback: Boolean; Entries: TJSONArray = nil);
 procedure ReconcileInnoFiles(Plan: TJSONObject; const InventoryRaw: RawByteString;
-  const PlanDigest, Attempt: string; const ProofDir: UnicodeString; Rollback: Boolean);
+  const PlanDigest, Attempt: string; const ProofDir: UnicodeString; Rollback: Boolean; Entries: TJSONArray = nil);
 procedure RequireHistoricalUninstallSlot(Paths: TJSONArray; const InstallDir, Executable: UnicodeString; Entries: TJSONArray);
 procedure RequireNoUnattributedAdditions(Plan: TJSONObject);
 procedure PrepareRestorePublication(Plan: TJSONObject; const PlanDigest, Attempt, ExpectedSHA256: string;
@@ -51,7 +52,10 @@ procedure PersistUninstallInventory(const Store, InstallDir, PackageCA: UnicodeS
 // Future VERIFYING: after collecting and verifying all publication proofs and
 // persisting the inventory, before enrollment or activation. Safe to repeat
 // with the same inventory and authenticated engine while holding the phase lock.
-procedure RegisterProductUninstall(const InstallDir, Payload: UnicodeString; const ApprovedDigest: string);
+procedure RegisterProductUninstall(const InstallDir, Payload: UnicodeString;
+  const ApprovedDigest, TransitionID, PlanDigest: string);
+procedure CompensateProductUninstall(const InstallDir, Payload: UnicodeString;
+  const ApprovedDigest, TransitionID, PlanDigest: string);
 procedure RunProductUninstall(const InstallDir: UnicodeString; Finalize: Boolean);
 function CleanUninstallInventory(const Store, InstallDir: UnicodeString; Diagnostics: TStrings): Boolean;
 
@@ -474,7 +478,8 @@ begin
 end;
 
 function VerifyLocalRestorePlan(const Raw: RawByteString; const PlanDigest, TransitionID, Approved,
-  InventoryDigest, InstallerDigest, BackupDigest: string; const InstallDir: UnicodeString): TJSONObject;
+  InventoryDigest, InstallerDigest, BackupDigest: string; const InstallDir: UnicodeString;
+  const InventoryBodyDigest: string): TJSONObject;
 var
   Parsed: TJSONData;
 begin
@@ -484,8 +489,11 @@ begin
   try
     Require(Parsed is TJSONObject, 'Invalid local restoration plan object');
     Result := TJSONObject(Parsed);
-    Require(((Result.Count = 12) or
-      ((Result.Count = 13) and (Result.Find('replacement_sha256', jtObject) <> nil))) and
+    Require((((InventoryBodyDigest = '') and ((Result.Count = 12) or
+      ((Result.Count = 13) and (Result.Find('replacement_sha256', jtObject) <> nil)))) or
+      ((Result.Count = 14) and (Result.Find('replacement_sha256', jtObject) <> nil) and
+       IsSHA256(InventoryBodyDigest) and
+       (Result.Get('inventory_body_sha256', '') = InventoryBodyDigest))) and
       (Result.Find('schema_version', jtNumber) <> nil) and
       (Result.Find('schema_version').AsJSON = '1') and
       (Result.Get('transition_id', '') = TransitionID) and
@@ -549,6 +557,7 @@ begin
     else if UnicodeSameText(Path, Base + '.msg') and not HasMessages then HasMessages := True
     else raise ETransitionBackup.Create('Ambiguous historical Inno uninstall slot');
     Require(Attributes(Path) <> INVALID_FILE_ATTRIBUTES, 'Missing backed-up Inno uninstall file');
+    if Entries = nil then Continue;
     Hash := '';
     for J := 0 to Entries.Count - 1 do
       if (Entries.Objects[J].Find('artifact') = nil) and
@@ -1269,6 +1278,9 @@ begin
     PinParents(Paths.Incoming, Pins);
     PinParents(Paths.Proof, Pins);
     CheckStorageTree(ProofDir);
+    // A previous attempt may already have sealed the incoming tree.
+    // ReconcileSitePackagesTree will validate the protected proof before any rename.
+    if Attributes(Paths.Proof) <> INVALID_FILE_ATTRIBUTES then Exit;
     CheckStorageTree(Paths.PrivateRoot);
     OldCoverage.Sorted := True;
     OldCoverage.CaseSensitive := True;
@@ -1368,6 +1380,12 @@ begin
   Pins := nil;
   Parsed := nil;
   try
+    if Rollback and (Attributes(Paths.Proof) = INVALID_FILE_ATTRIBUTES) then
+    begin
+      Require((Attributes(Paths.Retained) = INVALID_FILE_ATTRIBUTES) and
+        (Attributes(Paths.Quarantine) = INVALID_FILE_ATTRIBUTES), 'Missing tree proof after publication');
+      Exit;
+    end;
     PinParents(Paths.Target, Pins);
     PinParents(Paths.Incoming, Pins);
     PinParents(Paths.Proof, Pins);
@@ -1487,8 +1505,8 @@ var
   I, J: Integer;
 begin
   VerifyContentAttempt(Plan, PlanDigest, Attempt);
-  Require((InventoryRaw <> '') and IsSHA256(Plan.Get('inventory_sha256', '')) and
-    (BytesSHA256(InventoryRaw) = Plan.Strings['inventory_sha256']), 'Inno inventory differs from approved plan');
+  Require((InventoryRaw <> '') and IsSHA256(Plan.Get('inventory_body_sha256', '')) and
+    (BytesSHA256(InventoryRaw) = Plan.Strings['inventory_body_sha256']), 'Inno inventory differs from approved plan');
   Candidates := TJSONObject(Plan.Find('candidate_sha256', jtObject));
   Replacements := TJSONObject(Plan.Find('replacement_sha256', jtObject));
   Require((Candidates <> nil) and (Replacements <> nil), 'Plan has no authenticated Inno destinations');
@@ -1701,14 +1719,15 @@ begin
 end;
 
 procedure ReconcileInnoFiles(Plan: TJSONObject; const InventoryRaw: RawByteString;
-  const PlanDigest, Attempt: string; const ProofDir: UnicodeString; Rollback: Boolean);
+  const PlanDigest, Attempt: string; const ProofDir: UnicodeString; Rollback: Boolean; Entries: TJSONArray);
 var
   Routes: TJSONArray;
   Item: TJSONObject;
   I: Integer;
   Target, MapPath: UnicodeString;
   Hash, MapDigest: string;
-  Map: THandle;
+  Map, Image: THandle;
+  Pins: TDirectoryPins;
 begin
   Map := OpenInnoContentMap(Plan, InventoryRaw, PlanDigest, Attempt, ProofDir, False, MapPath, MapDigest);
   try
@@ -1717,11 +1736,33 @@ begin
       for I := 0 to Routes.Count - 1 do
       begin
         Item := Routes.Objects[I];
-        if Item.Strings['kind'] <> 'addition' then Continue;
         Target := UTF8Decode(Item.Strings['target']);
+        if (Item.Strings['kind'] = 'replacement') and (Entries <> nil) then
+        begin
+          Pins := nil;
+          try
+            PinParents(Target, Pins);
+            Image := CreateFileW(PWideChar(Target), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING,
+              FILE_FLAG_OPEN_REPARSE_POINT, 0);
+            if Image = INVALID_HANDLE_VALUE then RaiseLastOSError;
+            try
+              ObjectIdentity(Image);
+              CheckStreams(Image);
+              Require(MatchesDestination(Plan.Objects['replacement_sha256'], Target, FileSHA256(Image)),
+                'Installed historical replacement differs from inventory: ' + DiagnosticPath(Target));
+            finally
+              CloseHandle(Image);
+            end;
+          finally
+            ReleasePins(Pins);
+          end;
+        end;
+        if Item.Strings['kind'] <> 'addition' then Continue;
         Hash := Item.Strings['sha256'];
         if Rollback then
           RollbackRestorePublication(Plan, PlanDigest, Attempt, Hash, ProofDir, Target)
+        else if Entries <> nil then
+          RecordUninstallFile(Plan, PlanDigest, Attempt, Hash, ProofDir, Target, Entries)
         else
         begin
           SealExtractedRestoreFile(Plan, PlanDigest, Attempt, Hash, ProofDir, Target, Item.Strings['name']);
@@ -2284,14 +2325,31 @@ begin
   Require(Pos(#0, Result) = 0, 'Invalid product uninstall marker value');
 end;
 
-procedure RegisterProductUninstall(const InstallDir, Payload: UnicodeString; const ApprovedDigest: string);
+function ProductOwner(const Store, InstallDir: UnicodeString; const TransitionID, PlanDigest: string): UnicodeString;
+var
+  ID: TGUID;
+  Handle: THandle;
+begin
+  Require(TryStringToGUID(TransitionID, ID) and (GUIDToString(ID) = TransitionID) and IsSHA256(PlanDigest),
+    'Invalid product marker ownership binding');
+  Handle := OpenStorageFile(ProductInventoryPath(Store, InstallDir), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
+  if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  try
+    Result := UnicodeString(TransitionID + '|' + PlanDigest + '|' + FileSHA256(Handle));
+  finally
+    CloseHandle(Handle);
+  end;
+end;
+
+procedure RegisterProductUninstall(const InstallDir, Payload: UnicodeString;
+  const ApprovedDigest, TransitionID, PlanDigest: string);
 var
   Store, Path, Marker: UnicodeString;
   Pins: TDirectoryPins;
   Handle: THandle;
   Registry: HKEY;
   Inventory: TJSONData;
-  Previous: UnicodeString;
+  Previous, Owner: UnicodeString;
 begin
   Pins := nil;
   try
@@ -2303,6 +2361,7 @@ begin
     finally
       Inventory.Free;
     end;
+    Owner := ProductOwner(Store, InstallDir, TransitionID, PlanDigest);
     StageProductUninstallEngine(Store, Payload, ApprovedDigest);
     Path := Store + 'wapttransition.exe';
     Handle := OpenStorageFile(Path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
@@ -2314,7 +2373,17 @@ begin
         Require(ProductMarkerValue(Registry, 'Retired') = '', 'Previous uninstall finalization must be resolved first');
         Previous := ProductMarkerValue(Registry, 'Engine');
         Require((Previous = '') or (Previous = Marker), 'Another product uninstall marker is already committed');
-        if Previous = Marker then Exit;
+        if Previous <> '' then
+        begin
+          Require(ProductMarkerValue(Registry, 'Owner') = Owner, 'Product marker belongs to another installation attempt');
+          Require(RegFlushKey(Registry) = ERROR_SUCCESS, 'Cannot synchronize the existing product uninstall marker');
+          Exit;
+        end;
+        Previous := ProductMarkerValue(Registry, 'Owner');
+        Require((Previous = '') or (Previous = Owner), 'Product registration intent belongs to another attempt');
+        Require(RegSetValueExW(Registry, 'Owner', 0, REG_SZ, PByte(PWideChar(Owner)),
+          (Length(Owner) + 1) * SizeOf(WideChar)) = ERROR_SUCCESS, 'Cannot write product marker ownership');
+        Require(RegFlushKey(Registry) = ERROR_SUCCESS, 'Cannot synchronize product marker ownership');
         Require(RegSetValueExW(Registry, 'Engine', 0, REG_SZ, PByte(PWideChar(Marker)),
           (Length(Marker) + 1) * SizeOf(WideChar)) = ERROR_SUCCESS, 'Cannot write product uninstall marker');
         Require(RegFlushKey(Registry) = ERROR_SUCCESS, 'Cannot synchronize product uninstall marker');
@@ -2326,6 +2395,70 @@ begin
     end;
   finally
     ReleasePins(Pins);
+  end;
+end;
+
+function DeleteOwnedProductKey(Root: HKEY; Key: PWideChar; View, Reserved: DWORD): LongInt; stdcall;
+  external 'advapi32.dll' name 'RegDeleteKeyExW';
+
+procedure CompensateProductUninstall(const InstallDir, Payload: UnicodeString;
+  const ApprovedDigest, TransitionID, PlanDigest: string);
+var
+  Registry: HKEY;
+  Image: THandle;
+  EngineDigest: string;
+  Store, Marker, Owner, Expected, Name: UnicodeString;
+  Pins: TDirectoryPins;
+  Locks: TPayloadLocks;
+  Code: LongInt;
+  Index, Size: DWORD;
+  Buffer: array[0..255] of WideChar;
+begin
+  Code := RegOpenKeyExW(HKEY_LOCAL_MACHINE, PWideChar(UnicodeString(ProductUninstallKey)), 0,
+    KEY_READ or KEY_WOW64_32KEY, Registry);
+  if Code = ERROR_FILE_NOT_FOUND then Exit;
+  Require(Code = ERROR_SUCCESS, 'Cannot inspect product marker for compensation');
+  RegCloseKey(Registry);
+  Pins := nil;
+  LockVerifiedPayload(Payload, ApprovedDigest, Locks);
+  try
+    Store := SecureProductUninstallRoot(Pins);
+    Registry := SecureProductMarker(False);
+    try
+      Marker := ProductMarkerValue(Registry, 'Engine');
+      Owner := ProductMarkerValue(Registry, 'Owner');
+      Require(ProductMarkerValue(Registry, 'Retired') = '', 'Product uninstall finalization prevents rollback');
+      Require((Owner <> '') and (Owner = ProductOwner(Store, InstallDir, TransitionID, PlanDigest)),
+        'Product uninstall marker belongs to another attempt');
+      EngineDigest := FileSHA256(Locks[2]);
+      Image := OpenStorageFile(Store + 'wapttransition.exe', GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
+      if Image = INVALID_HANDLE_VALUE then RaiseLastOSError;
+      try
+        Require(FileSHA256(Image) = EngineDigest, 'Product uninstall image changed; marker preserved');
+      finally
+        CloseHandle(Image);
+      end;
+      Expected := UnicodeString(EngineDigest) + '|' + InstallDir;
+      Require((Marker = '') or (Marker = Expected), 'Divergent product uninstall marker preserved');
+      Index := 0;
+      repeat
+        Size := Length(Buffer);
+        Code := RegEnumValueW(Registry, Index, @Buffer[0], @Size, nil, nil, nil, nil);
+        if Code = ERROR_NO_MORE_ITEMS then Break;
+        Require(Code = ERROR_SUCCESS, 'Cannot inspect all product marker values');
+        SetString(Name, PWideChar(@Buffer[0]), Size);
+        Require(UnicodeSameText(Name, 'Engine') or UnicodeSameText(Name, 'Owner'),
+          'Foreign product marker value preserved');
+        Inc(Index);
+      until False;
+      Require(DeleteOwnedProductKey(HKEY_LOCAL_MACHINE, PWideChar(UnicodeString(ProductUninstallKey)),
+        KEY_WOW64_32KEY, 0) = ERROR_SUCCESS, 'Cannot remove the attributed product marker');
+    finally
+      RegCloseKey(Registry);
+    end;
+  finally
+    ReleasePins(Pins);
+    ReleasePayload(Locks);
   end;
 end;
 
