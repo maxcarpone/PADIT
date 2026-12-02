@@ -118,7 +118,7 @@ Source: "{#wapt_base_dir}waptdeploy.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#wapt_base_dir}languages\*"; DestDir: "{app}\languages\"; Flags: createallsubdirs recursesubdirs;
 
 ; local package cache
-Source: "{#wapt_base_dir}cache\icons\unknown.png"; DestDir: "{app}\cache\icons";
+Source: "{#wapt_base_dir}cache\icons\unknown.png"; DestDir: "{app}\cache\icons"; Check: ClassicInstall()
 
 ; for python : Visual C++ 2008 redistributable
 #ifdef vcredist
@@ -205,23 +205,23 @@ Filename: "{app}\vc_redist\vcredist_x86.exe"; Parameters: "/q"; WorkingDir: "{tm
 #endif
 
 ; rights rw for Admins and System, ro for users and authenticated users on wapt directory
-Filename: "cmd"; Parameters: "/C echo O| cacls ""{app}"" /S:""D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1201a9;;;AU)"""; Flags: runhidden; WorkingDir: "{tmp}"; StatusMsg: "{cm:SetupACL}"; Description: "{cm:SetupACL}";
-Filename: "cmd"; Parameters: "/C icacls.exe ""{app}"" /inheritance:r"; MinVersion: 6.1; Flags: runhidden; WorkingDir: "{tmp}"; StatusMsg: "{cm:SetupACL}"; Description: "{cm:SetupACL}";
+Filename: "cmd"; Parameters: "/C echo O| cacls ""{app}"" /S:""D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1201a9;;;AU)"""; Flags: runhidden; WorkingDir: "{tmp}"; StatusMsg: "{cm:SetupACL}"; Description: "{cm:SetupACL}"; Check: ClassicInstall()
+Filename: "cmd"; Parameters: "/C icacls.exe ""{app}"" /inheritance:r"; MinVersion: 6.1; Flags: runhidden; WorkingDir: "{tmp}"; StatusMsg: "{cm:SetupACL}"; Description: "{cm:SetupACL}"; Check: ClassicInstall()
 
 ; protect waptagent private directory
 
-Filename: "cmd"; Parameters: "/C icacls.exe ""{app}\private"" /inheritance:r  /grant *S-1-5-32-544:(OI)(CI)F  /grant *S-1-5-18:(OI)(CI)F"; MinVersion: 6.1; Flags: runhidden; WorkingDir: "{tmp}"; StatusMsg: "{cm:SetupACL}"; Description: "{cm:SetupACL}";
+Filename: "cmd"; Parameters: "/C icacls.exe ""{app}\private"" /inheritance:r  /grant *S-1-5-32-544:(OI)(CI)F  /grant *S-1-5-18:(OI)(CI)F"; MinVersion: 6.1; Flags: runhidden; WorkingDir: "{tmp}"; StatusMsg: "{cm:SetupACL}"; Description: "{cm:SetupACL}"; Check: ClassicInstall()
 
 
 ; if waptservice
-Filename: "{app}\waptpython.exe"; Parameters: """{app}\waptservice\service.py"" install"; Tasks:installService ; Flags: runhidden; StatusMsg: "{cm:InstallingWAPTservice}"; Description: "{cm:InstallingWAPTservice}";
-Filename: "sc"; Parameters: "delete waptservice"; Flags: runhidden; Tasks: not installService; WorkingDir: "{tmp}"; StatusMsg: "{cm:UnregisterWaptService}"; Description: "Suppression du service PADIT..."
+Filename: "{app}\waptpython.exe"; Parameters: """{app}\waptservice\service.py"" install"; Tasks:installService ; Flags: runhidden; StatusMsg: "{cm:InstallingWAPTservice}"; Description: "{cm:InstallingWAPTservice}"; Check: ClassicInstall()
+Filename: "sc"; Parameters: "delete waptservice"; Flags: runhidden; Tasks: not installService; WorkingDir: "{tmp}"; StatusMsg: "{cm:UnregisterWaptService}"; Description: "Suppression du service PADIT..."; Check: ClassicInstall()
 Filename: "{app}\wapttray.exe"; Tasks: autorunTray; Flags: runminimized nowait runasoriginaluser skipifsilent postinstall; StatusMsg: "{cm:RunWaptTray}"; Description: "{cm:RunWaptTray}"; 
 
 
 
 [Icons]
-Name: "{commonstartup}\PADIT tray helper"; Tasks: autorunTray; Filename: "{app}\wapttray.exe"; Flags: excludefromshowinnewinstall;
+Name: "{commonstartup}\PADIT tray helper"; Tasks: autorunTray; Filename: "{app}\wapttray.exe"; Flags: excludefromshowinnewinstall; Check: ClassicInstall()
 
 [Tasks]
 Name: installService; Description: "{cm:InstallWAPTservice}";  GroupDescription: "Base";
@@ -241,7 +241,7 @@ Name: EnableWaptServiceNoPassword; Description: "{cm:EnableWaptServiceNoPassword
 
 [InstallDelete]
 #ifndef FastDebug
-Type: filesandordirs; Name: "{app}\lib\site-packages"; Check: CleanAgentRuntime()
+Type: filesandordirs; Name: "{app}\lib\site-packages"; Check: ClassicInstall()
 #endif FastDebug
 Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
 Type: files; Name: "{app}\waptservice\*.pyc"; Check: CleanAgentRuntime()

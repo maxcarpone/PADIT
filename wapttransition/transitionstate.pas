@@ -54,6 +54,9 @@ type
     procedure CheckClaimedRelayPrecheck(Data: TJSONObject);
     procedure CheckRelayInactivity(Data: TJSONObject);
     procedure Save(Data: TJSONObject);
+    procedure EnsureLocalRestorePlan(const PackagesDir: UnicodeString);
+    function ReadLocalRestorePlan(Data: TJSONObject): TJSONObject;
+    procedure RequireInstallableRestorePlan;
     function CommitState(Next: TTransitionState; const Diagnostic: string = '';
       const BackupDigest: string = ''; InitialServiceState: DWORD = 0;
       const InventoryDigest: string = ''): Boolean;
@@ -404,7 +407,12 @@ begin
         raise ETransitionState.Create('Invalid persisted remote inventory confirmation');
     end;
   end;
-  if Data.Count <> 11 + Ord(Current = tsCompleted) + Ord(Data.Find('payload_sha256') <> nil) +
+  if (Data.Find('restore_plan_sha256') <> nil) and
+    (not IsConfirmationDigest(Field(Data, 'restore_plan_sha256', jtString).AsString) or
+     (Data.Find('payload_sha256') = nil) or
+     (Data.Objects['backup'].Find('sha256', jtString) = nil)) then
+    raise ETransitionState.Create('Invalid persisted restoration plan digest');
+  if Data.Count <> 11 + Ord(Data.Find('restore_plan_sha256') <> nil) + Ord(Current = tsCompleted) + Ord(Data.Find('payload_sha256') <> nil) +
     Ord(Data.Find('relay_claimed') <> nil) + Ord(Data.Find('enrollment') <> nil) + Ord(Data.Find('remote_confirmation') <> nil) +
     Ord(Data.Find('historical_sha256') <> nil) + Ord(Data.Find('preparation_archiving') <> nil) then
     raise ETransitionState.Create('Unexpected fields in state document');
@@ -1290,6 +1298,181 @@ begin
     raise ETransitionState.Create('Remote confirmation is pending or verified; rollback blocked');
 end;
 
+function TTransitionStore.ReadLocalRestorePlan(Data: TJSONObject): TJSONObject;
+var
+  Payload: UnicodeString;
+  Info, Component: TJSONObject;
+  Handle: THandle;
+  Stream: THandleStream;
+  Approved, BackupDigest, PlanDigest: string;
+  Raw: RawByteString;
+begin
+  Approved := Field(Data, 'payload_sha256', jtString).AsString;
+  BackupDigest := Field(Data.Objects['backup'], 'sha256', jtString).AsString;
+  PlanDigest := Field(Data, 'restore_plan_sha256', jtString).AsString;
+  Payload := FRoot + 'staging\payload';
+  RequireApprovedAgentInventory(Payload, Approved);
+  Info := TJSONObject(GetJSON(ReadDocument(Payload + '\transition.json'), True));
+  try
+    Component := Info.Objects['components_sha256'];
+    Handle := OpenStorageFile(FRoot + 'staging\restore-plan.json', GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
+    if Handle = INVALID_HANDLE_VALUE then
+      raise ETransitionState.Create('Approved local restoration plan is missing');
+    try
+      Stream := THandleStream.Create(Handle);
+      try
+        if (Stream.Size <= 0) or (Stream.Size > 4 * 1024 * 1024) then
+          raise ETransitionState.Create('Invalid local restoration plan size');
+        Stream.Position := 0;
+        SetLength(Raw, Stream.Size);
+        Stream.ReadBuffer(Raw[1], Length(Raw));
+      finally
+        Stream.Free;
+      end;
+    finally
+      CloseHandle(Handle);
+    end;
+    Result := VerifyLocalRestorePlan(Raw, PlanDigest, Data.Strings['transition_id'], Approved,
+      Component.Strings['agent-inventory.json'], Info.Strings['agent_sha256'], BackupDigest,
+      UTF8Decode(Data.Objects['source'].Strings['install_dir']));
+  finally
+    Info.Free;
+  end;
+end;
+
+procedure TTransitionStore.EnsureLocalRestorePlan(const PackagesDir: UnicodeString);
+var
+  Data, Source, Inventory, Manifest, Backup, Plan, Previous: TJSONObject;
+  Payload, TempName, PlanPath, ConfigPath, InstallDir: UnicodeString;
+  Approved, BackupDigest, PlanDigest: string;
+  Raw: UTF8String;
+  Handle: THandle;
+  Stream: THandleStream;
+begin
+  if FIsolated then raise ETransitionState.Create('Approved plan requires authenticated production storage');
+  Data := Load;
+  Inventory := nil;
+  Manifest := nil;
+  Backup := nil;
+  Plan := nil;
+  try
+    if (Data = nil) or (Data.Strings['state'] <> StateNames[tsBackupVerified]) or InstallerPending then
+      raise ETransitionState.Create('Local restoration plan requires a settled verified backup');
+    Approved := Field(Data, 'payload_sha256', jtString).AsString;
+    BackupDigest := Field(Data.Objects['backup'], 'sha256', jtString).AsString;
+    Payload := FRoot + 'staging\payload';
+    Inventory := TJSONObject(GetJSON(RequireApprovedAgentInventory(Payload, Approved), True));
+    Manifest := TJSONObject(GetJSON(ReadDocument(Payload + '\transition.json'), True));
+    Backup := LoadVerifiedBackup(FRoot + 'backup', Data.Strings['transition_id'], BackupDigest);
+    Source := Data.Objects['source'];
+    InstallDir := UTF8Decode(Source.Strings['install_dir']);
+    ConfigPath := UTF8Decode(Source.Strings['config_path']);
+    Plan := BuildLocalRestorePlan(Inventory, Backup, ExcludeTrailingPathDelimiter(FRoot), InstallDir,
+      ConfigPath, PackagesDir, IncludeTrailingPathDelimiter(ExtractFileDir(ConfigPath)) + 'cache',
+      UTF8Decode(Source.Strings['db_path']), UTF8Decode(Source.Strings['key_path']),
+      UTF8Decode(Source.Strings['certificate_path']),
+      Manifest.Objects['components_sha256'].Strings['certificates/https.pem'],
+      Manifest.Objects['components_sha256'].Strings['certificates/packages.pem']);
+    Plan.Add('schema_version', 1);
+    Plan.Add('transition_id', Data.Strings['transition_id']);
+    Plan.Add('manifest_sha256', Approved);
+    Plan.Add('backup_sha256', BackupDigest);
+    Plan.Add('inventory_sha256', Manifest.Objects['components_sha256'].Strings['agent-inventory.json']);
+    Plan.Add('installer_sha256', Manifest.Strings['agent_sha256']);
+    Raw := Plan.AsJSON;
+    if Length(Raw) > 4 * 1024 * 1024 then
+      raise ETransitionState.Create('Local restoration plan is too large');
+    PlanDigest := BytesSHA256(Raw);
+    if Data.Find('restore_plan_sha256') <> nil then
+    begin
+      Previous := ReadLocalRestorePlan(Data);
+      try
+        if Data.Strings['restore_plan_sha256'] <> PlanDigest then
+          raise ETransitionState.Create('Destinations changed since the approved restoration plan');
+      finally
+        Previous.Free;
+      end;
+      Exit;
+    end;
+    PlanPath := FRoot + 'staging\restore-plan.json';
+    Handle := OpenStorageFile(PlanPath, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
+    if Handle <> INVALID_HANDLE_VALUE then
+    begin
+      // A restart after the rename may only have lost the state binding.
+      try
+        if FileSHA256(Handle) <> PlanDigest then
+          raise ETransitionState.Create('Existing unbound restoration plan differs from verified inputs');
+      finally
+        CloseHandle(Handle);
+      end;
+    end
+    else
+    begin
+      if GetLastError <> ERROR_FILE_NOT_FOUND then RaiseLastOSError;
+      TempName := PlanPath + '.' + UnicodeString(NewId) + '.tmp';
+      Handle := OpenStorageFile(TempName, GENERIC_WRITE, 0, CREATE_NEW);
+      if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+      try
+        try
+          Stream := THandleStream.Create(Handle);
+          try
+            Stream.WriteBuffer(Raw[1], Length(Raw));
+            if not FlushFileBuffers(Handle) then RaiseLastOSError;
+          finally
+            Stream.Free;
+          end;
+        finally
+          CloseHandle(Handle);
+        end;
+        if not MoveFileExW(PWideChar(TempName), PWideChar(PlanPath), MOVEFILE_WRITE_THROUGH) then RaiseLastOSError;
+      except
+        DeleteFileW(PWideChar(TempName));
+        raise;
+      end;
+    end;
+    Data.Add('restore_plan_sha256', PlanDigest);
+    Save(Data);
+  finally
+    Plan.Free;
+    Backup.Free;
+    Manifest.Free;
+    Inventory.Free;
+    Data.Free;
+  end;
+end;
+
+procedure TTransitionStore.RequireInstallableRestorePlan;
+var
+  Data, Plan, Backup: TJSONObject;
+begin
+  Data := Load;
+  try
+    if Data = nil then raise ETransitionState.Create('Approved local restoration plan is missing');
+    Plan := ReadLocalRestorePlan(Data);
+    try
+      Backup := LoadVerifiedBackup(FRoot + 'backup', Data.Strings['transition_id'],
+        Field(Data.Objects['backup'], 'sha256', jtString).AsString);
+      try
+        RequireHistoricalUninstallSlot(Plan.Arrays['historical_uninstall'],
+          UTF8Decode(Plan.Strings['install_dir']),
+          VerifyHistoricalUninstallRegistry(FRoot + 'backup', UTF8Decode(Plan.Strings['install_dir']),
+            Backup.Arrays['entries']), Backup.Arrays['entries']);
+      finally
+        Backup.Free;
+      end;
+      // Until an authenticated installer-write receipt is qualified, prospective
+      // additions cannot be guaranteed removable after a failed installation.
+      if (Plan.Arrays['installed_candidates'].Count <> 0) or
+        (Plan.Arrays['new_directories'].Count <> 0) then
+        raise ETransitionInstall.Create('Installation requires qualified attribution of new installer outputs');
+    finally
+      Plan.Free;
+    end;
+  finally
+    Data.Free;
+  end;
+end;
+
 function TTransitionStore.Advance(Next: TTransitionState): Boolean;
 var
   Data: TJSONObject;
@@ -1327,6 +1510,7 @@ begin
         Digest := VerifyBackup(FRoot + 'backup', Data.Strings['transition_id']);
         if Digest <> Data.Objects['backup'].Strings['sha256'] then
           raise ETransitionState.Create('Verified backup manifest no longer matches state');
+        if not FIsolated then RequireInstallableRestorePlan;
       finally
         Data.Free;
       end;
@@ -1588,12 +1772,7 @@ begin
           BackupJournal := ProcessApprovedConfirmation(True);
           Exit(FinishConfirmedTransition and PrecheckJournal and BackupJournal);
         end;
-      lraRollback:
-        begin
-          if Length(RestoreScope) = 0 then
-            raise ETransitionState.Create('Rollback requires an approved restoration scope');
-          Exit(RunRollback(RestoreScope, InstalledFiles));
-        end;
+      lraRollback: Exit(RunRollback(nil, nil));
     end;
     PrecheckJournal := True;
     BackupJournal := True;
@@ -2187,6 +2366,8 @@ begin
           if (Key = INVALID_HANDLE_VALUE) or (Cert = INVALID_HANDLE_VALUE) then
             raise ETransitionInstall.Create('Cannot protect the historical identity during cutover');
           CheckHistoricalIdentity(UTF8Decode(Metadata.CertificatePath), UTF8Decode(Metadata.KeyPath), Metadata.UUID);
+          EnsureLocalRestorePlan(PackagesDir);
+          RequireInstallableRestorePlan;
           Marker := OpenStorageFile(MarkerPath, GENERIC_WRITE, 0, CREATE_NEW);
           if Marker = INVALID_HANDLE_VALUE then RaiseLastOSError;
           MarkerOwned := True;
@@ -2223,9 +2404,8 @@ begin
         if EnteredInstall or (ReadState = tsInstalling) then
         begin
           if (Settled or (E is EInstallNotStarted)) and not (E is EInstallUncertain) and
-            (Length(RestoreScope) > 0) and
             MarkerOwned and DeleteFileW(PWideChar(MarkerPath)) then
-            RestoreSettledTransition(RestoreScope, InstalledFiles, '')
+            RestoreSettledTransition(nil, nil, '')
           else
             CommitState(tsRecoveryRequired, 'Local cutover failed after entering INSTALLING');
         end
@@ -2446,7 +2626,8 @@ end;
 function TTransitionStore.RestoreSettledTransition(const RestoreScope, InstalledFiles: TBackupPaths;
   const IsolatedService: UnicodeString): Boolean;
 var
-  Data, Source, Manifest: TJSONObject;
+  Data, Source, Manifest, Plan: TJSONObject;
+  ActiveScope, ActiveAdditions: TBackupPaths;
   Previous: TTransitionState;
   BackupRoot, InstallDir, ConfigPath, Database, Cache, Service, Edition, Path,
     FixtureRoot: UnicodeString;
@@ -2506,7 +2687,22 @@ begin
         InitialState := Field(Data.Objects['backup'], 'service_initial_state', jtNumber).AsInteger;
         if Manifest.Integers['service_initial_state'] <> Integer(InitialState) then
           raise ETransitionState.Create('Initial service state differs from verified backup');
-        CheckRestorePaths(Manifest, RestoreScope, ExcludeTrailingPathDelimiter(FRoot), InstallDir, Cache, InstalledFiles);
+        if FIsolated then
+        begin
+          ActiveScope := RestoreScope;
+          ActiveAdditions := InstalledFiles;
+        end
+        else
+        begin
+          Plan := ReadLocalRestorePlan(Data);
+          try
+            LocalRestorePlanPaths(Plan, ActiveScope, ActiveAdditions);
+            RequireNoUnattributedAdditions(Plan);
+          finally
+            Plan.Free;
+          end;
+        end;
+        CheckRestorePaths(Manifest, ActiveScope, ExcludeTrailingPathDelimiter(FRoot), InstallDir, Cache, ActiveAdditions);
         Lines := TStringList.Create;
         Ini := TMemIniFile.Create('');
         try
@@ -2524,7 +2720,7 @@ begin
             RequireRollbackProcessesIdle;
             RequireScheduledWaptIdle(InstallDir);
           end;
-          RestoreVerifiedFiles(BackupRoot, InstallDir, Cache, TransitionID, Digest, RestoreScope, InstalledFiles);
+          RestoreVerifiedFiles(BackupRoot, InstallDir, Cache, TransitionID, Digest, ActiveScope, ActiveAdditions);
           if not FIsolated then
           begin
             RequireRollbackProcessesIdle;

@@ -38,6 +38,9 @@ from __future__ import print_function
 from waptutils import __version__
 
 import sys,os
+import base64
+import hashlib
+import re
 import shutil
 import psutil
 import common
@@ -96,6 +99,468 @@ def get_private_key_encrypted(certificate_path,password=None):
     except Exception as e:
         print(e)
         return ''
+
+_AGENT_INVENTORY = 'agent-inventory.json'
+_INVENTORY_MARKER = 'PI1-'
+_INVENTORY_LIMIT = 4 * 1024 * 1024
+_INVENTORY_CODE_SHA256 = '7872f0532653e69d9f0e6078699f80779cf5f4b522f345a7f6528a5e68427e20'
+
+
+def _inventory_json(data):
+    return json.dumps(data, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
+
+
+def _inventory_pe_reference(inventory):
+    digest = hashlib.sha256(_inventory_json(inventory)).digest()
+    return _INVENTORY_MARKER + base64.urlsafe_b64encode(digest).rstrip('=')
+
+
+def _inventory_fields(line):
+    fields = {}
+    pattern = re.compile(r'\s*([A-Za-z]+):\s*("(?:[^"]|"")*"|[^;]*)(?:;|$)')
+    while line.strip():
+        match = pattern.match(line)
+        if not match or match.group(1).lower() in fields:
+            raise ValueError('Unsupported Inno inventory entry')
+        key, value = match.groups()
+        fields[key.lower()] = value.strip().strip('"')
+        line = line[match.end():]
+    return fields
+
+
+def _inventory_destination(value):
+    if not re.match(r'^\{app\}(?:\\[^<>:"|/\r\n{}]+)*$', value, re.I):
+        raise ValueError('Unsupported Inno inventory destination')
+    for part in value.split('\\')[1:]:
+        if (not part or part in ('.', '..') or part.endswith((' ', '.')) or
+                re.search(r'~[0-9]+(?:\.|$)', part) or
+                re.match(r'(?i)^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)', part)):
+            raise ValueError('Unsafe Inno inventory destination')
+    return value
+
+
+_CLASSIC_INVENTORY_CHECKS = frozenset((
+    'ClassicInstall()', "ClassicInstall() and NeedsAddPath('{app}')",
+    'ClassicInstall() and VCRedistNeedsInstall()', 'ClassicInstall() and InstallCertCheck()',
+    'ClassicInstall() and CopyPackagesTrustedCACheck()', 'ClassicInstall() and CopyServersTrustedCACheck()',
+    'ClassicInstall() and MustChangeServerConfig',
+    'ClassicInstall() and MustChangeHostUUID', 'ClassicInstall() and Not IsWaptAgent()',
+))
+
+
+def _inventory_code_digest(lines):
+    # Only the named classic configuration functions may interpolate these
+    # literals. All other code, including PrepareToInstall, is covered verbatim.
+    params = dict(installcertcheck='InstallCerts', gethiberboot_enabled='DisableHiberBoot',
+                  getstartpackages='StartPackages', relocatecertdirwaptbase='verify_cert',
+                  mustchangehostuuid='use_random_uuid', gethostprofiles='append_host_profiles',
+                  getwaptaudittaskperiod='waptaudit_task_period')
+    url_keys = dict(getrepourl='repo_url', getwaptserverurl='wapt_server')
+    routine = ''
+    normalized = []
+    for line in lines:
+        line = line.strip()
+        header = re.match(r'(?i)^(?:function|procedure)\s+(\w+)', line)
+        if header:
+            routine = header.group(1).lower()
+        if routine in url_keys:
+            line = re.sub(r"^result := '[^']*';$", "result := '<value>';", line)
+            prefix = re.escape("GetIniString('Global', '%s'," % url_keys[routine])
+            line = re.sub(r"(" + prefix + r")'[^']*'(, ExpandConstant)", r"\1'<value>'\2", line)
+        if routine in params:
+            prefix = re.escape('{param:' + params[routine] + '|')
+            line = re.sub(r'(' + prefix + r")[^'{}]*(\})", r"\1<value>\2", line)
+        if line:
+            normalized.append(line)
+    return hashlib.sha256(u'\n'.join(normalized).encode('utf-8')).hexdigest()
+
+
+def _explicit_inno_entry(fields):
+    return '; '.join('%s: "%s"' % (key, value.replace('"', '""'))
+                     for key, value in sorted(fields.items()))
+
+
+def _inventory_matches(source, excludes, flags, recipe_dir):
+    """Use Win32 wildcard matching, including short-name aliases."""
+    import pywintypes
+    import win32file
+
+    source = os.path.join(recipe_dir, source)
+    root, pattern = os.path.split(source)
+    if '*' in root or '?' in root or not pattern:
+        raise ValueError('Unsupported Inno source path')
+    filters = []
+    for value in excludes:
+        value = value.strip().lower()
+        if value:
+            prefix = '^' if value.startswith('\\') else r'(?:^|\\)'
+            pattern_re = re.escape(value.lstrip('\\')).replace(r'\*', '.*').replace(r'\?', '.')
+            filters.append(re.compile(prefix + pattern_re + '$'))
+
+    def entries(path):
+        try:
+            return win32file.FindFilesW(path)
+        except pywintypes.error as exc:
+            if exc.winerror in (2, 3):
+                return []
+            raise
+
+    def excluded(path):
+        return any(pattern.search(path.lower()) for pattern in filters)
+
+    files, directories = [], []
+    def visit(directory, relative):
+        for info in entries(os.path.join(directory, pattern)):
+            name = info[8]
+            path = os.path.join(relative, name)
+            if info[0] & 16 or excluded(path):
+                continue
+            if info[0] & 1024:
+                raise ValueError('Reparse point in agent build inputs')
+            files.append(path)
+        if 'recursesubdirs' not in flags:
+            return
+        for info in entries(os.path.join(directory, '*')):
+            name = info[8]
+            path = os.path.join(relative, name)
+            if not (info[0] & 16) or name in ('.', '..') or excluded(path):
+                continue
+            if info[0] & 1024:
+                raise ValueError('Reparse point in agent build inputs')
+            if 'createallsubdirs' in flags:
+                directories.append(path)
+            visit(os.path.join(directory, name), path)
+    visit(root, '')
+    return sorted(files, key=lambda value: value.lower()), sorted(directories)
+
+
+def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
+    sections = {}
+    source_lines = text.splitlines()
+    file_lines, dir_lines, directory_entries = [], [], []
+    replacements = {}
+    destinations = {}
+    route = 0
+    lines = []
+    for index, line in enumerate(source_lines):
+        stripped = line.strip()
+        if re.match(r'^\[[A-Za-z]+\]$', stripped):
+            lines = sections.setdefault(stripped[1:-1].lower(), [])
+        elif stripped and (lines is sections.get('code') or not stripped.startswith(';')):
+            lines.append(stripped)
+            if lines is sections.get('files'):
+                file_lines.append(index)
+            elif lines is sections.get('dirs'):
+                dir_lines.append(index)
+    allowed = set('setup languages tasks custommessages code files dirs installdelete ini registry run icons uninstallrun'.split())
+    if set(sections) - allowed:
+        raise ValueError('Unsupported Inno section in agent inventory')
+    if _inventory_code_digest(sections.get('code', [])) != _INVENTORY_CODE_SHA256:
+        raise ValueError('Unreviewed Inno code in agent inventory')
+    setup = {}
+    for line in sections.get('setup', []):
+        key, sep, value = line.partition('=')
+        if not sep or key.lower() in setup:
+            raise ValueError('Unsupported Inno setup directive')
+        setup[key.lower()] = value.strip()
+    expected = dict(appid='WAPT', closeapplications='Yes', restartapplications='No',
+                    restartifneededbyrun='False', changesenvironment='True',
+                    outputbasefilename='waptagent', privilegesrequired='admin')
+    metadata = set('appname appversion uninstalldisplayname versioninfoversion versioninfotextversion appcopyright defaultgroupname apppublisher outputdir solidcompression apppublisherurl appsupporturl minversion licensefile setupiconfile appvername defaultdirname disableprogramgrouppage'.split())
+    if set(setup) - set(expected) - metadata or any(setup.get(k) != v for k, v in expected.items()):
+        raise ValueError('Unreviewed Inno setup directives')
+    effects = []
+    for section in ('files', 'dirs', 'installdelete', 'ini', 'registry', 'run', 'icons', 'uninstallrun'):
+        for index, line in enumerate(sections.get(section, [])):
+            fields = _inventory_fields(line)
+            check = fields.get('check', '')
+            flags = fields.get('flags', '').lower().split()
+            classic = check in _CLASSIC_INVENTORY_CHECKS
+            if section in ('ini', 'registry', 'run', 'icons', 'uninstallrun'):
+                tray = (section == 'run' and fields.get('filename') == r'{app}\wapttray.exe'
+                        and 'skipifsilent' in flags)
+                if not (classic or tray or section == 'uninstallrun'):
+                    raise ValueError('Uncovered Inno Windows effect')
+                # Do not export machine-specific INI values or command arguments.
+                effects.append(dict(section=section, mode='uninstall' if section == 'uninstallrun'
+                                    else 'classic', condition=check, tasks=fields.get('tasks', ''),
+                                    subject=fields.get('valuename') or fields.get('key') or
+                                    fields.get('statusmsg') or fields.get('name', '')))
+                continue
+            if section == 'files':
+                allowed_fields = set('source destdir destname flags excludes tasks check beforeinstall'.split())
+                allowed_flags = set('createallsubdirs recursesubdirs ignoreversion skipifsourcedoesntexist restartreplace external dontcopy'.split())
+                if (set(fields) - allowed_fields or set(flags) - allowed_flags or
+                        (check and not classic and check != 'TransitionMode()') or
+                        fields.get('beforeinstall', '') not in ('', "killtask('wapttray.exe')",
+                            "killtask('waptself.exe')", "killtask('waptmessage.exe')") or
+                        (('restartreplace' in flags or 'external' in flags) and not classic)):
+                    raise ValueError('Uncovered Inno file effect')
+                if 'dontcopy' in flags:
+                    if (flags != ['dontcopy'] or set(fields) != set(('source', 'flags')) or
+                            '*' in fields['source'] or '?' in fields['source']):
+                        raise ValueError('Uncovered Inno temporary file effect')
+                    temporary_source = os.path.join(recipe_dir, fields['source'])
+                    if not os.path.isfile(temporary_source):
+                        raise ValueError('Required Inno temporary source is missing')
+                    if lock_input is not None:
+                        lock_input(temporary_source)
+                    continue
+                dest = _inventory_destination(fields['destdir'].rstrip('\\'))
+                pattern = os.path.basename(fields['source'])
+                rename = fields.get('destname', '')
+                for name in (pattern, rename):
+                    if name and ('\\' in name or '/' in name or name in ('.', '..')):
+                        raise ValueError('Unsupported Inno source pattern or rename')
+                if 'external' in flags:
+                    if fields['source'] not in ('{param:CopyPackagesTrustedCA}', '{param:CopyServersTrustedCA}'):
+                        raise ValueError('Uncovered Inno external source')
+                    pattern = fields['source']
+                excludes = fields.get('excludes', '').split(',') if fields.get('excludes') else []
+                effect = dict(section=section, mode='classic' if classic else
+                              'transition' if check else 'both', condition=check,
+                              destination=dest, pattern=pattern, rename=rename, excludes=excludes,
+                              flags=flags, tasks=fields.get('tasks', ''))
+                if 'external' not in flags:
+                    files, directories = _inventory_matches(fields['source'], excludes, flags, recipe_dir)
+                    if rename and ('*' in pattern or '?' in pattern or len(files) > 1):
+                        raise ValueError('Unsupported wildcard rename')
+                    if not files and 'skipifsourcedoesntexist' not in flags:
+                        raise ValueError('Required Inno source is missing')
+                    effect['absent'] = not files and not directories
+                    effect['files'] = [_inventory_destination(os.path.join(dest, rename or path)) for path in files]
+                    effect['directories'] = [_inventory_destination(os.path.join(dest, path)) for path in directories]
+                    effective_flags = [flag for flag in flags if flag not in
+                                       ('recursesubdirs', 'createallsubdirs', 'skipifsourcedoesntexist')]
+                    common = dict((key, fields[key]) for key in ('check', 'tasks', 'beforeinstall')
+                                  if fields.get(key))
+                    explicit = []
+                    source_root = os.path.dirname(os.path.join(recipe_dir, fields['source']))
+                    effect['sha256'] = []
+                    effect['routes'] = []
+                    for relative, target in zip(files, effect['files']):
+                        source = os.path.join(source_root, relative)
+                        if lock_input is not None:
+                            lock_input(source)
+                        effect['sha256'].append(sha256_for_file(source))
+                        key = target.lower()
+                        mode = effect['mode']
+                        basename = os.path.basename(relative).lower()
+                        for previous, previous_mode, previous_source in destinations.get(key, []):
+                            disjoint = set((mode, previous_mode)) == set(('classic', 'transition'))
+                            # The recipe installs explicit Python launchers then the Scripts tree.
+                            shim = (target == previous and mode == previous_mode == 'both' and
+                                    key in (r'{app}\scripts\python.exe', r'{app}\scripts\pythonw.exe') and
+                                    previous_source == 'wapt' + basename)
+                            if target != previous or not (disjoint or shim):
+                                raise ValueError('Conflicting Inno file destinations')
+                        destinations.setdefault(key, []).append((target, mode, basename))
+                        entry = dict(common, source=os.path.join(source_root, relative), destdir=os.path.dirname(target))
+                        if mode != 'classic':
+                            route += 1
+                            effect['routes'].append(str(route))
+                            entry['destdir'] = '{code:TransitionContentDirectory|%d|%s}' % (route, entry['destdir'])
+                            entry['destname'] = '{code:TransitionContentName|%d|%s}' % (route, rename or os.path.basename(relative))
+                        elif rename:
+                            entry['destname'] = rename
+                        if effective_flags:
+                            entry['flags'] = ' '.join(effective_flags)
+                        explicit.append(_explicit_inno_entry(entry))
+                    for directory in effect['directories']:
+                        entry = dict((key, common[key]) for key in ('check', 'tasks') if key in common)
+                        entry['check'] = 'ClassicInstall()' if not check else check
+                        if check == 'TransitionMode()':
+                            raise ValueError('Uncovered transition-only automatic directory')
+                        directory_entries.append(_explicit_inno_entry(dict(entry, name=directory)))
+                    replacements[file_lines[index]] = explicit
+                effects.append(effect)
+            else:
+                if section == 'dirs':
+                    covered = set(fields) <= set(('name', 'permissions', 'check')) and (
+                        not check or check == 'ClassicInstall()') and (
+                        'permissions' not in fields or classic)
+                else:
+                    covered = set(fields) == set(('name', 'type', 'check')) and (
+                        (check == 'CleanAgentRuntime()' or (classic and
+                         fields['name'].lower() == r'{app}\lib\site-packages')) and
+                        fields['type'] in ('files', 'filesandordirs'))
+                if not covered:
+                    raise ValueError('Uncovered Inno directory or cleanup effect')
+                effects.append(dict(section=section, mode='classic' if classic else 'both',
+                                    destination=_inventory_destination(fields['name']), condition=check,
+                                    operation=fields.get('type', fields.get('permissions', ''))))
+                if section == 'dirs' and not classic:
+                    replacements[dir_lines[index]] = [_explicit_inno_entry(dict(fields, check='ClassicInstall()'))]
+    if not all(any(effect['section'] == section for effect in effects)
+               for section in ('files', 'dirs', 'installdelete')):
+        raise ValueError('Incomplete Inno agent inventory')
+    if frozen is not None:
+        files_seen = set(destinations)
+        for effect in effects:
+            candidates = effect.get('directories', [])
+            if effect['section'] == 'dirs':
+                candidates = [effect['destination']]
+            for path in candidates:
+                if path.lower() in files_seen:
+                    raise ValueError('Conflicting Inno file and directory destinations')
+        for path in files_seen:
+            parent = os.path.dirname(path)
+            while parent:
+                if parent in files_seen:
+                    raise ValueError('Inno file destination is an ancestor of another file')
+                parent = os.path.dirname(parent)
+        for index, line in enumerate(source_lines):
+            frozen.extend(replacements.get(index, [line]))
+        if directory_entries:
+            frozen.extend(['[Dirs]'] + directory_entries)
+    return dict(schema_version=3, effects=effects, dynamic=[
+        'ApplyTransitionConfig: write wapt_server, repo_url and verify_cert in {param:TRANSITION_INI}',
+        r'Native publication: create {app}\padit-transition-https.cabundle',
+        r'Native publication: create {param:TRANSITION_PACKAGES_DIR}\padit-transition-packages.pem',
+        'Inno uninstall: resolve uninstall executable and data file under {app} and WAPT_is1 registry metadata',
+        'Inno ChangesEnvironment: environment-change notification',
+        'Classic only: import public Authenticode root and stop WAPT processes',
+        'Transition: require silent, no-close, no-restart and SCM stopped',
+    ])
+
+
+def _inventory_paths(agent):
+    return agent + '.inventory.json', agent + '.inventory-pending.json'
+
+
+def _prepare_agent_inventory(compiler, recipe, frozen, agent, lock_input):
+    import subprocess
+    sidecar, pending = _inventory_paths(agent)
+    for path in (sidecar, pending):
+        if os.path.exists(path):
+            os.unlink(path)
+    text = subprocess.check_output([compiler, '--preprocess', recipe]).decode('utf-8-sig')
+    explicit = []
+    inventory = _describe_agent_recipe(text, os.path.dirname(recipe), explicit, lock_input)
+    marker = _inventory_pe_reference(inventory)
+    pre, sep, post = u'\n'.join(explicit).partition('[Setup]')
+    if not sep:
+        raise ValueError('No Inno setup section')
+    with open(frozen, 'wb') as stream:
+        stream.write((pre + sep + '\nVersionInfoOriginalFileName=' + marker + '\n' + post).encode('utf-8'))
+    return _inventory_json(inventory)
+
+
+def _compile_agent_inventory(compiler, recipe, frozen, agent):
+    import subprocess
+
+    locks = []
+    locked = set()
+
+    def pin(path, directory=False):
+        path = os.path.abspath(path)
+        key = os.path.normcase(path)
+        if key in locked:
+            return
+        parent = os.path.dirname(path)
+        if parent != path:
+            pin(parent, True)
+        context = _lock_transition_input(path, directory=directory)
+        context.__enter__()
+        locks.append(context)
+        locked.add(key)
+
+    selected = recipe
+    _, pending = _inventory_paths(agent)
+    try:
+        try:
+            inventory = _prepare_agent_inventory(compiler, recipe, frozen, agent, pin)
+            pin(frozen)
+            selected = frozen
+        except (ValueError, RuntimeError, IOError, OSError, subprocess.CalledProcessError) as exc:
+            if os.path.isfile(pending):
+                os.unlink(pending)
+            print('Transition inventory unavailable: %s' % exc)
+        if selected == frozen:
+            subprocess.check_call([compiler, frozen])
+            with open(pending, 'wb') as stream:
+                stream.write(inventory)
+            return
+    except Exception:
+        if os.path.isfile(pending):
+            os.unlink(pending)
+        raise
+    finally:
+        for context in reversed(locks):
+            context.__exit__(None, None, None)
+    # Classic compilation uses the original recipe and makes no inventory claim.
+    subprocess.check_call([compiler, recipe])
+
+
+def _agent_inventory_store(digest):
+    local = os.environ.get('LOCALAPPDATA')
+    if not local or not re.match(r'\A[0-9a-f]{64}\Z', digest):
+        raise ValueError('Local console inventory store is unavailable')
+    return os.path.join(local, 'PADIT', 'agent-inventories', digest)
+
+
+def _retain_agent_inventory(digest, raw):
+    dest = _agent_inventory_store(digest)
+    parent = os.path.dirname(dest)
+    mkdirs(parent)
+    if os.path.isdir(dest):
+        with open(os.path.join(dest, 'waptagent.exe.inventory.json'), 'rb') as stream:
+            if stream.read(_INVENTORY_LIMIT + 1) != raw:
+                raise ValueError('Locally retained agent inventory conflicts with this generation')
+        return
+    work = tempfile.mkdtemp(prefix='.agent-', dir=parent)
+    try:
+        with open(os.path.join(work, 'waptagent.exe.inventory.json'), 'wb') as stream:
+            stream.write(raw)
+        os.rename(work, dest)
+    finally:
+        if os.path.isdir(work):
+            shutil.rmtree(work)
+
+
+def _finish_agent_inventory(agent):
+    sidecar, pending = _inventory_paths(agent)
+    with _lock_transition_input(agent):
+        properties = get_file_properties(agent)
+        with open(pending, 'rb') as stream:
+            inventory = json.load(stream)
+        if properties.get('OriginalFilename') != _inventory_pe_reference(inventory):
+            raise ValueError('Compiled agent does not authenticate its inventory')
+        envelope = dict(schema_version=1, agent_sha256=sha256_for_file(agent),
+                        agent_version=properties['FileVersion'], inventory=inventory)
+        raw = _inventory_json(envelope)
+        if len(raw) > _INVENTORY_LIMIT:
+            raise ValueError('Agent inventory exceeds the staging limit')
+        _retain_agent_inventory(envelope['agent_sha256'], raw)
+        with open(pending, 'wb') as stream:
+            stream.write(raw)
+        os.rename(pending, sidecar)
+
+
+def _read_agent_inventory(agent, properties, digest):
+    sidecar, _ = _inventory_paths(agent)
+    if not os.path.isfile(sidecar):
+        sidecar = os.path.join(_agent_inventory_store(digest), 'waptagent.exe.inventory.json')
+        if not os.path.isfile(sidecar):
+            raise ValueError('Signed agent inventory is required')
+    with open(sidecar, 'rb') as stream:
+        raw = stream.read(_INVENTORY_LIMIT + 1)
+    if not raw or len(raw) > _INVENTORY_LIMIT:
+        raise ValueError('Invalid agent inventory size')
+    envelope = json.loads(raw)
+    if (not isinstance(envelope, dict) or set(envelope) != set(('schema_version', 'agent_sha256', 'agent_version', 'inventory'))
+            or type(envelope['schema_version']) is not int or envelope['schema_version'] != 1
+            or envelope['agent_sha256'] != digest or envelope['agent_version'] != properties['FileVersion']):
+        raise ValueError('Agent inventory does not match the installer')
+    inventory = envelope['inventory']
+    if (not isinstance(inventory, dict) or type(inventory.get('schema_version')) is not int or
+            inventory['schema_version'] != 3 or not inventory.get('effects') or not inventory.get('dynamic')):
+        raise ValueError('Incomplete agent inventory')
+    if properties.get('OriginalFilename') != _inventory_pe_reference(inventory) or raw != _inventory_json(envelope):
+        raise ValueError('Agent inventory differs from the signed PE reference')
+    return raw
+
+
 
 def create_wapt_setup(wapt,default_public_cert='',default_repo_url='',default_wapt_server='',destination='',company=''):
     r"""Build a customized waptsetup with provided certificate included.
@@ -474,7 +939,7 @@ def build_waptupgrade_package(wapt,mainrepo,sources_directory=None, target_direc
 
 
 @contextmanager
-def _lock_transition_input(path):
+def _lock_transition_input(path, directory=False):
     import ctypes
     from ctypes import wintypes
 
@@ -489,14 +954,17 @@ def _lock_transition_input(path):
     close = kernel.CloseHandle
     close.argtypes = [wintypes.HANDLE]
     close.restype = wintypes.BOOL
-    handle = create(ensure_unicode(path), 0x80000000, 1, None, 3, 0x00200000, None)
+    access = 0x80 if directory else 0x80000000  # FILE_READ_ATTRIBUTES or GENERIC_READ
+    flags = 0x02200000 if directory else 0x00200000  # BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    handle = create(ensure_unicode(path), access, 3 if directory else 1, None, 3, flags, None)
     if handle in (None, ctypes.c_void_p(-1).value):
         raise RuntimeError('Cannot lock the staged transition input')
     try:
         # FILE_ATTRIBUTE_TAG_INFO returns the file attributes and reparse tag.
         attributes = (wintypes.DWORD * 2)()
-        if not info(handle, 9, attributes, ctypes.sizeof(attributes)) or attributes[0] & 0x410:
-            raise RuntimeError('Transition input must be a regular file without a reparse point')
+        if (not info(handle, 9, attributes, ctypes.sizeof(attributes)) or attributes[0] & 0x400 or
+                bool(attributes[0] & 0x10) != directory):
+            raise RuntimeError('Unexpected transition input type or reparse point')
         yield
     finally:
         close(handle)
@@ -647,7 +1115,8 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
         engine_copy = os.path.join(sources, 'patchs', 'wapttransition.exe')
         shutil.copyfile(engine_path, engine_copy)
         with _lock_transition_input(agent_copy), _lock_transition_input(engine_copy):
-            agent_version = get_file_properties(agent_copy).get('FileVersion')
+            agent_properties = get_file_properties(agent_copy)
+            agent_version = agent_properties.get('FileVersion')
             if not agent_version or not re.match(r'\A1\.8\.3\.[0-9]+\Z', agent_version):
                 raise ValueError('The installer must have a PADIT 1.8.3 file version')
             trust_components = {}
@@ -676,6 +1145,9 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
                 json.dump(policy, output, sort_keys=True)
             with open(os.path.join(sources, 'waptagent.sha256'), 'wb') as output:
                 output.write('%s  waptagent.exe\n' % agent_sha256)
+            inventory = _read_agent_inventory(agent_path, agent_properties, agent_sha256)
+            with open(os.path.join(sources, _AGENT_INVENTORY), 'wb') as output:
+                output.write(inventory)
             transition.update(agent_version=agent_version, agent_sha256=agent_sha256)
 
             for field, path, filename in (
@@ -703,7 +1175,7 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
                 'padit_transition_setup.py'), os.path.join(sources, 'setup.py'))
             transition['components_sha256'] = dict((name, sha256_for_file(os.path.join(sources, *name.split('/'))))
                 for name in ('waptagent.exe', 'patchs/wapttransition.exe', helper,
-                             'certificates/https.pem', 'certificates/packages.pem', 'waptagent.sha256', 'signer-policy.json', 'setup.py'))
+                             'certificates/https.pem', 'certificates/packages.pem', 'waptagent.sha256', 'signer-policy.json', 'setup.py', _AGENT_INVENTORY))
             for name, expected in trust_components.items():
                 actual = sha256_for_file(os.path.join(sources, *name.split('/')))
                 if actual != expected:
@@ -733,6 +1205,8 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
                                private_key_password=key_password, mds=ensure_list(sign_digests))
             packaged_sha256 = hashlib.sha256()
             with ZipFile(entry.localpath) as package:
+                if package.read(_AGENT_INVENTORY) != inventory:
+                    raise RuntimeError('Packaged inventory differs from the verified agent inventory')
                 with package.open('waptagent.exe') as packaged_installer:
                     for block in iter(lambda: packaged_installer.read(1024 * 1024), ''):
                         packaged_sha256.update(block)
@@ -1196,6 +1670,12 @@ def render_jinja2_template(template_str,json_data):
         return json_data
 
 if __name__ == '__main__':
+    if len(sys.argv) == 6 and sys.argv[1] == '--compile-agent-inventory':
+        _compile_agent_inventory(*sys.argv[2:])
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == '--finish-agent-inventory':
+        _finish_agent_inventory(sys.argv[2])
+        sys.exit(0)
     import doctest
     import sys
     reload(sys)

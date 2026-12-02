@@ -58,6 +58,7 @@ function InspectLocalAgent(const InstallDir, ConfigPath, WorkingDir,
 function FileSizeRequired(const Path: UnicodeString; const Diagnostic: string): QWord;
 function WaptExitIsActive: Boolean;
 procedure RequireRollbackProcessesIdle;
+procedure RequireProductUninstallProcessesIdle;
 procedure WaitForOperationalWapt(const Service: UnicodeString; Port: Integer);
 procedure RequireWaptIdle(Port: Integer; ServiceState: DWORD);
 function RunLocalPrecheck(Store: TTransitionStore; const PackageDir: UnicodeString;
@@ -683,6 +684,11 @@ end;
 procedure RequireRollbackProcessesIdle;
 begin
   CheckCommandLineAgent(0, True);
+end;
+
+procedure RequireProductUninstallProcessesIdle;
+begin
+  CheckCommandLineAgent(0, True, True);
 end;
 
 procedure WaitForOperationalWapt(const Service: UnicodeString; Port: Integer);

@@ -189,6 +189,12 @@ begin
     VerifyRealPayload(UnicodeString(ParamStr(2)), ParamStr(3));
     Halt(0);
   end;
+  if (ParamCount = 3) and (ParamStr(1) = '--require-approved-inventory') then
+  begin
+    RequireApprovedAgentInventory(UnicodeString(ParamStr(2)), ParamStr(3));
+    WriteLn('PASS mandatory authenticated agent inventory');
+    Halt(0);
+  end;
   if ParamStr(1) = '--v2-policy-only' then
   begin
     TestIsolatedPolicy;

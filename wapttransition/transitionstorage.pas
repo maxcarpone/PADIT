@@ -17,8 +17,9 @@ function GetVolumePathNameW(Path, Volume: PWideChar; Size: DWORD): BOOL;
 
 function SecureTransitionRoot(const OverrideRoot: UnicodeString;
   var Pins: TDirectoryPins): UnicodeString;
+function SecureProductUninstallRoot(var Pins: TDirectoryPins): UnicodeString;
 function SecurityDescriptor(IsDirectory: Boolean): PSECURITY_DESCRIPTOR;
-procedure SecureDirectory(const Path: UnicodeString);
+procedure SecureDirectory(const Path: UnicodeString; RequireNew: Boolean = False);
 procedure CheckStorageFile(const Path: UnicodeString);
 procedure CheckLocalPath(const Path: UnicodeString);
 procedure CheckStorageTree(const Path: UnicodeString);
@@ -159,13 +160,13 @@ begin
   end;
 end;
 
-procedure SecureDirectory(const Path: UnicodeString);
+procedure SecureDirectory(const Path: UnicodeString; RequireNew: Boolean);
 var
   Security: TSecurityAttributes;
   Descriptor: PSECURITY_DESCRIPTOR;
   Code: DWORD;
 begin
-  if LocalAttributes(Path) = INVALID_FILE_ATTRIBUTES then
+  if RequireNew or (LocalAttributes(Path) = INVALID_FILE_ATTRIBUTES) then
   begin
     Descriptor := SecurityDescriptor(True);
     try
@@ -175,7 +176,7 @@ begin
       if not CreateDirectoryW(PWideChar(Path), @Security) then
       begin
         Code := GetLastError;
-        if Code <> ERROR_ALREADY_EXISTS then RaiseLastOSError(Code);
+        if RequireNew or (Code <> ERROR_ALREADY_EXISTS) then RaiseLastOSError(Code);
       end;
     finally
       LocalFree(HLOCAL(Descriptor));
@@ -358,7 +359,7 @@ begin
     raise Exception.Create('Isolated storage overlaps the production transition directory');
 end;
 
-function SecureTransitionRoot(const OverrideRoot: UnicodeString;
+function SecurePaditRoot(const OverrideRoot, Leaf: UnicodeString;
   var Pins: TDirectoryPins): UnicodeString;
 var
   Parent, ProgramData: UnicodeString;
@@ -369,7 +370,7 @@ begin
   if OverrideRoot = '' then
   begin
     Parent := ProgramData;
-    Result := IncludeTrailingPathDelimiter(Parent) + 'PADIT\Transition';
+    Result := IncludeTrailingPathDelimiter(Parent) + 'PADIT\' + Leaf;
   end
   else
   begin
@@ -394,6 +395,17 @@ begin
   PinDirectory(Result, Pins);
   VerifySecurity(Result, True, True);
   Result := IncludeTrailingPathDelimiter(Result);
+end;
+
+function SecureTransitionRoot(const OverrideRoot: UnicodeString;
+  var Pins: TDirectoryPins): UnicodeString;
+begin
+  Result := SecurePaditRoot(OverrideRoot, 'Transition', Pins);
+end;
+
+function SecureProductUninstallRoot(var Pins: TDirectoryPins): UnicodeString;
+begin
+  Result := SecurePaditRoot('', 'Uninstall', Pins);
 end;
 
 function ScanDirectory(const Path: UnicodeString; Verify: Boolean): Boolean;

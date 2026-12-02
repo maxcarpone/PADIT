@@ -4,13 +4,28 @@ program wapttransition;
 {$apptype console}
 
 uses
-  SysUtils, Windows, transitionstate, transitionprecheck, transitionauthenticode, transitionrelay;
+  SysUtils, Windows, ShellApi, transitionrestore, transitionstate, transitionprecheck, transitionauthenticode, transitionrelay;
 
 {$R *.res}
 
 const
   ExitUsage = 2;
   MaxExecutablePath = 32768;
+
+procedure ProductUninstallCommand(Finalize: Boolean);
+var
+  Args: PPWideChar;
+  Count: Integer;
+begin
+  Args := CommandLineToArgvW(GetCommandLineW, @Count);
+  if Args = nil then RaiseLastOSError;
+  try
+    if Count <> 3 then raise Exception.Create('Invalid product uninstall command');
+    RunProductUninstall(UnicodeString(Args[2]), Finalize);
+  finally
+    LocalFree(HLOCAL(Args));
+  end;
+end;
 
 function FileVersion: string;
 var
@@ -136,6 +151,9 @@ begin
       PrintHelp
     else if (ParamCount = 1) and (ParamStr(1) = '--version') then
       WriteLn('wapttransition ', FileVersion)
+    else if (ParamCount = 2) and ((ParamStr(1) = '--clean-product-uninstall') or
+      (ParamStr(1) = '--finish-product-uninstall')) then
+      ProductUninstallCommand(ParamStr(1) = '--finish-product-uninstall')
     else if (ParamCount = 5) and (ParamStr(1) = '--verify-isolated-installer') then
     begin
       CheckIsolatedInstallerFiles(UnicodeString(ParamStr(2)), UnicodeString(ParamStr(3)),

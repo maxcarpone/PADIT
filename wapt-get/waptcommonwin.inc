@@ -2776,14 +2776,14 @@ function CreateWaptSetup(default_public_cert: Utf8String;
   Maturities:String='';
   WaptServiceAdminFilter:String=''):Utf8String;
 var
-  iss_template,custom_iss,FN,SSLDir,SSLServerDir,
+  iss_template,custom_iss,compiled_iss,FN,SSLDir,SSLServerDir,
   DestVerifyCert,Destination,SignArg: String;
   iss,new_iss,line : ISuperObject;
   akey : ISuperObject;
 
   //WuaKey,WuaParams: ISuperObject;
 
-  wapt_base_dir,inno_fn,p12keypath,signtool:  Utf8String;
+  wapt_base_dir,inno_fn,p12keypath,signtool,inventory_command: Utf8String;
 
   function startswith(st:ISuperObject;subst:Utf8String):Boolean;
   begin
@@ -2930,8 +2930,19 @@ begin
     inno_fn :=  AppendPathDelim(wapt_base_dir) + 'waptsetup\innosetup\ISCC.exe';
     if not FileExists(inno_fn) then
         raise Exception.CreateFmt(rsInnoSetupUnavailable, [inno_fn]);
-    Run(format('"%s"  "%s"',[inno_fn,custom_iss]),'',3600000,'','','',OnProgress);
     Result := AppendPathDelim(destination) + WaptEdition + '.exe';
+    compiled_iss := custom_iss;
+    inventory_command := '';
+    if (CompareText(WaptEdition,'waptagent') = 0) and not EnterpriseEdition then
+    begin
+      inventory_command := Format('"%s" -B "%s"',[
+        MakePath([wapt_base_dir,'waptpython.exe']), MakePath([wapt_base_dir,'waptdevutils.py'])]);
+      compiled_iss := MakePath([BuildDir,'inventory_waptagent.iss']);
+      Run(Format('%s --compile-agent-inventory "%s" "%s" "%s" "%s"',
+        [inventory_command,inno_fn,custom_iss,compiled_iss,Result]),'',3600000,'','','',OnProgress);
+    end
+    else
+      Run(Format('"%s" "%s"',[inno_fn,compiled_iss]),'',3600000,'','','',OnProgress);
     signtool :=  AppendPathDelim(wapt_base_dir) + 'utils\signtool.exe';
     p12keyPath := ChangeFileExt(WaptPersonalCertificatePath,'.p12');
     if FileExists(signtool) and FileExists(p12keypath) then
@@ -2947,6 +2958,9 @@ begin
         raise;
       end;
     end;
+    if (inventory_command <> '') and FileExistsUTF8(Result + '.inventory-pending.json') and
+      FileExists(signtool) and FileExists(p12keypath) then
+      Run(Format('%s --finish-agent-inventory "%s"',[inventory_command,Result]),'',3600000,'','','',OnProgress);
     // Create waptagent.sha256
     StringToFile(AppendPathDelim(BuildDir) + 'waptupgrade\waptagent.sha256',SHA256Hash(Result)+'  waptagent.exe');
   except

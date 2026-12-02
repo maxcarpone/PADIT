@@ -15,6 +15,7 @@ procedure DiscoverWaptShortcuts(const InstallDir: UnicodeString; Paths: TStrings
 function MergeWaptPath(const Current, InstallDir: UnicodeString; Saved: TJSONArray): UnicodeString;
 procedure RestoreWaptPath(const BackupRoot, InstallDir: UnicodeString; Entries: TJSONArray);
 procedure RestoreWaptServiceConfig(const BackupRoot, ServiceName: UnicodeString; Entries: TJSONArray);
+function VerifyHistoricalUninstallRegistry(const BackupRoot, InstallDir: UnicodeString; Entries: TJSONArray): UnicodeString;
 procedure RestoreWaptRegistry(const BackupRoot: UnicodeString; Entries: TJSONArray;
   const FixtureName: UnicodeString = '');
 procedure RestoreWaptTasks(const BackupRoot, InstallDir, ServiceName: UnicodeString; Entries: TJSONArray);
@@ -704,6 +705,87 @@ begin
   NameCount := Length(Name);
   Require(RegEnumKeyExW(Actual, Index, @Name[0], @NameCount, nil, nil, nil, nil) = ERROR_NO_MORE_ITEMS,
     'Restored WAPT registry contains unexpected subkeys');
+end;
+
+function VerifyHistoricalUninstallRegistry(const BackupRoot, InstallDir: UnicodeString; Entries: TJSONArray): UnicodeString;
+
+const
+  Relative = 'registry\uninstall32.hiv';
+var
+  Registry, Other, Saved: HKEY;
+  Hive: THandle;
+  WorkingCopy: UnicodeString;
+  Entry, Artifact: TJSONObject;
+  Info: TSystemInfo;
+  Code: LongInt;
+  I: Integer;
+
+  function ReadString(const Name: UnicodeString): UnicodeString;
+  var
+    Kind, Size: DWORD;
+  begin
+    Kind := 0;
+    Size := 0;
+    Require((RegQueryValueExW(Registry, PWideChar(Name), nil, @Kind, nil, @Size) = ERROR_SUCCESS) and
+      (Kind = REG_SZ) and (Size >= 4) and (Size <= 32768) and (Size mod 2 = 0),
+      'Missing or invalid historical uninstall registry value: ' + UTF8Encode(Name));
+    SetLength(Result, Size div 2);
+    Require((RegQueryValueExW(Registry, PWideChar(Name), nil, @Kind, PByte(@Result[1]), @Size) =
+      ERROR_SUCCESS) and (Kind = REG_SZ) and (Size = DWORD(Length(Result) * 2)) and
+      (Result[Length(Result)] = #0), 'Historical uninstall registry value changed while reading');
+    SetLength(Result, Length(Result) - 1);
+    Require(Pos(#0, Result) = 0, 'Invalid embedded NUL in uninstall registry value');
+  end;
+
+begin
+  Artifact := nil;
+  for I := 0 to Entries.Count - 1 do
+  begin
+    Entry := Entries.Objects[I];
+    if Entry.Get('backup', '') <> Relative then Continue;
+    Require((Artifact = nil) and (Entry.Get('artifact', '') = 'registry-hive') and
+      (Entry.Get('source', '') = 'HKLM\' + UninstallKey + ' [32]'), 'Invalid 32-bit uninstall hive inventory');
+    Artifact := Entry;
+  end;
+  Require(Artifact <> nil, 'Historical 32-bit WAPT uninstall key was not backed up');
+  GetNativeSystemInfo(@Info);
+  if Info.wProcessorArchitecture <> PROCESSOR_ARCHITECTURE_INTEL then
+  begin
+    Code := RegOpenKeyExW(HKEY_LOCAL_MACHINE, PWideChar(UnicodeString(UninstallKey)), 0,
+      KEY_READ or KEY_WOW64_64KEY, Other);
+    if Code = ERROR_SUCCESS then RegCloseKey(Other);
+    Require(Code = ERROR_FILE_NOT_FOUND, 'A conflicting 64-bit WAPT uninstall key exists or cannot be inspected');
+  end;
+  Require(RegOpenKeyExW(HKEY_LOCAL_MACHINE, PWideChar(UnicodeString(UninstallKey)), 0,
+    KEY_READ or KEY_WOW64_32KEY, Registry) = ERROR_SUCCESS, 'Historical 32-bit WAPT uninstall key is unavailable');
+  try
+    Require(UnicodeSameText(ExcludeTrailingPathDelimiter(ReadString('InstallLocation')), InstallDir),
+      'Historical WAPT uninstall key has another install location');
+    Result := ReadString('UninstallString');
+    if (Length(Result) > 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
+      Result := Copy(Result, 2, Length(Result) - 2);
+    Require(Pos('"', Result) = 0, 'Unsupported historical Inno uninstall command');
+    Hive := OpenStorageFile(IncludeTrailingPathDelimiter(BackupRoot) + Relative,
+      GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
+    Require(Hive <> INVALID_HANDLE_VALUE, 'Cannot open the backed-up uninstall registry key');
+    WorkingCopy := '';
+    try
+      Require(FileSHA256(Hive) = Artifact.Strings['sha256'], 'Historical uninstall hive changed');
+      WorkingCopy := NewHiveWorkingCopy(BackupRoot, Hive);
+      Require(LoadServiceHive(PWideChar(WorkingCopy), Saved, KEY_READ, 1, 0) = ERROR_SUCCESS,
+        'Cannot read the backed-up uninstall registry key');
+      try
+        VerifyRegistryTree(Saved, Registry);
+      finally
+        RegCloseKey(Saved);
+      end;
+    finally
+      CloseHandle(Hive);
+      if WorkingCopy <> '' then DeleteHiveWorkingCopy(WorkingCopy);
+    end;
+  finally
+    RegCloseKey(Registry);
+  end;
 end;
 
 procedure RestoreWaptRegistry(const BackupRoot: UnicodeString; Entries: TJSONArray;

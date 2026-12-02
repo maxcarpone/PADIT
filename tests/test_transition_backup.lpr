@@ -1328,6 +1328,903 @@ begin
   end;
 end;
 
+procedure TestLocalRestorePlan(const Root: UnicodeString);
+var
+  Backup, Inventory, Plan, Item, Reloaded: TJSONObject;
+  Entries, Paths: TJSONArray;
+  Agent, Config, Trust, Cache, NewDir, Foreign, Path: UnicodeString;
+  Scope, Additions: TBackupPaths;
+  Hash, StoredDigest: string;
+  Raw: RawByteString;
+
+  procedure Historical(const Name: UnicodeString; Directory: Boolean);
+  var
+    Entry: TJSONObject;
+  begin
+    Entry := TJSONObject.Create;
+    Entry.Add('source', UTF8Encode(Name));
+    Entry.Add('directory', Directory);
+    Entry.Add('attributes', 0);
+    Entry.Add('sddl', 'O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)');
+    Backup.Arrays['entries'].Add(Entry);
+  end;
+
+  function Build: TJSONObject;
+  begin
+    Result := BuildLocalRestorePlan(Inventory, Backup, Root + '\store', Agent, Config,
+      Trust, Cache, Root + '\db.sqlite', Root + '\machine.pem', Root + '\machine.crt', Hash, Hash);
+  end;
+
+  procedure Reject(const Fragment: string);
+  var
+    Invalid: TJSONObject;
+  begin
+    try
+      Invalid := Build;
+      Invalid.Free;
+      raise Exception.Create('An unsafe restore plan was accepted');
+    except
+      on E: ETransitionBackup do Check(Pos(Fragment, E.Message) > 0, E.Message);
+    end;
+  end;
+
+begin
+  Agent := Root + '\agent';
+  Config := Root + '\settings\wapt-get.ini';
+  Trust := Root + '\trust';
+  Cache := Root + '\settings\cache';
+  NewDir := Agent + '\new';
+  Foreign := NewDir + '\extra.dat';
+  ForceDirectories(Agent);
+  ForceDirectories(Trust);
+  ForceDirectories(Cache);
+  WriteText(Config, 'historical config');
+  WriteText(Agent + '\wapt-get.exe', 'historical file');
+  WriteText(Cache + '\package.wapt', 'cache');
+  Hash := StringOfChar('a', 64);
+  Backup := TJSONObject.Create;
+  Inventory := TJSONObject.Create;
+  try
+    Backup.Add('entries', TJSONArray.Create);
+    Historical(Agent, True);
+    Historical(Agent + '\wapt-get.exe', False);
+    Historical(Config, False);
+    Historical(Trust, True);
+    Entries := TJSONArray.Create;
+    Inventory.Add('effects', Entries);
+    Item := TJSONObject.Create;
+    Entries.Add(Item);
+    Item.Add('section', 'files');
+    Item.Add('mode', 'both');
+    Paths := TJSONArray.Create;
+    Item.Add('files', Paths);
+    Paths.Add('{app}\wapt-get.exe');
+    Paths.Add('{app}\new\module.pyd');
+    Item.Add('directories', TJSONArray.Create);
+    Item.Add('sha256', TJSONArray.Create);
+    Item.Arrays['sha256'].Add(Hash);
+    Item.Arrays['sha256'].Add(Hash);
+    Plan := Build;
+    try
+      Plan.Add('schema_version', 1);
+      Plan.Add('transition_id', 'fixture-id');
+      Plan.Add('manifest_sha256', Hash);
+      Plan.Add('inventory_sha256', Hash);
+      Plan.Add('installer_sha256', Hash);
+      Plan.Add('backup_sha256', Hash);
+      Raw := Plan.AsJSON;
+      StoredDigest := BytesSHA256(Raw);
+      Reloaded := VerifyLocalRestorePlan(Raw, StoredDigest, 'fixture-id', Hash, Hash, Hash, Hash, Agent);
+      try
+        Check(Reloaded.AsJSON = Raw, 'Reopen changed the original plan');
+      finally
+        Reloaded.Free;
+      end;
+      try
+        Reloaded := VerifyLocalRestorePlan(Raw + ' ', StoredDigest, 'fixture-id', Hash, Hash, Hash, Hash, Agent);
+        Reloaded.Free;
+        Check(False, 'Altered plan accepted');
+      except
+        on E: ETransitionBackup do Check(Pos('digest mismatch', E.Message) > 0, E.Message);
+      end;
+      try
+        Reloaded := VerifyLocalRestorePlan(Raw, StoredDigest, 'fixture-id', Hash, Hash, Hash,
+          StringOfChar('b', 64), Agent);
+        Reloaded.Free;
+        Check(False, 'Plan for another backup accepted');
+      except
+        on E: ETransitionBackup do Check(Pos('does not match', E.Message) > 0, E.Message);
+      end;
+      try
+        Reloaded := VerifyLocalRestorePlan('', StoredDigest, 'fixture-id', Hash, Hash, Hash, Hash, Agent);
+        Reloaded.Free;
+        Check(False, 'Missing plan accepted');
+      except
+        on E: ETransitionBackup do Check(Pos('missing', E.Message) > 0, E.Message);
+      end;
+      LocalRestorePlanPaths(Plan, Scope, Additions);
+      Check(Length(Scope) = 3, 'Custom historical paths missing from plan');
+      Check(Length(Additions) = 0, 'Prospective files must not be deleted');
+      Check(Plan.Arrays['installed_candidates'].Count = 3, 'Missing candidate outputs');
+      Check(Plan.Arrays['new_directories'].Count = 1, 'Missing prospective directory');
+      RequireNoUnattributedAdditions(Plan);
+      ForceDirectories(NewDir);
+      try
+        RequireNoUnattributedAdditions(Plan);
+        Check(False, 'Unattributed empty directory accepted');
+      except
+        on E: ETransitionBackup do Check(Pos('Unattributed', E.Message) > 0, E.Message);
+      end;
+      WriteText(Foreign, 'foreign file');
+      try
+        RequireNoUnattributedAdditions(Plan);
+        Check(False, 'Unattributed nonempty directory accepted');
+      except
+        on E: ETransitionBackup do Check(Pos('Unattributed', E.Message) > 0, E.Message);
+      end;
+      Check(FileExists(Foreign) and FileExists(Cache + '\package.wapt'), 'Unrelated data was removed');
+      Check(DeleteFileW(PWideChar(Foreign)) and RemoveDirectoryW(PWideChar(NewDir)),
+        'Could not remove temporary fixture data');
+    finally
+      Plan.Free;
+    end;
+    Backup.Arrays['entries'].Delete(1);
+    Reject('not covered');
+    Historical(Agent + '\wapt-get.exe', False);
+    WriteText(Trust + '\padit-transition-packages.pem', 'foreign CA collision');
+    Reject('collides');
+    Paths.Strings[0] := '{app}\..\outside.exe';
+    Reject('canonical local drive');
+  finally
+    Inventory.Free;
+    Backup.Free;
+  end;
+end;
+
+procedure TestPublication(const Root, SecondVolumeRoot: UnicodeString);
+const
+  TransitionID = '{8DBCABF8-45AF-408F-B7E7-3B576987B6AC}';
+  Attempt = '{E866DE23-DD77-4738-A217-248016DD04C1}';
+var
+  Plan, Candidates: TJSONObject;
+  Hashes: TJSONArray;
+  ProofDir, AgentDir, CertDir, HTTPS, Packages, SourcePath, Orphan, Foreign: UnicodeString;
+  Digest, PlanDigest: string;
+  Source: THandle;
+  FirstVolume, OtherVolume: array[0..MAX_PATH] of WideChar;
+
+  procedure OverwriteInPlace(const Path: UnicodeString; const Value: UTF8String);
+  var
+    FileHandle: THandle;
+    Written: DWORD;
+  begin
+    FileHandle := CreateFileW(PWideChar(Path), GENERIC_WRITE, 0, nil, OPEN_EXISTING, 0, 0);
+    if FileHandle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    try
+      Check(WriteFile(FileHandle, Value[1], Length(Value), Written, nil) and
+        (Written = DWORD(Length(Value))) and SetEndOfFile(FileHandle), 'Cannot change fixture bytes in place');
+    finally
+      CloseHandle(FileHandle);
+    end;
+  end;
+
+  procedure AddCandidate(const Path: UnicodeString);
+  begin
+    Hashes := TJSONArray.Create;
+    Hashes.Add(Digest);
+    Candidates.Add(UTF8Encode(Path), Hashes);
+  end;
+
+  procedure RejectPublish(const Destination: UnicodeString; const Expected: string);
+  begin
+    try
+      PublishPreparedRestoreFile(Plan, PlanDigest, Attempt, Digest, ProofDir, Destination);
+      Check(False, 'Expected publication refusal');
+    except
+      on E: ETransitionBackup do Check(Pos(Expected, E.Message) > 0, E.Message);
+    end;
+  end;
+
+begin
+  Check(Root <> '', 'Publication fixture root is required');
+  ForceDirectories(Root);
+  ProofDir := Root + '\proof';
+  SecureDirectory(ProofDir);
+  AgentDir := Root + '\agent';
+  ForceDirectories(AgentDir);
+  if SecondVolumeRoot = '' then CertDir := Root + '\custom-trust'
+  else CertDir := SecondVolumeRoot + '\custom-trust';
+  ForceDirectories(CertDir);
+  if SecondVolumeRoot <> '' then
+    Check(GetVolumePathNameW(PWideChar(AgentDir), @FirstVolume[0], Length(FirstVolume)) and
+      GetVolumePathNameW(PWideChar(CertDir), @OtherVolume[0], Length(OtherVolume)) and
+      not UnicodeSameText(UnicodeString(PWideChar(@FirstVolume[0])), UnicodeString(PWideChar(@OtherVolume[0]))),
+      'Fixture requires two distinct volume roots for this run');
+  HTTPS := AgentDir + '\padit-transition-https.cabundle';
+  Packages := CertDir + '\padit-transition-packages.pem';
+  Foreign := AgentDir + '\foreign.txt';
+  WriteText(Foreign, 'foreign object');
+  SourcePath := Root + '\approved-bundle.pem';
+  WriteText(SourcePath, 'fixture approved bundle');
+  Digest := BytesSHA256('fixture approved bundle');
+  Source := CreateFileW(PWideChar(SourcePath), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING, 0, 0);
+  Check(Source <> INVALID_HANDLE_VALUE, 'Cannot open fixture bundle');
+  Plan := TJSONObject.Create;
+  try
+    Plan.Add('transition_id', TransitionID);
+    Plan.Add('installer_sha256', StringOfChar('a', 64));
+    Candidates := TJSONObject.Create;
+    Plan.Add('candidate_sha256', Candidates);
+    AddCandidate(HTTPS);
+    AddCandidate(Packages);
+    PlanDigest := BytesSHA256(Plan.AsJSON);
+
+    WriteLn('STEP before proof');
+    // Interrupted before proof: a private orphan can never publish itself.
+    Orphan := AgentDir + '\.padit-stage-' + Attempt;
+    SecureDirectory(Orphan);
+    WriteText(Orphan + '\orphan', 'incomplete private file');
+    RejectPublish(HTTPS, 'Missing durable publication proof');
+    Check(not FileExists(HTTPS), 'File published before proof');
+    PrepareRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, HTTPS, Source);
+    Check(not FileExists(HTTPS), 'Preparation published the file');
+    WriteLn('STEP replay before and after first publication');
+    // Simulate process re-entry at the proof/publication boundary.
+    PrepareRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, HTTPS, Source);
+    PublishPreparedRestoreFile(Plan, PlanDigest, Attempt, Digest, ProofDir, HTTPS);
+    PublishPreparedRestoreFile(Plan, PlanDigest, Attempt, Digest, ProofDir, HTTPS);
+    Check(FileExists(HTTPS), 'Published file is unavailable');
+
+    WriteLn('STEP foreign collision with matching bytes');
+    PrepareRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, Packages, Source);
+    Sleep(100);
+    WriteText(Packages, 'fixture approved bundle');
+    RejectPublish(Packages, 'NTFS file index mismatch');
+    Check(ReadDocument(Packages) = 'fixture approved bundle', 'Publication overwrote an unrelated file');
+    try
+      RollbackRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, Packages);
+      Check(False, 'Rollback deleted a collision');
+    except
+      on E: ETransitionBackup do Check(Pos('NTFS file index mismatch', E.Message) > 0, E.Message);
+    end;
+    WriteLn('STEP publication to a recently vacated NTFS name');
+    Check(DeleteFileW(PWideChar(Packages)), 'Cannot clear fixture collision');
+    PublishPreparedRestoreFile(Plan, PlanDigest, Attempt, Digest, ProofDir, Packages);
+    PublishPreparedRestoreFile(Plan, PlanDigest, Attempt, Digest, ProofDir, Packages);
+    WriteLn('STEP changed content on the original NTFS object');
+    OverwriteInPlace(HTTPS, 'modified after publication');
+    try
+      RollbackRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, HTTPS);
+      Check(False, 'Rollback accepted changed contents');
+    except
+      on E: ETransitionBackup do Check(Pos('SHA256 mismatch', E.Message) > 0, E.Message);
+    end;
+    Check(ReadDocument(HTTPS) = 'modified after publication', 'Changed file was removed');
+    WriteLn('STEP alternate data stream on the original NTFS object');
+    OverwriteInPlace(HTTPS, 'fixture approved bundle');
+    WriteText(HTTPS + ':fixture-extra', 'foreign stream');
+    try
+      RollbackRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, HTTPS);
+      Check(False, 'Rollback accepted an extra NTFS stream');
+    except
+      on E: ETransitionBackup do Check(Pos('NTFS stream verification failed', E.Message) > 0, E.Message);
+    end;
+    Check(FileExists(HTTPS) and DeleteFileW(PWideChar(HTTPS + ':fixture-extra')),
+      'Fixture alternate stream or base file was lost');
+    WriteLn('STEP rollback of both unmodified identities');
+    RollbackRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, Packages);
+    RollbackRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, HTTPS);
+    RollbackRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, HTTPS);
+    Check(not FileExists(HTTPS) and not FileExists(Packages), 'Published bundles remained');
+    Check(FileExists(Foreign) and FileExists(Orphan + '\orphan'), 'Unrelated evidence was lost');
+  finally
+    Plan.Free;
+    CloseHandle(Source);
+  end;
+end;
+
+procedure TestSitePackagesTree(const Root: UnicodeString; UnicodeCoverage: Boolean = False);
+const
+  Attempt = '{E866DE23-DD77-4738-A217-248016DD04C1}';
+  StageName = '{F866DE23-DD77-4738-A217-248016DD04C1}';
+  TransitionID = '{8DBCABF8-45AF-408F-B7E7-3B576987B6AC}';
+var
+  Plan, Backup, Inventory, DirEntry, FileEntry, Effect, Candidates: TJSONObject;
+  Entries, Effects, Files, Hashes: TJSONArray;
+  Agent, Target, PrivateRoot, Incoming, Retained, ProofDir, Foreign, Destination, Stage, First, Second: UnicodeString;
+  Captured: TJSONArray;
+  Digest: string;
+  Excluded: TBackupPaths;
+begin
+  SecureDirectory(Root);
+  Agent := Root + '\agent';
+  SecureDirectory(Agent);
+  SecureDirectory(Agent + '\lib');
+  Target := Agent + '\lib\site-packages';
+  SecureDirectory(Target);
+  WriteText(Target + '\old.pyd', 'historical');
+  PrivateRoot := Agent + '\lib\.padit-tree-' + Attempt;
+  SecureDirectory(PrivateRoot);
+  Incoming := PrivateRoot + '\incoming';
+  SecureDirectory(Incoming);
+  First := '\new.pyd';
+  Second := '';
+  if UnicodeCoverage then
+  begin
+    First := '\' + UnicodeString(#$6F22) + '.pyd';
+    Second := '\' + UnicodeString(#$5B57) + '.pyd';
+    WriteText(Incoming + Second, 'different candidate');
+  end;
+  WriteText(Incoming + First, 'candidate');
+  Retained := PrivateRoot + '\retained';
+  ProofDir := Root + '\proof';
+  SecureDirectory(ProofDir);
+  Plan := TJSONObject.Create;
+  Backup := TJSONObject.Create;
+  Inventory := TJSONObject.Create;
+  try
+    Plan.Add('transition_id', TransitionID);
+    Plan.Add('install_dir', UTF8Encode(Agent));
+    Plan.Add('installer_sha256', BytesSHA256('fixture installer'));
+    Destination := Agent + '\outside.pyd';
+    Candidates := TJSONObject.Create;
+    Plan.Add('candidate_sha256', Candidates);
+    Hashes := TJSONArray.Create;
+    Hashes.Add(BytesSHA256('extracted'));
+    Candidates.Add(UTF8Encode(Destination), Hashes);
+    Digest := BytesSHA256(Plan.AsJSON);
+    Entries := TJSONArray.Create;
+    Backup.Add('entries', Entries);
+    DirEntry := TJSONObject.Create;
+    DirEntry.Add('source', UTF8Encode(Target));
+    Entries.Add(DirEntry);
+    FileEntry := TJSONObject.Create;
+    FileEntry.Add('source', UTF8Encode(Target + '\old.pyd'));
+    FileEntry.Add('sha256', BytesSHA256('historical'));
+    Entries.Add(FileEntry);
+    Effects := TJSONArray.Create;
+    Inventory.Add('effects', Effects);
+    Effect := TJSONObject.Create;
+    Effects.Add(Effect);
+    Effect.Add('section', 'files');
+    Effect.Add('mode', 'both');
+    Files := TJSONArray.Create;
+    Files.Add(UTF8Encode(UnicodeString('{app}\lib\site-packages') + First));
+    if UnicodeCoverage then Files.Add(UTF8Encode(UnicodeString('{app}\lib\site-packages') + Second));
+    Effect.Add('files', Files);
+    Hashes := TJSONArray.Create;
+    Hashes.Add(BytesSHA256('candidate'));
+    if UnicodeCoverage then Hashes.Add(BytesSHA256('different candidate'));
+    Effect.Add('sha256', Hashes);
+    Effect.Add('directories', TJSONArray.Create);
+    SetLength(Excluded, 1);
+    if UnicodeCoverage then
+    begin
+      Excluded[0] := Root + '\cache';
+      SealSitePackagesTree(Plan, Backup, Inventory, Digest, Attempt, ProofDir, Excluded);
+      ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, False);
+      Captured := TJSONArray.Create;
+      try
+        ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, False, Captured);
+        Check((Captured.Count = 3) and (ReadText(Target + First) = 'candidate') and
+          (ReadText(Target + Second) = 'different candidate'), 'Unicode tree entries collided');
+        WriteLn('PASS U+6F22 and U+5B57 remained distinct; tree SHA256 verified after rename');
+      finally
+        Captured.Free;
+      end;
+      Exit;
+    end;
+    Excluded[0] := Target + '\custom';
+    try
+      SealSitePackagesTree(Plan, Backup, Inventory, Digest, Attempt, ProofDir, Excluded);
+      Check(False, 'Expected isolation refusal');
+    except
+      on E: ETransitionBackup do Check(Pos('overlaps', E.Message) > 0, E.Message);
+    end;
+    Excluded[0] := Root + '\cache';
+    SealSitePackagesTree(Plan, Backup, Inventory, Digest, Attempt, ProofDir, Excluded);
+    Check(MoveFileExW(PWideChar(Target), PWideChar(Retained), 0),
+      'Could not simulate interruption between tree renames');
+    ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, False);
+    ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, False);
+    Check(ReadText(Target + '\new.pyd') = 'candidate', 'Prepared tree was not published');
+    Foreign := Target + '\foreign.pyd';
+    WriteText(Foreign, 'foreign');
+    try
+      ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, True);
+      Check(False, 'Expected rollback refusal with foreign content');
+    except
+      on E: ETransitionBackup do Check(Pos('preserved', E.Message) > 0, E.Message);
+    end;
+    Check(ReadText(Foreign) = 'foreign', 'Foreign file was not preserved');
+    Check(DeleteFileW(PWideChar(Foreign)), 'Could not remove the injected fixture file');
+    ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, True);
+    ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, True);
+    Check(ReadText(Target + '\old.pyd') = 'historical', 'Historical tree was not restored');
+    Stage := Agent + '\.padit-stage-' + Attempt;
+    SecureDirectory(Stage);
+    WriteText(Stage + '\' + StageName, 'extracted');
+    SealExtractedRestoreFile(Plan, Digest, Attempt, BytesSHA256('extracted'), ProofDir, Destination, StageName);
+    PublishPreparedRestoreFile(Plan, Digest, Attempt, BytesSHA256('extracted'), ProofDir, Destination);
+    Check(ReadText(Destination) = 'extracted', 'Extracted file was not published');
+    RollbackRestorePublication(Plan, Digest, Attempt, BytesSHA256('extracted'), ProofDir, Destination);
+    Check(not FileExists(Destination), 'Extracted file was not rolled back');
+    Check(ReadText(PrivateRoot + '\quarantine\new.pyd') = 'candidate', 'Published tree was not retained');
+  finally
+    Inventory.Free;
+    Backup.Free;
+    Plan.Free;
+  end;
+end;
+
+procedure TestInnoContentRoutes(const Root: UnicodeString; PlanOnly: Boolean = False; UnicodeCandidates: Boolean = False);
+const
+  Attempt = '{E866DE23-DD77-4738-A217-248016DD04C1}';
+  TransitionID = '{8DBCABF8-45AF-408F-B7E7-3B576987B6AC}';
+var
+  Plan, Inventory, Effect, Proof, Backup: TJSONObject;
+  Files, Hashes, RouteIDs: TJSONArray;
+  Agent, Nested, Parent, ProofDir, MapPath, OtherMap, Candidate, Stage, Existing, Config, Trust: UnicodeString;
+  Digest, PlanDigest, OtherDigest, Hash, Raw, ProofPath: string;
+  Map, Writer: THandle;
+  ObservedWin32, Attr: DWORD;
+  I: Integer;
+  RoundTrip: TJSONObject;
+  ParentFound, ChildFound: Boolean;
+  First, Second: UnicodeString;
+
+  procedure Step(const Name: string; const Path: UnicodeString);
+  begin
+    WriteLn('STEP ', Name, ' [', UTF8Encode(Path), ']');
+    Flush(Output);
+  end;
+
+  procedure FixtureDirectory(const Path: UnicodeString);
+  begin
+    if PlanOnly then Check(ForceDirectories(Path), 'Cannot create path-only fixture directory')
+    else SecureDirectory(Path);
+  end;
+
+  procedure Reopen(Prepare: Boolean);
+  begin
+    Map := OpenInnoContentMap(Plan, Raw, PlanDigest, Attempt, ProofDir, Prepare, MapPath, Digest);
+    CloseHandle(Map);
+  end;
+
+  procedure RejectMap(const Expected: string);
+  begin
+    try
+      Reopen(False);
+      Check(False, 'Expected Inno map refusal');
+    except
+      on E: ETransitionBackup do
+        if Pos(Expected, E.Message) = 0 then raise;
+    end;
+  end;
+
+  procedure RouteFile(const Relative: string);
+  begin
+    Files.Add(Relative);
+    Hashes.Add(Hash);
+    RouteIDs.Add(IntToStr(RouteIDs.Count + 1));
+  end;
+
+  procedure Historical(const Path: UnicodeString; Directory: Boolean);
+  var
+    Entry: TJSONObject;
+  begin
+    Entry := TJSONObject.Create;
+    Entry.Add('source', UTF8Encode(Path));
+    Entry.Add('directory', Directory);
+    Entry.Add('attributes', 0);
+    Entry.Add('sddl', 'O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)');
+    Backup.Arrays['entries'].Add(Entry);
+  end;
+
+  procedure RejectDirectories(Rollback: Boolean; const Expected: string);
+  begin
+    try
+      ReconcileInnoDirectories(Plan, PlanDigest, Attempt, ProofDir, Rollback);
+      Check(False, 'Expected directory refusal');
+    except
+      on E: ETransitionBackup do
+        if Pos(Expected, E.Message) = 0 then raise;
+    end;
+  end;
+
+  procedure MoveFixtureDirectory(const Source, Destination: UnicodeString);
+  var
+    Handle: THandle;
+    Created: TFileTime;
+  begin
+    Handle := CreateFileW(PWideChar(Source), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nil, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS, 0);
+    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    try
+      Check(GetFileTime(Handle, @Created, nil, nil), 'Cannot read fixture directory creation time');
+    finally
+      CloseHandle(Handle);
+    end;
+    Check(MoveFileExW(PWideChar(Source), PWideChar(Destination), 0), 'Cannot move fixture directory');
+    Handle := CreateFileW(PWideChar(Destination), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nil, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS, 0);
+    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    try
+      Check(SetFileTime(Handle, @Created, nil, nil), 'Cannot restore fixture directory creation time');
+    finally
+      CloseHandle(Handle);
+    end;
+  end;
+
+  function Ini(const Section, Key: UnicodeString): UnicodeString;
+  var
+    Buffer: array[0..1023] of WideChar;
+  begin
+    GetPrivateProfileStringW(PWideChar(Section), PWideChar(Key), nil, @Buffer[0], Length(Buffer), PWideChar(MapPath));
+    Result := UnicodeString(PWideChar(@Buffer[0]));
+  end;
+
+begin
+  Step('create isolated fixture', Root);
+  FixtureDirectory(Root);
+  Agent := Root + '\custom-' + UnicodeString(#$6F22);
+  FixtureDirectory(Agent);
+  FixtureDirectory(Agent + '\lib');
+  Parent := Agent + '\new';
+  Nested := Parent + '\nested';
+  Candidate := Nested + '\addon.dll';
+  Existing := Agent + '\historic.dll';
+  Config := Root + '\wapt-get.ini';
+  Trust := Root + '\packages-trust';
+  FixtureDirectory(Trust);
+  WriteText(Config, 'historical config');
+  WriteText(Existing, 'historical');
+  ProofDir := Root + '\proof';
+  FixtureDirectory(ProofDir);
+  Plan := nil;
+  Backup := TJSONObject.Create;
+  Inventory := TJSONObject.Create;
+  try
+    Backup.Add('entries', TJSONArray.Create);
+    Historical(Agent, True);
+    Historical(Agent + '\lib', True);
+    Historical(Existing, False);
+    Historical(Config, False);
+    Historical(Trust, True);
+    Inventory.Add('effects', TJSONArray.Create);
+    Effect := TJSONObject.Create;
+    Inventory.Arrays['effects'].Add(Effect);
+    Effect.Add('section', 'files');
+    Effect.Add('mode', 'both');
+    Files := TJSONArray.Create;
+    Effect.Add('files', Files);
+    Hashes := TJSONArray.Create;
+    Effect.Add('sha256', Hashes);
+    RouteIDs := TJSONArray.Create;
+    Effect.Add('routes', RouteIDs);
+    Effect.Add('directories', TJSONArray.Create);
+    Hash := BytesSHA256('fixture bytes');
+    RouteFile('{app}\historic.dll');
+    RouteFile('{app}\new\nested\addon.dll');
+    RouteFile('{app}\lib\site-packages\pkg\mod.pyd');
+    if UnicodeCandidates then
+    begin
+      First := Nested + '\' + UnicodeString(#$6F22) + '.dll';
+      Second := Nested + '\' + UnicodeString(#$5B57) + '.dll';
+      RouteFile(UTF8Encode(UnicodeString('{app}\new\nested\') + UnicodeString(#$6F22) + '.dll'));
+      RouteFile(UTF8Encode(UnicodeString('{app}\new\nested\') + UnicodeString(#$5B57) + '.dll'));
+    end;
+    Raw := Inventory.AsJSON;
+    Step('build plan with absent implicit parents', Candidate);
+    Plan := BuildLocalRestorePlan(Inventory, Backup, ProofDir, Agent, Config, Trust,
+      Root + '\cache', Root + '\db.sqlite', Root + '\machine.pem', Root + '\machine.crt', Hash, Hash);
+    Plan.Add('transition_id', TransitionID);
+    Plan.Add('installer_sha256', BytesSHA256('fixture installer'));
+    Plan.Add('inventory_sha256', BytesSHA256(Raw));
+    PlanDigest := BytesSHA256(Plan.AsJSON);
+    RoundTrip := TJSONObject(GetJSON(Plan.AsJSON, True));
+    try
+      ParentFound := False;
+      ChildFound := False;
+      for I := 0 to RoundTrip.Arrays['new_directories'].Count - 1 do
+      begin
+        if UTF8Decode(RoundTrip.Arrays['new_directories'].Strings[I]) = Parent then ParentFound := True;
+        if UTF8Decode(RoundTrip.Arrays['new_directories'].Strings[I]) = Nested then ChildFound := True;
+      end;
+      Check(ParentFound and ChildFound, 'Unicode implicit paths changed in persisted JSON');
+      Check(Ord(Agent[Length(Agent)]) = $6F22, 'Fixture custom directory lost U+6F22');
+      WriteLn('PASS Unicode U+6F22 paths in persisted JSON');
+    finally
+      RoundTrip.Free;
+    end;
+    if UnicodeCandidates then
+    begin
+      Check(Plan.Objects['candidate_sha256'].Find(UTF8Encode(First)) <> nil, 'Missing U+6F22 candidate');
+      Check(Plan.Objects['candidate_sha256'].Find(UTF8Encode(Second)) <> nil, 'Missing U+5B57 candidate');
+      ParentFound := False;
+      ChildFound := False;
+      for I := 0 to Plan.Arrays['installed_candidates'].Count - 1 do
+      begin
+        if UTF8Decode(Plan.Arrays['installed_candidates'].Strings[I]) = First then ParentFound := True;
+        if UTF8Decode(Plan.Arrays['installed_candidates'].Strings[I]) = Second then ChildFound := True;
+      end;
+      Check(ParentFound and ChildFound, 'Distinct Unicode destinations collided in the plan');
+      WriteLn('PASS U+6F22 and U+5B57 remain distinct in plan and proof keys');
+      Exit;
+    end;
+    if PlanOnly then
+    begin
+      Attr := GetFileAttributesW(PWideChar(Parent));
+      ObservedWin32 := Windows.GetLastError;
+      Check((Attr = INVALID_FILE_ATTRIBUTES) and (ObservedWin32 = ERROR_FILE_NOT_FOUND),
+        'Expected Win32 2 for missing direct parent, got ' + IntToStr(ObservedWin32));
+      Attr := GetFileAttributesW(PWideChar(Candidate));
+      ObservedWin32 := Windows.GetLastError;
+      Check((Attr = INVALID_FILE_ATTRIBUTES) and (ObservedWin32 = ERROR_PATH_NOT_FOUND),
+        'Expected Win32 3 for missing ancestor, got ' + IntToStr(ObservedWin32));
+      WriteLn('PASS Win32 2 and 3 treated as absence');
+      RouteFile('{app}\invalid<name.dll');
+      Step('reject invalid destination with a real Win32 error', Agent + '\invalid<name.dll');
+      try
+        Proof := BuildLocalRestorePlan(Inventory, Backup, ProofDir, Agent, Config, Trust,
+          Root + '\cache', Root + '\db.sqlite', Root + '\machine.pem', Root + '\machine.crt', Hash, Hash);
+        Proof.Free;
+        Check(False, 'Expected invalid destination refusal');
+      except
+        on E: ETransitionBackup do
+        begin
+          if (Pos('invalid<name.dll', E.Message) = 0) or (Pos('Win32 123', E.Message) = 0) then raise;
+          WriteLn('PASS ', E.Message);
+        end;
+      end;
+      Exit;
+    end;
+    Step('reject missing map', ProofDir);
+    RejectMap('missing');
+    Step('prepare and lock map', ProofDir);
+    Map := OpenInnoContentMap(Plan, Raw, PlanDigest, Attempt, ProofDir, True, MapPath, Digest);
+    try
+      Writer := CreateFileW(PWideChar(MapPath), GENERIC_WRITE, FILE_SHARE_READ, nil, OPEN_EXISTING, 0, 0);
+      if Writer <> INVALID_HANDLE_VALUE then CloseHandle(Writer);
+      Check(Writer = INVALID_HANDLE_VALUE, 'Map was writable during authenticated use');
+    finally
+      CloseHandle(Map);
+    end;
+    Step('reopen and read map', MapPath);
+    OtherDigest := Digest;
+    OtherMap := MapPath;
+    Reopen(False);
+    Check((OtherDigest = Digest) and (OtherMap = MapPath), 'Routed text changed on reopen');
+    Check(Ini('binding', 'plan') = UnicodeString(PlanDigest), 'Map lacks plan binding');
+    Check(Ini('destinations', '1') = Agent, 'Replacement is not routed to the custom directory');
+    WriteLn('PASS Unicode U+6F22 in wide INI lookup; ACP ', GetACP,
+      '; FPC default codepage ', DefaultSystemCodePage);
+    Check(Ini('names', '1') = 'historic.dll', 'Replacement basename changed');
+    Check(Ini('destinations', '3') = Agent + '\lib\.padit-tree-' + Attempt + '\incoming\pkg',
+      'Site-packages route is not private');
+    Stage := Ini('destinations', '2') + '\' + Ini('names', '2');
+    Check(not DirectoryExists(Parent) and DirectoryExists(ExtractFileDir(Stage)),
+      'Preparing the map touched a live destination');
+    Step('reject map for another plan', MapPath);
+    Plan.Add('fixture_other_plan', True);
+    PlanDigest := BytesSHA256(Plan.AsJSON);
+    RejectMap('differs');
+    Plan.Delete('fixture_other_plan');
+    PlanDigest := BytesSHA256(Plan.AsJSON);
+
+    Step('reject foreign parent', Parent);
+    Check(CreateDirectoryW(PWideChar(Parent), nil), 'Cannot create foreign fixture directory');
+    RejectDirectories(False, 'Foreign');
+    Check(DirectoryExists(Parent), 'Foreign fixture directory was removed');
+    Step('publish implicit parent and child', Nested);
+    Check(RemoveDirectoryW(PWideChar(Parent)), 'Cannot remove injected fixture directory');
+    ReconcileInnoDirectories(Plan, PlanDigest, Attempt, ProofDir, False);
+    Check(DirectoryExists(Nested), 'Implicit parent or child was not published');
+    Step('replay persisted directory proof', Nested);
+    ProofPath := UTF8Encode(ProofDir) + '\directory-' + BytesSHA256(UTF8Encode(Nested)) + '.json';
+    Proof := TJSONObject(GetJSON(ReadText(UTF8Decode(ProofPath)), True));
+    try
+      MoveFixtureDirectory(Nested, Agent + '\.padit-dirs-' + Attempt + '\' +
+        UTF8Decode(Proof.Strings['stage_name']));
+    finally
+      Proof.Free;
+    end;
+    ReconcileInnoDirectories(Plan, PlanDigest, Attempt, ProofDir, False);
+    Step('publish and replay staged file', Stage);
+    WriteText(Stage, 'fixture bytes');
+    ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False);
+    ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False);
+    Check(ReadText(Candidate) = 'fixture bytes', 'Routed file was not published from the private slot');
+    ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, True);
+    Step('reject nonempty directory', Nested);
+    WriteText(Nested + '\foreign.txt', 'foreign');
+    RejectDirectories(True, 'empty');
+    Check(ReadText(Nested + '\foreign.txt') = 'foreign', 'Rollback removed foreign content');
+    Check(DeleteFileW(PWideChar(Nested + '\foreign.txt')), 'Cannot remove injected fixture file');
+    Step('reject substituted directory', Nested);
+    MoveFixtureDirectory(Nested, Root + '\original-dir');
+    Check(CreateDirectoryW(PWideChar(Nested), nil), 'Cannot substitute fixture directory');
+    RejectDirectories(True, 'Substituted');
+    Check(RemoveDirectoryW(PWideChar(Nested)), 'Cannot remove injected substitute');
+    Step('roll back directories in reverse order', Nested);
+    MoveFixtureDirectory(Root + '\original-dir', Nested);
+    ReconcileInnoDirectories(Plan, PlanDigest, Attempt, ProofDir, True);
+    ReconcileInnoDirectories(Plan, PlanDigest, Attempt, ProofDir, True);
+    Check(not DirectoryExists(Parent) and (ReadText(Existing) = 'historical'), 'Rollback touched historical content');
+    Step('reject altered map', MapPath);
+    WriteText(MapPath, 'altered');
+    RejectMap('differs');
+  finally
+    Inventory.Free;
+    Backup.Free;
+    Plan.Free;
+  end;
+end;
+
+
+procedure TestInnoUninstallSlot(const Root: UnicodeString);
+var
+  Paths, Entries: TJSONArray;
+  Entry: TJSONObject;
+  Agent, Image, Journal, Other: UnicodeString;
+
+  procedure Reject(const Executable: UnicodeString; const Expected: string);
+  begin
+    try
+      RequireHistoricalUninstallSlot(Paths, Agent, Executable, Entries);
+      Check(False, 'Expected historical uninstall slot refusal');
+    except
+      on E: ETransitionBackup do
+        if Pos(Expected, E.Message) = 0 then raise;
+    end;
+  end;
+
+begin
+  Agent := Root + '\custom-' + UnicodeString(#$6F22);
+  Check(ForceDirectories(Agent), 'Cannot create uninstall fixture');
+  Image := Agent + '\unins000.exe';
+  Journal := Agent + '\unins000.dat';
+  Other := Agent + '\unins001.exe';
+  WriteText(Image, 'Not an executable fixture');
+  Paths := TJSONArray.Create;
+  Entries := TJSONArray.Create;
+  try
+    Paths.Add(UTF8Encode(Image));
+    Entry := TJSONObject.Create;
+    Entries.Add(Entry);
+    Entry.Add('source', UTF8Encode(Image));
+    Entry.Add('sha256', BytesSHA256('Not an executable fixture'));
+    Entry := TJSONObject.Create;
+    Entries.Add(Entry);
+    Entry.Add('source', UTF8Encode(Journal));
+    Entry.Add('sha256', BytesSHA256('opaque Inno journal fixture'));
+    Reject(Image, 'must both be backed up');
+    Paths.Add(UTF8Encode(Journal));
+    Reject(Image, 'Missing backed-up');
+    WriteText(Journal, 'opaque Inno journal fixture');
+    RequireHistoricalUninstallSlot(Paths, Agent, Image, Entries);
+    Reject(Root + '\unins000.exe', 'Unexpected historical');
+    Reject(Image + ' /SILENT', 'canonical local drive path');
+    WriteText(Journal, 'changed');
+    Reject(Image, 'changed since backup');
+    WriteText(Journal, 'opaque Inno journal fixture');
+    WriteText(Other, 'second slot fixture');
+    Reject(Image, 'Unexpected live');
+    Paths.Add(UTF8Encode(Other));
+    Reject(Image, 'Ambiguous historical');
+    Paths.Delete(Paths.Count - 1);
+    Check(DeleteFileW(PWideChar(Other)), 'Cannot remove isolated second slot');
+    RequireHistoricalUninstallSlot(Paths, Agent, Image, Entries);
+    try
+      Paths.Clear;
+      VerifyHistoricalUninstallRegistry(Root, Agent, Paths);
+      Check(False, 'Expected missing registry backup refusal');
+    except
+      on E: ETransitionBackup do
+        if Pos('was not backed up', E.Message) = 0 then raise;
+    end;
+  finally
+    Entries.Free;
+    Paths.Free;
+  end;
+end;
+
+
+
+procedure TestProductUninstallInventory(const Root: UnicodeString);
+const
+  TransitionID = '{8DBCABF8-45AF-408F-B7E7-3B576987B6AC}';
+  Attempt = '{E866DE23-DD77-4738-A217-248016DD04C1}';
+var
+  Store, ProofDir, Agent, Target, Absent, SourcePath, Foreign, InventoryPath: UnicodeString;
+  Digest, PlanDigest: string;
+  Plan, Candidates: TJSONObject;
+  Hashes, Entries: TJSONArray;
+  Diagnostics: TStringList;
+  Source: THandle;
+  InventoryBytes: UTF8String;
+  ByteIndex: Integer;
+
+  procedure Publish(const Path: UnicodeString);
+  begin
+    PrepareRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, Path, Source);
+    PublishPreparedRestoreFile(Plan, PlanDigest, Attempt, Digest, ProofDir, Path);
+    RecordUninstallFile(Plan, PlanDigest, Attempt, Digest, ProofDir, Path, Entries);
+  end;
+
+begin
+  SecureDirectory(Root);
+  Store := Root + '\product';
+  ProofDir := Root + '\proof';
+  Agent := Root + '\custom-' + UnicodeString(#$6F22);
+  SecureDirectory(Store);
+  SecureDirectory(ProofDir);
+  SecureDirectory(Agent);
+  Target := Agent + '\published.dll';
+  Absent := Agent + '\removed-by-update.dll';
+  Foreign := Agent + '\foreign.dll';
+  SourcePath := Root + '\source';
+  WriteText(SourcePath, 'published');
+  Digest := BytesSHA256('published');
+  Source := CreateFileW(PWideChar(SourcePath), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING, 0, 0);
+  if Source = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  Plan := TJSONObject.Create;
+  Entries := TJSONArray.Create;
+  Diagnostics := TStringList.Create;
+  try
+    Plan.Add('transition_id', TransitionID);
+    Plan.Add('install_dir', UTF8Encode(Agent));
+    Plan.Add('installer_sha256', BytesSHA256('fixture installer'));
+    Candidates := TJSONObject.Create;
+    Plan.Add('candidate_sha256', Candidates);
+    Hashes := TJSONArray.Create;
+    Hashes.Add(Digest);
+    Candidates.Add(UTF8Encode(Target), Hashes);
+    Candidates.Add(UTF8Encode(Absent), Hashes.Clone);
+    PlanDigest := BytesSHA256(Plan.AsJSON);
+    Publish(Target);
+    Publish(Absent);
+    try
+      CleanUninstallInventory(Store, Agent, Diagnostics);
+      Check(False, 'Missing inventory was accepted');
+    except
+      on E: ETransitionBackup do
+        if Pos('missing or inaccessible', E.Message) = 0 then raise;
+    end;
+    PersistUninstallInventory(Store, Agent, '', Entries);
+    Check(MoveFileExW(PWideChar(ProofDir), PWideChar(Root + '\offline-transition-proof'), 0),
+      'Could not isolate transition proofs');
+    Check(DeleteFileW(PWideChar(Absent)), 'Could not simulate removal by classic update');
+    WriteText(Foreign, 'foreign');
+    Check(CleanUninstallInventory(Store, Agent, Diagnostics), 'Product uninstall failed: ' + Diagnostics.Text);
+    Check(not FileExists(Target) and (ReadText(Foreign) = 'foreign'), 'Product uninstall touched foreign data');
+    Check(CleanUninstallInventory(Store, Agent, Diagnostics), 'Product uninstall resume failed');
+    WriteText(Target, 'replacement');
+    Check(not CleanUninstallInventory(Store, Agent, Diagnostics), 'Substitute was accepted');
+    Check(ReadText(Target) = 'replacement', 'Product uninstall touched replacement');
+    InventoryPath := Store + '\' + UnicodeString(BytesSHA256(UTF8Encode(UnicodeLowerCase(Agent)))) + '.json';
+    InventoryBytes := ReadText(InventoryPath);
+    ByteIndex := Pos('published.dll', InventoryBytes);
+    Check(ByteIndex > 0, 'Fixture inventory has no published path');
+    InventoryBytes[ByteIndex] := 'x';
+    WriteText(InventoryPath, InventoryBytes);
+    try
+      CleanUninstallInventory(Store, Agent, Diagnostics);
+      Check(False, 'Altered inventory was accepted');
+    except
+      on E: ETransitionBackup do
+        if Pos('digest mismatch', E.Message) = 0 then raise;
+    end;
+    Check(ReadText(Foreign) = 'foreign', 'Altered inventory touched foreign data');
+  finally
+    CloseHandle(Source);
+    Diagnostics.Free;
+    Entries.Free;
+    Plan.Free;
+  end;
+end;
+
+
 var
   Root, Service: UnicodeString;
   Mode: string;
@@ -1341,7 +2238,16 @@ begin
     begin
       Root := UnicodeString(ParamStr(2));
       Service := UnicodeString(ParamStr(3));
-      if Mode = 'setup-arguments' then TestSetupArguments
+      if Mode = 'n6c2d3-publication' then TestPublication(Root, Service)
+      else if Mode = 'n6c2d5b-inventory' then TestProductUninstallInventory(Root)
+      else if Mode = 'n6c2d5-uninstall' then TestInnoUninstallSlot(Root)
+      else if Mode = 'n6c2d4d-paths' then TestInnoContentRoutes(Root, True)
+      else if Mode = 'n6c2d4b-routes' then TestInnoContentRoutes(Root)
+      else if Mode = 'n6c2d6a-plan' then TestInnoContentRoutes(Root, True, True)
+      else if Mode = 'n6c2d6a-unicode' then TestSitePackagesTree(Root, True)
+      else if Mode = 'n6c2d4-tree' then TestSitePackagesTree(Root)
+      else if Mode = 'n6c2d-plan' then TestLocalRestorePlan(Root)
+      else if Mode = 'setup-arguments' then TestSetupArguments
       else if (Mode = 'm3a-ok') or (Mode = 'm3a-start-fail') then TestM3AFinalization(Root, Service, Mode = 'm3a-start-fail')
       else if Mode = 'l4-guards' then TestL4Guards
       else if Mode = 'l3-routing' then TestL3Routing

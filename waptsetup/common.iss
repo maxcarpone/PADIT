@@ -454,19 +454,6 @@ end;
 
 
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  case CurUninstallStep of
-
-    usPostUninstall:
-      RemoveInstallDir();
-
-  end;
-
-
-end;
-
-
 procedure DeinitializeUninstall();
 begin
 end;
@@ -518,6 +505,149 @@ begin
     CloseServiceHandle(Manager);
   end;
 end;
+
+#if edition == "waptagent" || edition == "waptsetup"
+const
+  ProductUninstallKey = 'SOFTWARE\PADIT.ProductUninstall';
+
+var
+  ProductCleanupRequired: Boolean;
+  ProductCleanupSucceeded: Boolean;
+  ProductCleanupRetired: Boolean;
+  ProductCleanupEngine: String;
+  ProductCleanupPin: String;
+
+function ProductOpenEngine(Path: String; Access, Share: Longword; Security: Longword;
+  Disposition, Flags, Template: Longword): Longword;
+  external 'CreateFileW@kernel32.dll stdcall';
+function ProductCloseEngine(Handle: Longword): Longword;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function RunProtectedCleanup(const Verb, AppPath: String): Boolean;
+var
+  Handle: Longword;
+  Code: Integer;
+begin
+  Result := False;
+  if not TransitionLocalPath(ProductCleanupEngine) then Exit;
+  { Lock the approved image against writes and replacement until Exec returns. }
+  Handle := ProductOpenEngine(ProductCleanupEngine, $80000000, 1, 0, 3, $00200000, 0);
+  if Handle = $FFFFFFFF then Exit;
+  try
+    if CompareText(GetSHA256OfFile(ProductCleanupEngine), ProductCleanupPin) <> 0 then Exit;
+    Code := -1;
+    Result := Exec(ProductCleanupEngine, Verb + ' "' + AppPath + '"',
+      ExtractFileDir(ProductCleanupEngine), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+    Log('PADIT product uninstall ' + Verb + ', result ' + IntToStr(Code));
+  finally
+    ProductCloseEngine(Handle);
+  end;
+end;
+
+function ProductPathDefinitelyAbsent(const Path: String): Boolean;
+var
+  Attr, Code: Longword;
+begin
+  Attr := TransitionFileAttributes(Path);
+  Code := DLLGetLastError;
+  Result := (Attr = $FFFFFFFF) and ((Code = 2) or (Code = 3));
+  if (Attr = $FFFFFFFF) and not Result then
+    Log('Cannot inspect product cleanup path ' + Path + ', Win32 ' + IntToStr(Code));
+end;
+
+function RecoverableProductReceipt(const AppPath, Marker, Receipt, Engine: String): Boolean;
+var
+  Name, Binding: String;
+  I: Integer;
+begin
+  Result := False;
+  if (Length(Receipt) <= 70) or (Pos('|', Receipt) <> 65) then Exit;
+  Binding := Copy(Receipt, 1, Length(Receipt) - 70);
+  if (Copy(Receipt, Length(Binding) + 1, 1) <> '|') or
+     (CompareText(Copy(Binding, 66, MaxInt), AppPath) <> 0) or
+     ((Marker <> '') and (CompareText(Binding, Marker) <> 0)) then Exit;
+  Name := Copy(Receipt, Length(Binding) + 2, MaxInt);
+  if Copy(Name, 65, 5) <> '.json' then Exit;
+  for I := 1 to 64 do
+    if Pos(Name[I], '0123456789abcdef') = 0 then Exit;
+  for I := 1 to 64 do
+    if Pos(Binding[I], '0123456789abcdef') = 0 then Exit;
+  Result := ProductPathDefinitelyAbsent(Engine) and
+    ProductPathDefinitelyAbsent(ExtractFileDir(Engine) + '\' + Name);
+end;
+
+function DeleteProductMarkerKey(Root: Longword; Key: String; View, Reserved: Longword): Longint;
+  external 'RegDeleteKeyExW@advapi32.dll stdcall';
+
+procedure RetireProductMetadata();
+var
+  Names: TArrayOfString;
+  I, Code: Integer;
+begin
+  if not RegGetValueNames(HKLM32, ProductUninstallKey, Names) then
+    RaiseException('PADIT could not inspect its finalization metadata.');
+  for I := 0 to GetArrayLength(Names) - 1 do
+    if (CompareText(Names[I], 'Engine') <> 0) and (CompareText(Names[I], 'Retired') <> 0) then
+      RaiseException('PADIT found foreign values in its finalization key.');
+  { A single nonrecursive Win32 delete retires both values or retains the receipt. }
+  Code := DeleteProductMarkerKey($80000002, ProductUninstallKey, $0200, 0);
+  if Code <> 0 then RaiseException('PADIT could not retire its finalization key. Win32 ' + IntToStr(Code));
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AppPath, Marker, ProductDirectory, Receipt: String;
+begin
+  AppPath := ExpandConstant('{app}');
+  case CurUninstallStep of
+    usUninstall:
+      begin
+        ProductCleanupRequired := RegKeyExists(HKLM32, ProductUninstallKey);
+        if not ProductCleanupRequired then Exit;
+        ProductCleanupEngine := ExpandConstant('{commonappdata}\PADIT\Uninstall\wapttransition.exe');
+        Marker := '';
+        RegQueryStringValue(HKLM32, ProductUninstallKey, 'Engine', Marker);
+        ProductCleanupRetired := RegQueryStringValue(HKLM32, ProductUninstallKey, 'Retired', Receipt) and
+          RecoverableProductReceipt(AppPath, Marker, Receipt, ProductCleanupEngine);
+        if ProductCleanupRetired then
+        begin
+          ProductCleanupSucceeded := True;
+          Exit;
+        end;
+        if not RegQueryStringValue(HKLM32, ProductUninstallKey, 'Engine', Marker) or
+           (Pos('|', Marker) <> 65) or
+           (CompareText(Copy(Marker, 66, MaxInt), AppPath) <> 0) then
+          RaiseException('PADIT uninstall metadata is invalid. No product cleanup was performed.');
+        ProductCleanupPin := Copy(Marker, 1, 64);
+        ProductCleanupSucceeded := RunProtectedCleanup('--clean-product-uninstall', AppPath);
+        if not ProductCleanupSucceeded then
+          RaiseException('PADIT cleanup is incomplete. Product evidence has been kept for retry.');
+      end;
+    usPostUninstall:
+      if not ProductCleanupRequired then RemoveInstallDir();
+    usDone:
+      if ProductCleanupSucceeded then
+      begin
+        if not ProductCleanupRetired then
+        begin
+          if not RunProtectedCleanup('--finish-product-uninstall', AppPath) then
+            RaiseException('PADIT product cleanup could not be finalized. Evidence has been kept.');
+          ProductDirectory := ExtractFileDir(ProductCleanupEngine);
+          if not DeleteFile(ProductCleanupEngine) then
+            RaiseException('PADIT could not remove its product cleanup engine.');
+          RemoveDir(ProductDirectory);
+        end;
+        RetireProductMetadata();
+      end;
+  end;
+end;
+
+#else
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then RemoveInstallDir();
+end;
+#endif
 
 function TransitionHttpsURL(const Value: String): Boolean;
 begin
@@ -662,6 +792,58 @@ begin
     (RuntimeCleanupApproved and (ExpandConstant('{param:TRANSITION|}') = '1') and ('{#edition}' = 'waptagent'));
 end;
 
+function TransitionContentMap(): String;
+begin
+  Result := ExpandConstant('{param:TRANSITION_CONTENT_MAP|}');
+end;
+
+function TransitionContentDirectory(const Entry: String): String;
+var
+  Divider: Integer;
+  Original, Path: String;
+begin
+  Divider := Pos('|', Entry);
+  if Divider <= 1 then RaiseException('Invalid transition content entry.');
+  Original := Copy(Entry, Divider + 1, MaxInt);
+  Result := ExpandConstant(Original);
+  if ClassicInstall() then Exit;
+  Path := GetIniString('destinations', Copy(Entry, 1, Divider - 1), '', TransitionContentMap());
+  if not TransitionLocalPath(Path) or not DirExists(Path) then
+    RaiseException('Missing or invalid prepared destination for transition content.');
+  Result := Path;
+end;
+
+function TransitionContentName(const Entry: String): String;
+var
+  Divider: Integer;
+  Original, Name: String;
+begin
+  Divider := Pos('|', Entry);
+  if Divider <= 1 then RaiseException('Invalid transition content name.');
+  Original := Copy(Entry, Divider + 1, MaxInt);
+  Result := Original;
+  if ClassicInstall() then Exit;
+  Name := GetIniString('names', Copy(Entry, 1, Divider - 1), '', TransitionContentMap());
+  if (Name = '') or (Name = '.') or (Name = '..') or (ExtractFileName(Name) <> Name) or
+     (Pos(':', Name) <> 0) or (Pos('/', Name) <> 0) or (Pos('\', Name) <> 0) then
+    RaiseException('Invalid prepared name for transition content.');
+  Result := Name;
+end;
+
+function TransitionPublishedTrust(const AppPath, PackagesDir: String): Boolean;
+var
+  HTTPSCA, PackageCA: String;
+begin
+  HTTPSCA := AppPath + '\padit-transition-https.cabundle';
+  PackageCA := PackagesDir + '\padit-transition-packages.pem';
+  Result := TransitionLocalPath(HTTPSCA) and FileExists(HTTPSCA) and
+    TransitionLocalPath(PackageCA) and FileExists(PackageCA) and
+    (CompareText(GetSHA256OfFile(HTTPSCA),
+      GetSHA256OfFile(ExpandConstant('{param:verify_cert|}'))) = 0) and
+    (CompareText(GetSHA256OfFile(PackageCA),
+      GetSHA256OfFile(ExpandConstant('{param:CopyPackagesTrustedCA|}'))) = 0);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   AppPath, ConfigPath, PackagesDir, WorkingDir, Application, Arguments: String;
@@ -698,9 +880,12 @@ begin
   if not TransitionHttpsURL(ExpandConstant('{param:wapt_server|}')) or
      not TransitionHttpsURL(ExpandConstant('{param:repo_url|}')) or
      not TransitionCA('verify_cert') or not TransitionCA('CopyPackagesTrustedCA') then Exit;
-  Result := 'A transition CA destination already exists.';
-  if (TransitionFileAttributes(AppPath + '\padit-transition-https.cabundle') <> $FFFFFFFF) or
-     (TransitionFileAttributes(PackagesDir + '\padit-transition-packages.pem') <> $FFFFFFFF) then Exit;
+  Result := 'The protected transition content map is missing or differs from the approved map.';
+  if not TransitionLocalPath(TransitionContentMap()) or not FileExists(TransitionContentMap()) or
+    (CompareText(GetSHA256OfFile(TransitionContentMap()),
+      ExpandConstant('{param:TRANSITION_CONTENT_SHA256|}')) <> 0) then Exit;
+  Result := 'The native transition CA files are missing or differ from the approved payload.';
+  if not TransitionPublishedTrust(AppPath, PackagesDir) then Exit;
 
 #ifdef vcredist
   Result := 'The required VC++ redistributable must be installed before transition.';
@@ -715,16 +900,15 @@ end;
 
 procedure ApplyTransitionConfig();
 var
-  ConfigPath, HTTPSCA, PackageCA: String;
+  ConfigPath, HTTPSCA: String;
 begin
   // Use the historical INI directly. All normal setup INI entries are disabled.
   if not TransitionWaptStopped() then RaiseException('WAPTService resumed during transition.');
   ConfigPath := ExpandConstant('{param:TRANSITION_INI|}');
   HTTPSCA := ExpandConstant('{app}\padit-transition-https.cabundle');
-  PackageCA := ExpandConstant('{param:TRANSITION_PACKAGES_DIR|}') + '\padit-transition-packages.pem';
-  if not FileCopy(ExpandConstant('{param:verify_cert|}'), HTTPSCA, True) or
-     not FileCopy(ExpandConstant('{param:CopyPackagesTrustedCA|}'), PackageCA, True) then
-    RaiseException('Cannot write transition CA files.');
+  if not TransitionCA('verify_cert') or not TransitionCA('CopyPackagesTrustedCA') or
+     not TransitionPublishedTrust(ExpandConstant('{app}'), ExpandConstant('{param:TRANSITION_PACKAGES_DIR|}')) then
+    RaiseException('Published transition CA files failed revalidation.');
   if not SetIniString('global', 'verify_cert', HTTPSCA, ConfigPath) or
      not SetIniString('global', 'wapt_server', ExpandConstant('{param:wapt_server|}'), ConfigPath) or
      not SetIniString('global', 'repo_url', ExpandConstant('{param:repo_url|}'), ConfigPath) then

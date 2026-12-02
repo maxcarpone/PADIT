@@ -386,6 +386,10 @@ def _approval_for_locked_package(wapt, entry, package_dir, signer_for, images, r
             metadata.get('deployable') is not False or not isinstance(hashes, dict) or
             hashes.get('signer-policy.json') != hashlib.sha256(policy_bytes).hexdigest()):
         raise RuntimeError('Transition manifest does not authenticate the signer policy')
+    if 'agent-inventory.json' in hashes:
+        inventory = read('agent-inventory.json', 4 * 1024 * 1024)
+        if hashlib.sha256(inventory).hexdigest() != hashes['agent-inventory.json']:
+            raise RuntimeError('Agent inventory differs from the authenticated manifest')
     policy = json.loads(policy_bytes, object_pairs_hook=_strict_policy_object)
     roles = {'engine_sha256': 'patchs/wapttransition.exe', 'installer_sha256': 'waptagent.exe'}
     if not isinstance(policy, dict):

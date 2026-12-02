@@ -106,6 +106,13 @@ class TransitionPackageTest(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         shutil.copytree(os.path.join(root, 'templates'), os.path.join(self.root, 'templates'))
         self.agent = self.write('fixture.exe', 'inert installer fixture')
+        self.inventory = dict(schema_version=3, effects=[dict(section='files', mode='both',
+                              files=[r'{app}\\wapt-get.exe'])], dynamic=['fixture'])
+        self.inventory_envelope = dict(schema_version=1, agent_version='1.8.3.7759',
+                                       agent_sha256=hashlib.sha256('inert installer fixture').hexdigest(),
+                                       inventory=self.inventory)
+        self.inventory_file = self.write('fixture.exe.inventory.json',
+                                         waptdevutils._inventory_json(self.inventory_envelope))
         self.write('wapttransition.exe', 'inert engine fixture')
         cert_path = self.write('test.pem', self.cert.as_pem() + self.key.as_pem())
         self.repo = OfflineRepository()
@@ -139,7 +146,8 @@ class TransitionPackageTest(unittest.TestCase):
         self.assertEqual(os.path.basename(path), 'waptagent.exe')
         with open(path, 'rb') as source:
             self.assertEqual(source.read(), 'inert installer fixture')
-        return {'FileVersion': '1.8.3.7759'}
+        return {'FileVersion': '1.8.3.7759',
+                'OriginalFilename': waptdevutils._inventory_pe_reference(self.inventory)}
 
     def build(self, **options):
         arguments = dict(self.arguments, **options)
@@ -324,7 +332,7 @@ class TransitionPackageTest(unittest.TestCase):
             self.assertEqual(transition['schema_version'], 2)
             self.assertEqual(set(transition['components_sha256']), {
                 'waptagent.exe', 'waptagent.sha256', 'patchs/wapttransition.exe',
-                'padit_transition_confirmation.py', 'certificates/https.pem', 'certificates/packages.pem', 'signer-policy.json', 'setup.py'})
+                'padit_transition_confirmation.py', 'certificates/https.pem', 'certificates/packages.pem', 'signer-policy.json', 'setup.py', 'agent-inventory.json'})
             for name, digest in transition['components_sha256'].items():
                 self.assertEqual(hashlib.sha256(package.read(name)).hexdigest(), digest)
             namespace = {}
@@ -1260,6 +1268,206 @@ class TransitionPackageTest(unittest.TestCase):
         code, out = invoke(['relay', root, db_path])
         self.assertEqual(code, 0, out)
         self.assertIn('PASS relay', out)
+
+    def test_signed_inventory_manifest_fixture(self):
+        result = self.build()
+        entry = PackageEntry()
+        entry.load_control_from_wapt(result['localpath'])
+        entry.unzip_package(target_dir=os.path.join(self.root, 'inventory-verified'), cabundle=self.cert)
+        with zipfile.ZipFile(result['localpath']) as package:
+            raw = package.read('agent-inventory.json')
+            manifest = json.loads(package.read('transition.json'))
+            self.assertEqual(raw, waptdevutils._inventory_json(self.inventory_envelope))
+            self.assertEqual(manifest['components_sha256']['agent-inventory.json'],
+                             hashlib.sha256(raw).hexdigest())
+            self.assertEqual(manifest['agent_sha256'], self.inventory_envelope['agent_sha256'])
+
+    def test_signed_inventory_rejects_missing_altered_and_other_agent(self):
+        os.unlink(self.inventory_file)
+        with self.assertRaisesRegexp(ValueError, 'inventory is required'):
+            self.build()
+        other = dict(self.inventory_envelope, agent_sha256='0' * 64)
+        self.write('fixture.exe.inventory.json', waptdevutils._inventory_json(other))
+        with self.assertRaisesRegexp(ValueError, 'does not match'):
+            self.build()
+        altered = dict(self.inventory_envelope, inventory=dict(self.inventory, dynamic=['different']))
+        self.write('fixture.exe.inventory.json', waptdevutils._inventory_json(altered))
+        with self.assertRaisesRegexp(ValueError, 'signed PE reference'):
+            self.build()
+        self.assertEqual(os.listdir(self.output), [])
+
+    def test_inventory_compile_holds_source_and_ancestor_locks(self):
+        import subprocess
+        source = os.path.join(self.root, 'payload', 'agent.dll')
+        os.makedirs(os.path.dirname(source))
+        self.write('payload/agent.dll', 'approved bytes')
+        recipe = os.path.join(self.root, 'agent.iss')
+        frozen = os.path.join(self.root, 'frozen.iss')
+        agent = os.path.join(self.root, 'agent.exe')
+        original_prepare = waptdevutils._prepare_agent_inventory
+        original_compile = subprocess.check_call
+        runs = []
+
+        def prepare(compiler, input_recipe, output_recipe, output_agent, pin):
+            pin(source)
+            self.assertEqual(open(source, 'rb').read(), 'approved bytes')
+            self.write('frozen.iss', 'fixture recipe')
+            return '{}'
+
+        def compile_fixture(command):
+            runs.append(command)
+            self.assertFalse(os.path.exists(agent + '.inventory-pending.json'))
+            self.assertEqual(command[1], frozen)
+            with self.assertRaises(IOError):
+                with open(source, 'r+b') as writable:
+                    writable.write('changed')
+            with self.assertRaises(OSError):
+                os.rename(source, source + '.replaced')
+            with self.assertRaises(OSError):
+                os.rename(os.path.dirname(source), os.path.dirname(source) + '.replaced')
+            with open(source, 'rb') as readable:
+                self.assertEqual(readable.read(), 'approved bytes')
+
+        try:
+            waptdevutils._prepare_agent_inventory = prepare
+            subprocess.check_call = compile_fixture
+            waptdevutils._compile_agent_inventory('fixture ISCC', recipe, frozen, agent)
+        finally:
+            waptdevutils._prepare_agent_inventory = original_prepare
+            subprocess.check_call = original_compile
+        self.assertEqual(len(runs), 1)
+        self.assertTrue(os.path.isfile(agent + '.inventory-pending.json'))
+        os.rename(source, source + '.released')
+        os.rename(source + '.released', source)
+        os.unlink(agent + '.inventory-pending.json')
+        runs = []
+        try:
+            waptdevutils._prepare_agent_inventory = prepare
+            subprocess.check_call = lambda command: runs.append(command)
+            with open(source, 'r+b'):
+                waptdevutils._compile_agent_inventory('fixture ISCC', recipe, frozen, agent)
+        finally:
+            waptdevutils._prepare_agent_inventory = original_prepare
+            subprocess.check_call = original_compile
+        self.assertEqual(runs, [['fixture ISCC', recipe]])
+        self.assertFalse(os.path.exists(agent + '.inventory-pending.json'))
+
+    def test_frozen_agent_inventory_entries(self):
+        product = os.path.join(self.root, 'inputs')
+        os.makedirs(os.path.join(product, 'empty'))
+        os.makedirs(os.path.join(product, 'nested'))
+        self.write('inputs/root.dll', 'fixture')
+        self.write('inputs/nested/plugin.dll', 'fixture')
+        self.write('inputs/nested/skip.dll', 'fixture')
+        recipe = r'''
+[Setup]
+AppId=WAPT
+CloseApplications=Yes
+RestartApplications=No
+RestartIfNeededByRun=False
+ChangesEnvironment=True
+OutputBaseFilename=waptagent
+PrivilegesRequired=admin
+[Files]
+Source: "inputs\*.dll"; DestDir: "{app}\DLLs"; Excludes: "skip.dll"; Flags: recursesubdirs createallsubdirs
+Source: "inputs\root.dll"; DestDir: "{app}"; DestName: "bootstrap.dll"; Check: ClassicInstall()
+Source: "inputs\root.dll"; DestDir: "{app}"; DestName: "transition.dll"; Check: TransitionMode()
+Source: "inputs\optional.dll"; DestDir: "{app}"; Flags: skipifsourcedoesntexist
+[Dirs]
+Name: "{app}\private"
+[InstallDelete]
+Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
+[Code]
+'''
+        original = waptdevutils._INVENTORY_CODE_SHA256
+        try:
+            waptdevutils._INVENTORY_CODE_SHA256 = waptdevutils._inventory_code_digest([])
+            frozen = []
+            result = waptdevutils._describe_agent_recipe(recipe, self.root, frozen)
+            self.write('inputs/nested/late.dll', 'appears after expansion')
+            effective = '\n'.join(frozen)
+            self.assertNotIn('late.dll', effective)
+            self.assertNotIn('*.dll', effective)
+            self.assertNotIn('skip.dll', effective)
+            self.assertNotIn('optional.dll', effective)
+            self.assertTrue(result['effects'][3]['absent'])
+            with self.assertRaisesRegexp(ValueError, 'Unsafe Inno inventory destination'):
+                waptdevutils._describe_agent_recipe(recipe.replace('transition.dll', 'BOOTST~1.DLL'),
+                                                    self.root, [])
+            self.assertIn('TransitionContentName|', effective)
+            self.assertIn('destname: "bootstrap.dll"', effective)
+            self.assertIn('|transition.dll}', effective)
+            self.assertIn('check: "ClassicInstall()"', effective)
+            self.assertIn('check: "TransitionMode()"', effective)
+            self.assertIn(r'name: "{app}\DLLs\empty"', effective)
+            with self.assertRaisesRegexp(ValueError, 'Required Inno source'):
+                waptdevutils._describe_agent_recipe(recipe.replace('skipifsourcedoesntexist', 'ignoreversion'),
+                                                    self.root, [])
+            with self.assertRaisesRegexp(ValueError, 'Uncovered Inno file effect'):
+                waptdevutils._describe_agent_recipe(recipe.replace('Check: ClassicInstall()',
+                    'Check: ClassicInstall() and X or True'), self.root, [])
+            with self.assertRaisesRegexp(ValueError, 'Conflicting Inno file destinations'):
+                waptdevutils._describe_agent_recipe(recipe.replace('transition.dll', 'BOOTSTRAP.DLL'),
+                                                    self.root, [])
+            self.assertEqual(result['effects'][0]['files'],
+                             [r'{app}\DLLs\nested\plugin.dll', r'{app}\DLLs\root.dll'])
+            self.assertIn(r'{app}\DLLs\empty', result['effects'][0]['directories'])
+            self.assertEqual(result['effects'][1]['files'], [r'{app}\bootstrap.dll'])
+            self.assertEqual(result['effects'][1]['mode'], 'classic')
+            self.assertEqual(result['effects'][2]['mode'], 'transition')
+            self.assertIn('{param:TRANSITION_INI}', ' '.join(result['dynamic']))
+            with self.assertRaisesRegexp(ValueError, 'Unreviewed Inno code'):
+                waptdevutils._describe_agent_recipe(recipe + 'procedure new_effect;', self.root)
+            with self.assertRaisesRegexp(ValueError, 'Uncovered Inno file effect'):
+                waptdevutils._describe_agent_recipe(recipe.replace('Flags: recursesubdirs',
+                                                                  'Flags: regserver recursesubdirs'), self.root)
+        finally:
+            waptdevutils._INVENTORY_CODE_SHA256 = original
+
+    def test_inventory_normalization_excludes_transition_code(self):
+        before = ["function PrepareToInstall(var NeedsRestart: Boolean): String;",
+                  "begin", "result := '';", "end;"]
+        after = before[:]
+        after[2] = "result := 'refuse';"
+        self.assertNotEqual(waptdevutils._inventory_code_digest(before),
+                            waptdevutils._inventory_code_digest(after))
+        before[0] = "function GetRepoURL(Param:String):String;"
+        after[0] = before[0]
+        self.assertEqual(waptdevutils._inventory_code_digest(before),
+                         waptdevutils._inventory_code_digest(after))
+
+    def test_inventory_cache_and_upgrade_package_transfer(self):
+        original = os.environ.get('LOCALAPPDATA')
+        if original is None:
+            self.addCleanup(os.environ.pop, 'LOCALAPPDATA', None)
+        else:
+            self.addCleanup(os.environ.__setitem__, 'LOCALAPPDATA', original)
+        os.environ['LOCALAPPDATA'] = os.path.join(self.root, 'console-a')
+        raw = waptdevutils._inventory_json(self.inventory_envelope)
+        digest = self.inventory_envelope['agent_sha256']
+        properties = dict(FileVersion=self.inventory_envelope['agent_version'],
+                          OriginalFilename=waptdevutils._inventory_pe_reference(self.inventory))
+        waptdevutils._retain_agent_inventory(digest, raw)
+        self.assertEqual(os.listdir(waptdevutils._agent_inventory_store(digest)),
+                         ['waptagent.exe.inventory.json'])
+        os.unlink(self.inventory_file)
+        self.assertEqual(waptdevutils._read_agent_inventory(self.agent, properties, digest), raw)
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        sources = os.path.join(self.root, 'transfer-upgrade')
+        shutil.copytree(os.path.join(root, 'waptupgrade'), sources)
+        shutil.copyfile(self.agent, os.path.join(sources, 'waptagent.exe'))
+        with open(os.path.join(sources, 'waptagent.exe.inventory.json'), 'wb') as stream:
+            stream.write(raw)
+        self.write('waptdeploy.exe', 'inert upgrade engine')
+        waptdevutils.get_file_properties = lambda path: {'FileVersion': '1.8.3.7759'}
+        waptdevutils.build_waptupgrade_package(self.console, self.repo, sources_directory=sources,
+            target_directory=self.output, key_password='key-password-test',
+            wapt_server_user='fixture-admin', wapt_server_passwd='fixture-password')
+        os.environ['LOCALAPPDATA'] = os.path.join(self.root, 'console-b')
+        received = os.path.join(self.root, 'verified-upload', 'waptagent.exe')
+        self.assertTrue(os.path.isfile(received))
+        self.assertEqual(waptdevutils._read_agent_inventory(received, properties, digest), raw)
 
     def test_normal_edit_and_build_handle_development_files(self):
         result = self.build(source_server_url='https://[2001:db8::1]:8443/wapt')

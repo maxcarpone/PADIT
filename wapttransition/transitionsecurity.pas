@@ -20,6 +20,8 @@ function ParseTransitionSignerPolicy(Stream: TStream): TTransitionSignerPolicy;
 function LoadTransitionSignerPolicy(const ProtectedRoot: UnicodeString): TTransitionSignerPolicy;
 procedure RequireAuthorizedSigner(const Observed, Expected: string);
 function FileSHA256(FileHandle: THandle): string;
+function BytesSHA256(const Bytes: RawByteString): string;
+function IsSHA256(const Value: string): Boolean;
 procedure CheckInstallerHash(FileHandle: THandle; const ManifestHash, Sidecar: RawByteString);
 procedure CheckAuthenticode(const Path: UnicodeString; FileHandle: THandle;
   const ExpectedSignerSHA256: string);
@@ -112,13 +114,12 @@ begin
     'Cannot open transient Windows crypto provider');
 end;
 
-function FileSHA256(FileHandle: THandle): string;
+function StreamSHA256(Stream: TStream): string;
 var
   Crypto: HCRYPTPROV;
   Hash: HCRYPTHASH;
   Buffer: array[0..65535] of Byte;
   Digest: array[0..31] of Byte;
-  Stream: THandleStream;
   Count: Integer;
   Size: DWORD;
 begin
@@ -127,18 +128,13 @@ begin
     Hash := 0;
     Require(CryptCreateHash(Crypto, Sha256Alg, 0, 0, Hash), 'Cannot initialize SHA256');
     try
-      Stream := THandleStream.Create(FileHandle);
-      try
-        Stream.Position := 0;
+      Stream.Position := 0;
         repeat
           Count := Stream.Read(Buffer, SizeOf(Buffer));
           Require(Count >= 0, 'Cannot read installer for SHA256');
           if Count > 0 then
             Require(CryptHashData(Hash, @Buffer[0], Count, 0), 'Cannot calculate installer SHA256');
         until Count = 0;
-      finally
-        Stream.Free;
-      end;
       Size := SizeOf(Digest);
       Require(CryptGetHashParam(Hash, HP_HASHVAL, @Digest[0], Size, 0) and
         (Size = SizeOf(Digest)), 'Cannot read installer SHA256');
@@ -148,6 +144,31 @@ begin
     end;
   finally
     CryptReleaseContext(Crypto, 0);
+  end;
+end;
+
+function FileSHA256(FileHandle: THandle): string;
+var
+  Stream: THandleStream;
+begin
+  Stream := THandleStream.Create(FileHandle);
+  try
+    Result := StreamSHA256(Stream);
+  finally
+    Stream.Free;
+  end;
+end;
+
+function BytesSHA256(const Bytes: RawByteString): string;
+var
+  Stream: TMemoryStream;
+begin
+  Stream := TMemoryStream.Create;
+  try
+    if Bytes <> '' then Stream.WriteBuffer(Bytes[1], Length(Bytes));
+    Result := StreamSHA256(Stream);
+  finally
+    Stream.Free;
   end;
 end;
 
