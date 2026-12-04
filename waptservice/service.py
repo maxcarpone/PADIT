@@ -22,6 +22,7 @@
 from __future__ import absolute_import
 
 import os
+import subprocess
 import sys
 import time
 
@@ -1643,6 +1644,7 @@ class WaptTaskManager(threading.Thread):
         self.config_filename = config_filename
 
         self.last_update_server_date = None
+        self.last_migration_update = None
 
         self.last_upgrade = None
         self.last_update = None
@@ -1773,6 +1775,17 @@ class WaptTaskManager(threading.Thread):
     def check_scheduled_tasks(self):
         """Add update/upgrade tasks if elapsed time since last update/upgrade is over"""
         self.logger.debug(u'Check scheduled tasks')
+
+        try:
+            self.wapt.finalize_migration()
+        except (OSError, subprocess.CalledProcessError, common.pywintypes.error) as error:
+            self.logger.warning('Could not finalize PADIT migration: %s', error)
+        migration = self.wapt.migration_id(active_only=True)
+        now = datetime.datetime.now()
+        if (migration and self.wapt.read_param('padit_migration_inventory') != migration and
+                (self.last_migration_update is None or now - self.last_migration_update >= datetime.timedelta(minutes=1))):
+            self.add_task(WaptUpdateServerStatus(created_by='SCHEDULER'))
+            self.last_migration_update = now
 
         if datetime.datetime.now() - self.start_time >= datetime.timedelta(days=1):
             self.start_time = datetime.datetime.now()

@@ -11,7 +11,7 @@ type
   ESecurityPrecheck = class(Exception);
   TTransitionSignerPolicy = record
     InstallerSignerSHA256, EngineSignerSHA256: string;
-    IsolatedInstaller: Boolean;
+    IsolatedInstaller, PinnedEngine: Boolean;
   end;
 
 const IsolatedInstallerDER = 'certificates/authenticode-installer.der';
@@ -200,10 +200,14 @@ begin
       Require(Data is TJSONObject, 'Invalid PADIT signer policy format');
       Policy := TJSONObject(Data);
       Result.IsolatedInstaller := Policy.Count <> 2;
+      Result.PinnedEngine := Policy.Find('engine_trust') <> nil;
+      if Result.PinnedEngine then
+        Require((Policy.Find('engine_trust', jtString) <> nil) and
+          (Policy.Strings['engine_trust'] = 'wapt-pinned-signer'), 'Unsupported engine signer policy');
       Require((Policy.Find('engine_sha256', jtString) <> nil) and
         (Policy.Find('installer_sha256', jtString) <> nil), 'Invalid PADIT signer policy fields');
       if Result.IsolatedInstaller then
-        Require((Policy.Count = 5) and (Policy.Find('schema_version', jtNumber) <> nil) and
+        Require((Policy.Count = 5 + Ord(Result.PinnedEngine)) and (Policy.Find('schema_version', jtNumber) <> nil) and
           (Policy.Find('schema_version').AsJSON = '2') and
           (Policy.Find('installer_trust', jtString) <> nil) and
           (Policy.Strings['installer_trust'] = 'isolated-self-signed') and
@@ -273,7 +277,8 @@ begin
   Data.ProviderFlags := $80 or $1000 or $2000;
   Status := WinVerifyTrust(INVALID_HANDLE_VALUE, GenericVerify, @Data);
   try
-    Require(Status = 0, 'Authenticode verification failed (0x' + IntToHex(DWORD(Status), 8) + ')');
+    Require(Status = 0, 'Authenticode verification failed for ' + UTF8Encode(ExtractFileName(Path)) +
+      ' (WinTrust 0x' + IntToHex(DWORD(Status), 8) + ')');
     Provider := ProviderData(Data.StateData);
     Require(Provider <> nil, 'Authenticode signer data missing');
     Signer := ProviderSigner(Provider, 0, False, 0);

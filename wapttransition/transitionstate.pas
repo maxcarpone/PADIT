@@ -13,7 +13,7 @@ type
     tsCompleted, tsRollingBack, tsRolledBack, tsRecoveryRequired, tsAborted);
 
   TLocalResumeAction = (lraPrecheck, lraBackup, lraAbandonBackup, lraInstall,
-    lraAwaitConfirmation, lraRollback, lraRecovery);
+    lraActivate, lraRollback, lraRecovery);
   TRelayEntryAction = (reaClaim, reaResume, reaCleanup, reaRecovery);
 
   TFixtureBackupCheckpoint = procedure(const BackupRoot: UnicodeString);
@@ -36,19 +36,12 @@ type
     procedure Log(const MessageText: string);
     function TryLog(const MessageText: string): Boolean;
     function InstallerPending: Boolean;
-    function PrepareRemoteOperation(Data: TJSONObject; const ReceiptPath: UnicodeString;
-      ConfirmInventory: Boolean): UnicodeString;
-    function ProcessApprovedConfirmation(ConfirmInventory: Boolean): Boolean;
-    function FinishConfirmedTransition: Boolean;
-    procedure PersistApprovedReceipt(Data, Attempt: TJSONObject; const ReceiptPath: UnicodeString;
-      ConfirmInventory: Boolean);
-    function CommitVerifiedActivation: Boolean;
     procedure RequireStagedRelayImage;
     function InstallApprovedPayload(Timeout: DWORD;
       const RestoreScope, InstalledFiles: TBackupPaths): Boolean;
     function AbandonInterruptedBackup(const ServiceName: UnicodeString; FixtureProcess: THandle = 0): Boolean;
     function RestoreSettledTransition(const RestoreScope, InstalledFiles: TBackupPaths;
-      const IsolatedService: UnicodeString): Boolean;
+      const IsolatedService: UnicodeString; ExplicitRecovery: Boolean = False): Boolean;
     function Load(const Path: UnicodeString = ''): TJSONObject;
     function HistoricalSnapshotDigest: string;
     procedure CheckClaimedRelayPrecheck(Data: TJSONObject);
@@ -61,9 +54,9 @@ type
     function FinishSettledInstaller: Boolean;
     procedure CommitSettledInstaller(Rollback: Boolean);
     procedure CompleteLocalVerification;
+    function ActivateInstalledTransition: Boolean;
     function CommitState(Next: TTransitionState; const Diagnostic: string = '';
-      const BackupDigest: string = ''; InitialServiceState: DWORD = 0;
-      const InventoryDigest: string = ''): Boolean;
+      const BackupDigest: string = ''; InitialServiceState: DWORD = 0): Boolean;
   public
     constructor Create(const Root: UnicodeString = ''; LockWaitMS: DWORD = 0);
     destructor Destroy; override;
@@ -89,11 +82,6 @@ type
       const Metadata: TLocalMetadata; const RestoreScope, InstalledFiles: TBackupPaths;
       RejectPrecheck: Boolean = False; AfterBackup: TFixtureBackupCheckpoint = nil): Boolean;
     function RunFullPrecheck(const Policy: TTransitionSignerPolicy): Boolean;
-    {$IFDEF M4A_FIXTURE}
-    function PrepareFixtureRemoteOperation: UnicodeString;
-    {$ENDIF}
-    function ConsumeFixtureRemoteReceipt: Boolean;
-    function FinishFixtureActivation(const Service: UnicodeString; Port: Integer): Boolean;
     function ConfirmFixture(const Service: UnicodeString; const ServerURL, UUID, Version,
       ExpectedDigest, ReceivedDigest: string): Boolean;
     // No CLI invokes backup in 2C.1. Isolated execution accepts only a
@@ -123,6 +111,7 @@ type
     function PrepareAuthenticatedPayload(const SourceDir: UnicodeString;
       const Snapshot, ManifestDigest: UTF8String): string;
     procedure ReopenPreparation(const TransitionID: string);
+    procedure FinalizeTransition(const TransitionID: string);
     procedure AbandonPreparation(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil);
     procedure PrepareFixtureHandoff(const SourceDir: UnicodeString; const Snapshot, ManifestDigest: UTF8String);
     // The fixture owns the returned exclusive admission handle until it finishes.
@@ -137,12 +126,13 @@ function ClassifyRelayEntry(State: TTransitionState; Claimed, InstallPending: Bo
 function CanAdvance(Current, Next: TTransitionState): Boolean;
 
 function IsSafeServerURL(const Value: string): Boolean;
+procedure LogTransitionException(const MessageText: string);
 
 implementation
 
 uses
   Classes, DateUtils, URIParser, jsonparser, jsonscanner, IniFiles, transitionprecheck,
-  transitionrestore, transitionbackupwindows, transitioninstall, transitionhandoff;
+  transitionrestore, transitionbackupwindows, transitioninstall, transitionhandoff, WinDirs;
 
 const
   SchemaVersion = 1;
@@ -160,10 +150,10 @@ const
     [tsInstalling, tsAborted, tsRecoveryRequired],          // BACKUP_VERIFIED
     [tsVerifying, tsRollingBack, tsRecoveryRequired],       // INSTALLING
     [tsCompleted, tsRollingBack, tsRecoveryRequired],       // VERIFYING
-    [],                                                     // COMPLETED
+    [tsRollingBack],                                       // COMPLETED
     [tsRolledBack, tsRecoveryRequired],                     // ROLLING_BACK
     [],                                                     // ROLLED_BACK
-    [],                                                     // RECOVERY_REQUIRED
+    [tsRollingBack],                                       // RECOVERY_REQUIRED
     []);                                                    // ABORTED
 
 function ClassifyLocalResume(State: TTransitionState; InstallPending, RequestRollback: Boolean): TLocalResumeAction;
@@ -179,8 +169,10 @@ begin
     tsInstalling, tsRecoveryRequired: Result := lraRecovery;
     tsVerifying:
       if RequestRollback then Result := lraRollback
-      else Result := lraAwaitConfirmation;
+      else Result := lraActivate;
     tsRollingBack: Result := lraRollback;
+    tsCompleted: if RequestRollback then Result := lraRollback else
+      raise ETransitionState.Create('State is not eligible for local resume');
   else
     raise ETransitionState.Create('State is not eligible for local resume');
   end;
@@ -236,13 +228,6 @@ var
 begin
   Result := (Length(Value) = 24) and TryISO8601ToDate(Value, Time, True) and
     (DateToISO8601(Time, True) = Value);
-end;
-
-function IsRemoteConfirmationUtc(const Value: string): Boolean;
-begin
-  if (Length(Value) = 20) and (Value[20] = 'Z') then
-    Result := IsUtc(Copy(Value, 1, 19) + '.000Z')
-  else Result := IsUtc(Value);
 end;
 
 function NewId: string;
@@ -358,9 +343,7 @@ var
   Current, Previous: TTransitionState;
   CreatedAt, UpdatedAt, Identifier: string;
   Id: TGUID;
-  Backup, Confirmation, Enrollment, Remote: TJSONObject;
-  Nonce: string;
-  EnrollmentExpiry: Int64;
+  Backup: TJSONObject;
 begin
   if Field(Data, 'schema_version', jtNumber).AsJSON <> IntToStr(SchemaVersion) then
     raise ETransitionState.Create('Unsupported state schema version');
@@ -376,48 +359,17 @@ begin
     if (Data.Find('payload_sha256') = nil) or
       not IsConfirmationDigest(Field(Data, 'historical_sha256', jtString).AsString) then
       raise ETransitionState.Create('Invalid approved historical snapshot digest');
+  if Data.Find('finalizing') <> nil then
+    if (Current <> tsCompleted) or not Field(Data, 'finalizing', jtBoolean).AsBoolean then
+      raise ETransitionState.Create('Invalid completion cleanup intent');
   if Data.Find('preparation_archiving') <> nil then
-    if (Current <> tsPrecheck) or (Data.Find('enrollment') <> nil) or
+    if (Current <> tsPrecheck) or
       ((Data.Find('historical_sha256') = nil) <> (Data.Find('relay_claimed') = nil)) or
       not Field(Data, 'preparation_archiving', jtBoolean).AsBoolean then
       raise ETransitionState.Create('Invalid preparation archival intent');
   if Data.Find('relay_claimed') <> nil then
     if (Data.Find('payload_sha256') = nil) or not Field(Data, 'relay_claimed', jtBoolean).AsBoolean then
       raise ETransitionState.Create('Invalid historical relay claim');
-  if Data.Find('enrollment') <> nil then
-  begin
-    Enrollment := TJSONObject(Field(Data, 'enrollment', jtObject));
-    if (Field(Enrollment, 'status', jtString).AsString = 'pending') or (Enrollment.Strings['status'] = 'expired') then
-    begin
-      if Enrollment.Count <> 1 then raise ETransitionState.Create('Invalid pending enrollment');
-    end
-    else if (Field(Enrollment, 'status', jtString).AsString <> 'provisional') or
-      (Enrollment.Count <> 2) or
-      not TryStrToInt64(Field(Enrollment, 'expires_at', jtNumber).AsJSON, EnrollmentExpiry) or
-      (EnrollmentExpiry <= 0) then
-      raise ETransitionState.Create('Invalid persisted provisional enrollment');
-  end;
-  if Data.Find('remote_confirmation') <> nil then
-  begin
-    if (Data.Find('enrollment', jtObject) = nil) or
-       (Data.Objects['enrollment'].Strings['status'] <> 'provisional') then
-      raise ETransitionState.Create('Remote confirmation requires provisional enrollment');
-    Remote := TJSONObject(Field(Data, 'remote_confirmation', jtObject));
-    if (Field(Remote, 'status', jtString).AsString = 'pending') or (Remote.Strings['status'] = 'expired') then
-    begin
-      if Remote.Count <> 1 then raise ETransitionState.Create('Invalid pending remote confirmation');
-    end
-    else
-    begin
-      Nonce := Field(Remote, 'nonce', jtString).AsString;
-      if (Remote.Count <> 5) or (Remote.Strings['status'] <> 'verified') or
-         not IsConfirmationDigest(Nonce + Nonce) or
-         not IsConfirmationDigest(Field(Remote, 'host_info_sha256', jtString).AsString) or
-         not IsConfirmationDigest(Field(Remote, 'wapt_status_sha256', jtString).AsString) or
-         not IsRemoteConfirmationUtc(Field(Remote, 'confirmed_at', jtString).AsString) then
-        raise ETransitionState.Create('Invalid persisted remote inventory confirmation');
-    end;
-  end;
   if (Data.Find('restore_plan_sha256') <> nil) and
     (not IsConfirmationDigest(Field(Data, 'restore_plan_sha256', jtString).AsString) or
      (Data.Find('payload_sha256') = nil) or
@@ -437,17 +389,10 @@ begin
     ((Data.Find('installer_success_plan') = nil) or
      (Field(Data, 'local_install_verified', jtString).AsString <> Data.Strings['installer_success_plan'])) then
     raise ETransitionState.Create('Invalid durable local installation verification');
-  if Data.Count <> 11 + Ord(Data.Find('installer_failure_plan') <> nil) + Ord(Data.Find('local_install_verified') <> nil) + Ord(Data.Find('installer_success_plan') <> nil) + Ord(Data.Find('restore_plan_sha256') <> nil) + Ord(Current = tsCompleted) + Ord(Data.Find('payload_sha256') <> nil) +
-    Ord(Data.Find('relay_claimed') <> nil) + Ord(Data.Find('enrollment') <> nil) + Ord(Data.Find('remote_confirmation') <> nil) +
+  if Data.Count <> 11 + Ord(Data.Find('installer_failure_plan') <> nil) + Ord(Data.Find('local_install_verified') <> nil) + Ord(Data.Find('installer_success_plan') <> nil) + Ord(Data.Find('restore_plan_sha256') <> nil) + Ord(Data.Find('payload_sha256') <> nil) +
+    Ord(Data.Find('relay_claimed') <> nil) +
     Ord(Data.Find('historical_sha256') <> nil) + Ord(Data.Find('preparation_archiving') <> nil) then
     raise ETransitionState.Create('Unexpected fields in state document');
-  if Current = tsCompleted then
-  begin
-    Confirmation := TJSONObject(Field(Data, 'confirmation', jtObject));
-    if (Confirmation.Count <> 2) or not IsConfirmationDigest(Field(Confirmation, 'inventory_sha256', jtString).AsString)
-      or not IsUtc(Field(Confirmation, 'confirmed_at', jtString).AsString) then
-      raise ETransitionState.Create('Invalid migration confirmation');
-  end;
   if Current = tsPrecheck then
     Field(Data, 'previous_state', jtNull)
   else
@@ -519,7 +464,7 @@ begin
     FLock := OpenStorageFile(FRoot + 'transition.lock', GENERIC_WRITE, 0, OPEN_ALWAYS);
     if FLock <> INVALID_HANDLE_VALUE then Break;
     ErrorCode := GetLastError;
-    if ErrorCode <> ERROR_SHARING_VIOLATION then RaiseLastOSError(ErrorCode);
+    if ErrorCode <> ERROR_SHARING_VIOLATION then RaiseNTFSError(FRoot + 'transition.lock', 'open transition lock');
     if LockWaitMS = 0 then raise ETransitionState.Create('Another process holds the transition lock');
     Elapsed := GetTickCount64 - Started;
     if Elapsed >= LockWaitMS then
@@ -530,7 +475,6 @@ begin
   SecureDirectory(FRoot + 'logs');
   SecureDirectory(FRoot + 'backup');
   SecureDirectory(FRoot + 'staging');
-  CheckStorageTree(FRoot + 'logs');
   CheckStorageTree(FRoot + 'backup');
   CheckStorageTree(FRoot + 'staging');
 end;
@@ -556,26 +500,53 @@ begin
   inherited Destroy;
 end;
 
-procedure TTransitionStore.Log(const MessageText: string);
+procedure AppendTransitionLog(const Root: UnicodeString; const MessageText: string);
 var
   Handle: THandle;
   Stream: THandleStream;
   Line: UTF8String;
 begin
-  Handle := OpenStorageFile(FRoot + 'logs\transition.log', FILE_APPEND_DATA,
-    FILE_SHARE_READ, OPEN_ALWAYS);
+  Handle := OpenStorageFile(Root + 'logs\transition.log', FILE_APPEND_DATA,
+    FILE_SHARE_READ or FILE_SHARE_WRITE, OPEN_ALWAYS);
   if Handle = INVALID_HANDLE_VALUE then
-    RaiseLastOSError;
+    RaiseNTFSError(Root + 'logs\transition.log', 'open transition journal');
   try
     Stream := THandleStream.Create(Handle);
     try
-      Line := UTF8Encode(UnicodeString(UtcNow + ' ' + MessageText + LineEnding));
+      Line := UtcNow + ' ' + MessageText + LineEnding;
       Stream.WriteBuffer(Line[1], Length(Line));
     finally
       Stream.Free;
     end;
   finally
     CloseHandle(Handle);
+  end;
+end;
+
+procedure TTransitionStore.Log(const MessageText: string);
+begin
+  AppendTransitionLog(FRoot, MessageText);
+end;
+
+procedure LogTransitionException(const MessageText: string);
+var
+  Pins: TDirectoryPins;
+  Root, ProgramData: UnicodeString;
+  I: Integer;
+begin
+  Pins := nil;
+  try
+    try
+      ProgramData := GetWindowsSpecialDirUnicode(FOLDERID_ProgramData, False);
+      if (ProgramData = '') or not DirectoryExists(IncludeTrailingPathDelimiter(ProgramData) + 'PADIT\Transition') then Exit;
+      Root := SecureTransitionRoot('', Pins);
+      SecureDirectory(Root + 'logs');
+      AppendTransitionLog(Root, 'ERROR engine: ' + MessageText);
+    except
+      // Keep the original error on stderr even when the journal cannot be opened safely.
+    end;
+  finally
+    for I := High(Pins) downto Low(Pins) do CloseHandle(Pins[I]);
   end;
 end;
 
@@ -610,7 +581,7 @@ begin
     ErrorCode := GetLastError;
     if ErrorCode = ERROR_FILE_NOT_FOUND then
       Exit;
-    RaiseLastOSError(ErrorCode);
+    RaiseNTFSError(StatePath, 'open transition state');
   end;
   try
     Stream := THandleStream.Create(Handle);
@@ -663,15 +634,13 @@ begin
   Payload := Data.FormatJSON + LineEnding;
   TempName := FRoot + 'state-' + UnicodeString(NewId) + '.tmp';
   Handle := OpenStorageFile(TempName, GENERIC_WRITE, 0, CREATE_NEW);
-  if Handle = INVALID_HANDLE_VALUE then
-    RaiseLastOSError;
+  if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(TempName, 'create temporary transition state');
   try
     try
       Stream := THandleStream.Create(Handle);
       try
         Stream.WriteBuffer(Payload[1], Length(Payload));
-        if not FlushFileBuffers(Handle) then
-          RaiseLastOSError;
+        if not FlushFileBuffers(Handle) then RaiseNTFSError(TempName, 'flush transition state');
       finally
         Stream.Free;
       end;
@@ -837,7 +806,6 @@ procedure TTransitionStore.CheckClaimedRelayPrecheck(Data: TJSONObject);
 begin
   if (Data.Strings['state'] <> StateNames[tsPrecheck]) or
     (Data.Find('relay_claimed') = nil) or (Data.Find('historical_sha256', jtString) = nil) or
-    (Data.Find('enrollment') <> nil) or (Data.Find('remote_confirmation') <> nil) or
     (Data.Objects['backup'].Find('service_initial_state') <> nil) or
     (Data.Objects['backup'].Find('sha256') <> nil) or HasBackup or InstallerPending then
     raise ETransitionState.Create('Claimed relay cannot be resolved in the current state');
@@ -846,7 +814,9 @@ end;
 procedure TTransitionStore.CheckRelayInactivity(Data: TJSONObject);
 var
   Snapshot: THandle;
-  Path: UnicodeString;
+  Path, Runtime, Payload: UnicodeString;
+  Details: TJSONData;
+  Body: UTF8String;
 begin
   Path := FRoot + 'staging\historical.json';
   Snapshot := OpenStorageFile(Path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
@@ -857,8 +827,20 @@ begin
       (FileSHA256(Snapshot) <> Data.Strings['historical_sha256']) then
       raise ETransitionState.Create('Protected historical snapshot SHA256 mismatch');
     try
-      VerifyHistoricalPreparationIdle(ReadDocument(Path), 15 * 60 * 1000);
-      TryLog('PRECHECK historical preparation ended and WAPT is idle');
+      Body := ReadDocument(Path);
+      VerifyHistoricalPreparationIdle(Body, 15 * 60 * 1000);
+      Details := GetJSON(Body, True);
+      try
+        Runtime := IncludeTrailingPathDelimiter(UTF8Decode(TJSONObject(Details).Strings['install_dir'])) +
+          'waptpython.exe';
+        CheckLocalPath(Runtime);
+        Payload := FRoot + 'staging\payload';
+        if RunLockedInstaller(Runtime, '-B -E "' + Payload + '\setup.py" --verify-package-ok "' + Path + '"',
+          60000) <> 0 then raise ETransitionState.Create('Historical transition package did not finish with OK');
+      finally
+        Details.Free;
+      end;
+      TryLog('PRECHECK historical package finished with OK and WAPT is idle');
     except
       on E: Exception do
       begin
@@ -1119,6 +1101,80 @@ begin
   end;
 end;
 
+procedure TTransitionStore.FinalizeTransition(const TransitionID: string);
+var
+  Data: TJSONObject;
+
+  procedure EmptyDirectory(const Path: UnicodeString);
+  var
+    Info: TWin32FindDataW;
+    Search: THandle;
+    Name, Child: UnicodeString;
+    Code: DWORD;
+  begin
+    Search := FindFirstFileW(PWideChar(IncludeTrailingPathDelimiter(Path) + '*'), Info);
+    if Search = INVALID_HANDLE_VALUE then
+    begin
+      if GetLastError = ERROR_FILE_NOT_FOUND then Exit;
+      RaiseNTFSError(Path, 'enumerate completed transition files');
+    end;
+    try
+      repeat
+        Name := PWideChar(@Info.cFileName[0]);
+        if (Name = '.') or (Name = '..') then Continue;
+        Child := IncludeTrailingPathDelimiter(Path) + Name;
+        if (Info.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+          RejectNTFS(Child, 'clean completed transition', 'unexpected reparse point');
+        if (Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        begin
+          EmptyDirectory(Child);
+          if not RemoveDirectoryW(PWideChar(Child)) then
+            RaiseNTFSError(Child, 'remove completed transition directory');
+        end
+        else
+        begin
+          if ((Info.dwFileAttributes and FILE_ATTRIBUTE_READONLY) <> 0) and
+            not SetFileAttributesW(PWideChar(Child), Info.dwFileAttributes and not FILE_ATTRIBUTE_READONLY) then
+            RaiseNTFSError(Child, 'clear read-only attribute for transition cleanup');
+          if not DeleteFileW(PWideChar(Child)) then
+            RaiseNTFSError(Child, 'remove completed transition file');
+        end;
+      until not FindNextFileW(Search, Info);
+      Code := GetLastError;
+      if Code <> ERROR_NO_MORE_FILES then RaiseNTFSError(Path, 'enumerate completed transition files');
+    finally
+      Windows.FindClose(Search);
+    end;
+  end;
+
+begin
+  if FIsolated then raise ETransitionState.Create('Finalization requires production storage');
+  Data := Load;
+  try
+    if (Data = nil) or (Data.Strings['transition_id'] <> TransitionID) or
+      (Data.Strings['state'] <> StateNames[tsCompleted]) or
+      (Data.Find('local_install_verified', jtString) = nil) or InstallerPending then
+      raise ETransitionState.Create('No locally activated transition matches finalization');
+    if BackupServiceState('WAPTService') <> SERVICE_RUNNING then
+      raise ETransitionState.Create('PADIT service is not running');
+    if Data.Find('finalizing') = nil then
+    begin
+      CheckSettledRelay(nil, FRoot, UnicodeString(TransitionID), True, True);
+      Data.Add('finalizing', True);
+      Save(Data);
+      Log('FINALIZING ' + TransitionID + ' rollback closed');
+    end;
+    EmptyDirectory(FRoot + 'backup');
+    EmptyDirectory(FRoot + 'staging');
+    Log('FINALIZED ' + TransitionID + ' temporary transition data removed');
+    if not MoveFileExW(PWideChar(FRoot + 'state.json'), PWideChar(FRoot + 'migration.json'),
+      MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+      RaiseNTFSError(FRoot + 'migration.json', 'retain completed migration provenance');
+  finally
+    Data.Free;
+  end;
+end;
+
 procedure TTransitionStore.ReopenPreparation(const TransitionID: string);
 var
   Data: TJSONObject;
@@ -1206,8 +1262,7 @@ begin
       raise ETransitionState.Create('No preparation matches the identifier');
     if (Data.Strings['state'] <> StateNames[tsPrecheck]) or
       ((Data.Find('historical_sha256') = nil) <> (Data.Find('relay_claimed') = nil)) or
-      (Data.Find('remote_confirmation') <> nil) or
-      (Data.Find('enrollment') <> nil) or (Data.Objects['backup'].Find('service_initial_state') <> nil) or
+      (Data.Objects['backup'].Find('service_initial_state') <> nil) or
       (Data.Objects['backup'].Find('sha256') <> nil) or HasBackup or InstallerPending then
       raise ETransitionState.Create('Preparation cannot be abandoned in the current state');
     if Data.Find('relay_claimed') <> nil then
@@ -1314,16 +1369,6 @@ function TTransitionStore.InstallerPending: Boolean;
 begin
   Result := GetFileAttributesW(PWideChar(FRoot + 'staging\installer.pending')) <> INVALID_FILE_ATTRIBUTES;
   if not Result then Result := GetLastError <> ERROR_FILE_NOT_FOUND;
-end;
-
-procedure RequireRemoteRollbackAllowed(Data: TJSONObject);
-begin
-  if (Data.Find('enrollment', jtObject) <> nil) and
-     (Data.Objects['enrollment'].Strings['status'] = 'pending') then
-    raise ETransitionState.Create('Provisional enrollment outcome is unknown; rollback blocked');
-  if (Data.Find('remote_confirmation', jtObject) <> nil) and
-    (Data.Objects['remote_confirmation'].Strings['status'] <> 'expired') then
-    raise ETransitionState.Create('Remote confirmation is pending or verified; rollback blocked');
 end;
 
 function TTransitionStore.ReadLocalRestorePlan(Data: TJSONObject): TJSONObject;
@@ -1472,9 +1517,13 @@ begin
   end;
 end;
 
+function PlanPackageCA(Plan: TJSONObject): UnicodeString; forward;
+
 procedure TTransitionStore.RequireInstallableRestorePlan;
 var
   Data, Plan, Backup: TJSONObject;
+  Payload: UnicodeString;
+  Locks: TPayloadLocks;
 begin
   Data := Load;
   try
@@ -1488,14 +1537,20 @@ begin
           UTF8Decode(Plan.Strings['install_dir']),
           VerifyHistoricalUninstallRegistry(FRoot + 'backup', UTF8Decode(Plan.Strings['install_dir']),
             Backup.Arrays['entries']), Backup.Arrays['entries']);
+        Payload := FRoot + 'staging\payload';
+        LockVerifiedPayload(Payload, Data.Strings['payload_sha256'], Locks);
+        try
+          RequireInstallPublicationCoverage(Plan, Backup,
+            RequireApprovedAgentInventory(Payload, Data.Strings['payload_sha256']),
+            Data.Strings['restore_plan_sha256'], Data.Strings['transition_id'], FRoot + 'staging',
+            PlanPackageCA(Plan), FileSHA256(Locks[3]), FileSHA256(Locks[4]));
+        finally
+          ReleasePayload(Locks);
+        end;
       finally
         Backup.Free;
       end;
-      // Until an authenticated installer-write receipt is qualified, prospective
-      // additions cannot be guaranteed removable after a failed installation.
-      if (Plan.Arrays['installed_candidates'].Count <> 0) or
-        (Plan.Arrays['new_directories'].Count <> 0) then
-        raise ETransitionInstall.Create('Installation requires qualified attribution of new installer outputs');
+
     finally
       Plan.Free;
     end;
@@ -1516,7 +1571,11 @@ begin
   begin
     Data := Load;
     try
-      if Data <> nil then RequireRemoteRollbackAllowed(Data);
+      if Data <> nil then
+      begin
+        if Data.Strings['state'] = StateNames[tsRecoveryRequired] then
+          raise ETransitionState.Create('Recovery requires the explicit rollback workflow');
+      end;
     finally
       Data.Free;
     end;
@@ -1524,7 +1583,7 @@ begin
   if Next = tsPrepared then
     raise ETransitionState.Create('PREPARED requires successful full prechecks');
   if Next = tsCompleted then
-    raise ETransitionState.Create('COMPLETED requires confirmation from the target server');
+    raise ETransitionState.Create('COMPLETED requires local activation');
   if Next = tsRolledBack then
     raise ETransitionState.Create('ROLLED_BACK requires a fully verified restoration');
   if Next in [tsBackupInProgress, tsBackupVerified] then
@@ -1686,7 +1745,7 @@ begin
         on E: Exception do
         begin
           Diagnostic := 'Backup failed after entering BACKUP_IN_PROGRESS';
-          if (E is ETransitionBackup) or (E is ELocalPrecheck) then Diagnostic := E.Message;
+          if (E is ETransitionBackup) or (E is ETransitionNTFS) or (E is ELocalPrecheck) then Diagnostic := E.Message;
           FailureState := tsAborted;
           try
             if FIsolated then
@@ -1777,7 +1836,8 @@ begin
     if (Data = nil) or (Data.Strings['transition_id'] <> TransitionID) or
       (Data.Find('relay_claimed') = nil) or (Data.Find('preparation_archiving') <> nil) then
       raise ETransitionState.Create('No matching claimed transition');
-    CheckSettledRelay(nil, FRoot, UnicodeString(TransitionID), False, False);
+    CheckSettledRelay(nil, FRoot, UnicodeString(TransitionID), False,
+      RequestRollback and (ParseState(Data.Strings['state']) in [tsCompleted, tsRollingBack, tsRecoveryRequired]));
     LockVerifiedPayload(FRoot + 'staging\payload', Data.Strings['payload_sha256'], Locks);
     try
       if Data.Strings['state'] = StateNames[tsPrecheck] then CheckRelayInactivity(Data);
@@ -1874,16 +1934,20 @@ function PlanPackageCA(Plan: TJSONObject): UnicodeString;
 var
   Candidates: TJSONObject;
   Path: UnicodeString;
-  I: Integer;
+  I, Kind: Integer;
 begin
   Result := '';
-  Candidates := Plan.Objects['candidate_sha256'];
-  for I := 0 to Candidates.Count - 1 do
+  for Kind := 0 to 1 do
   begin
-    Path := UTF8Decode(Candidates.Names[I]);
-    if not UnicodeSameText(ExtractFileName(Path), 'padit-transition-packages.pem') then Continue;
-    if Result <> '' then raise ETransitionState.Create('Ambiguous package CA destination');
-    Result := Path;
+    if Kind = 0 then Candidates := Plan.Objects['candidate_sha256']
+    else Candidates := Plan.Objects['replacement_sha256'];
+    for I := 0 to Candidates.Count - 1 do
+    begin
+      Path := UTF8Decode(Candidates.Names[I]);
+      if not UnicodeSameText(ExtractFileName(Path), 'padit-transition-packages.pem') then Continue;
+      if Result <> '' then raise ETransitionState.Create('Ambiguous package CA destination');
+      Result := Path;
+    end;
   end;
   if Result = '' then raise ETransitionState.Create('Approved package CA destination is missing');
 end;
@@ -1891,10 +1955,8 @@ end;
 procedure TTransitionStore.CompleteLocalVerification;
 var
   Data, Plan, Backup, Inventory, Source: TJSONObject;
-  Entries: TJSONArray;
-  Roots: TDirectoryPins;
   ProtectedPaths: TBackupPaths;
-  Path, InstallDir, PackageCA, HTTPSCA, Payload, ProofDir, ProductRoot: UnicodeString;
+  Path, InstallDir, PackageCA, HTTPSCA, Payload, ProofDir: UnicodeString;
   Approved, PlanDigest, Attempt: string;
   Body, HTTPSBundle, PackagesBundle: RawByteString;
   RepositoryURL: UTF8String;
@@ -1907,8 +1969,6 @@ begin
   Data := Load;
   try
     if Data.Find('local_install_verified') <> nil then Exit;
-    if (Data.Find('enrollment') <> nil) or (Data.Find('remote_confirmation') <> nil) then
-      raise ETransitionState.Create('Remote operations preceded durable local verification');
     if Data.Find('installer_success_plan') = nil then
       raise ETransitionState.Create('No durable successful installer outcome');
     Approved := Data.Strings['payload_sha256'];
@@ -1916,7 +1976,6 @@ begin
     PlanDigest := Data.Strings['restore_plan_sha256'];
     Payload := FRoot + 'staging\payload';
     ProofDir := FRoot + 'staging';
-    Roots := nil;
     LockVerifiedPayload(Payload, Approved, Locks);
     try
       Plan := ReadLocalRestorePlan(Data);
@@ -1943,7 +2002,6 @@ begin
           PackagesBundle := ReadDocument(Payload + '\certificates\packages.pem');
           if BackupServiceState('WAPTService') <> SERVICE_STOPPED then
             raise ETransitionState.Create('WAPTService must remain stopped before publication');
-          RequireProductUninstallProcessesIdle;
           RequireScheduledWaptIdle(InstallDir);
           AddBackupSource(ProtectedPaths, UTF8Decode(Metadata.ConfigPath));
           AddBackupSource(ProtectedPaths, UTF8Decode(Metadata.DatabasePath));
@@ -1964,22 +2022,9 @@ begin
           CheckInstalledCutover(Metadata, RepositoryURL, HTTPSCA, PackageCA, HTTPSBundle, PackagesBundle);
           Path := VerifyHistoricalUninstallRegistry(FRoot + 'backup', InstallDir, Backup.Arrays['entries'], False);
           RequireHistoricalUninstallSlot(Plan.Arrays['historical_uninstall'], InstallDir, Path, nil);
-          Entries := TJSONArray.Create;
-          try
-            ReconcileSitePackagesTree(Plan, PlanDigest, Attempt, ProofDir, False, Entries);
-            ReconcileInnoDirectories(Plan, PlanDigest, Attempt, ProofDir, False, Entries);
-            ReconcileInnoFiles(Plan, Body, PlanDigest, Attempt, ProofDir, False, Entries);
-            RecordUninstallFile(Plan, PlanDigest, Attempt, FileSHA256(Locks[4]), ProofDir, HTTPSCA, Entries);
-            RecordUninstallFile(Plan, PlanDigest, Attempt, FileSHA256(Locks[5]), ProofDir, PackageCA, Entries);
-            ProductRoot := SecureProductUninstallRoot(Roots);
-            PersistUninstallInventory(ProductRoot, InstallDir, PackageCA, Entries);
-            RegisterProductUninstall(InstallDir, Payload, Approved, Attempt, PlanDigest);
-            Data.Add('local_install_verified', PlanDigest);
-            Save(Data);
-            TryLog('VERIFYING durable local publication and product registration verified');
-          finally
-            Entries.Free;
-          end;
+          Data.Add('local_install_verified', PlanDigest);
+          Save(Data);
+          TryLog('VERIFYING durable local publication verified');
         finally
           Backup.Free;
         end;
@@ -1987,7 +2032,6 @@ begin
         Plan.Free;
       end;
     finally
-      for I := High(Roots) downto Low(Roots) do CloseHandle(Roots[I]);
       ReleasePayload(Locks);
     end;
   finally
@@ -2021,6 +2065,8 @@ begin
   try
     FinishSettledInstaller;
     Current := ReadState;
+    if RequestRollback and (Current = tsRecoveryRequired) then
+      Exit(RestoreSettledTransition(nil, nil, '', True));
     Action := ClassifyLocalResume(Current, InstallerPending, RequestRollback);
     case Action of
       lraRecovery:
@@ -2030,12 +2076,10 @@ begin
           raise ETransitionState.Create('Local recovery required; automatic installation and restoration blocked');
         end;
       lraAbandonBackup: Exit(AbandonInterruptedBackup('WAPTService'));
-      lraAwaitConfirmation:
+      lraActivate:
         begin
           CompleteLocalVerification;
-          PrecheckJournal := ProcessApprovedConfirmation(False);
-          BackupJournal := ProcessApprovedConfirmation(True);
-          Exit(FinishConfirmedTransition and PrecheckJournal and BackupJournal);
+          Exit(ActivateInstalledTransition);
         end;
       lraRollback: Exit(RunRollback(nil, nil));
     end;
@@ -2049,9 +2093,7 @@ begin
     if Action in [lraPrecheck, lraBackup] then BackupJournal := RunBackup;
     InstallJournal := InstallApprovedPayload(Timeout, RestoreScope, InstalledFiles);
     CompleteLocalVerification;
-    Result := ProcessApprovedConfirmation(False);
-    Result := ProcessApprovedConfirmation(True) and Result;
-    Result := FinishConfirmedTransition and Result and PrecheckJournal and BackupJournal and InstallJournal;
+    Result := ActivateInstalledTransition and PrecheckJournal and BackupJournal and InstallJournal;
   finally
     ReleasePayload(Locks);
   end;
@@ -2068,7 +2110,7 @@ begin
   case ClassifyLocalResume(Current, InstallerPending, RequestRollback) of
     lraAbandonBackup: Result := AbandonInterruptedBackup(Service, FixtureProcess);
     lraRollback: Result := RunRollback(RestoreScope, InstalledFiles, Service);
-    lraAwaitConfirmation: Result := True;
+    lraActivate: Result := True;
     lraRecovery:
       begin
         if Current <> tsRecoveryRequired then
@@ -2080,350 +2122,9 @@ begin
   end;
 end;
 
-function HasCompleteReceipt(const Path: UnicodeString): Boolean;
+function TTransitionStore.ActivateInstalledTransition: Boolean;
 var
-  Candidate: TJSONData;
-begin
-  Result := False;
-  if FileSizeRequired(Path, 'Missing protected receipt') = 0 then Exit;
-  try
-    Candidate := GetJSON(ReadDocument(Path));
-    try
-      Result := Candidate is TJSONObject;
-    finally
-      Candidate.Free;
-    end;
-  except
-    on E: EJSONParser do Exit(False);
-  end;
-end;
-
-procedure TTransitionStore.PersistApprovedReceipt(Data, Attempt: TJSONObject;
-  const ReceiptPath: UnicodeString; ConfirmInventory: Boolean);
-var
-  Parsed, Intent: TJSONData;
-  Receipt, Hashes: TJSONObject;
-  CanonicalID, Nonce, ConfirmedAt: string;
-  ExpiresAt: Int64;
-begin
-  CheckStorageFile(ReceiptPath);
-  if ConfirmInventory then CheckStorageFile(ReceiptPath + '.intent');
-  Parsed := GetJSON(ReadDocument(ReceiptPath));
-  try
-    if not (Parsed is TJSONObject) then
-      raise ETransitionState.Create('Invalid transition receipt');
-    Receipt := TJSONObject(Parsed);
-    CanonicalID := LowerCase(Copy(Data.Strings['transition_id'], 2, 36));
-    if (Field(Receipt, 'transition_id', jtString).AsString <> CanonicalID) or
-       (Field(Receipt, 'uuid', jtString).AsString <> Data.Objects['host'].Strings['uuid']) then
-      raise ETransitionState.Create('Transition receipt identity differs from local state');
-    if ConfirmInventory then
-    begin
-      Hashes := TJSONObject(Field(Receipt, 'inventory_sha256', jtObject));
-      Nonce := Field(Receipt, 'nonce', jtString).AsString;
-      ConfirmedAt := Field(Receipt, 'confirmed_at', jtString).AsString;
-      if (Receipt.Count <> 5) or (Hashes.Count <> 2) or
-         not IsConfirmationDigest(Nonce + Nonce) or not IsRemoteConfirmationUtc(ConfirmedAt) or
-         not IsConfirmationDigest(Field(Hashes, 'host_info', jtString).AsString) or
-         not IsConfirmationDigest(Field(Hashes, 'wapt_status', jtString).AsString) then
-        raise ETransitionState.Create('Invalid signed inventory confirmation receipt');
-      Intent := GetJSON(ReadDocument(ReceiptPath + '.intent'));
-      try
-        if not (Intent is TJSONObject) or
-          (TJSONObject(Intent).Get('nonce', '') <> Nonce) or
-          (TJSONObject(Intent).Find('inventory_sha256', jtObject) = nil) or
-          (TJSONObject(Intent).Objects['inventory_sha256'].Get('host_info', '') <> Hashes.Strings['host_info']) or
-          (TJSONObject(Intent).Objects['inventory_sha256'].Get('wapt_status', '') <> Hashes.Strings['wapt_status']) then
-          raise ETransitionState.Create('Receipt does not match saved confirmation intent');
-      finally
-        Intent.Free;
-      end;
-      Attempt.Strings['status'] := 'verified';
-      Attempt.Add('nonce', Nonce);
-      Attempt.Add('confirmed_at', ConfirmedAt);
-      Attempt.Add('host_info_sha256', Hashes.Strings['host_info']);
-      Attempt.Add('wapt_status_sha256', Hashes.Strings['wapt_status']);
-    end
-    else
-    begin
-      if (Receipt.Count <> 3) or not TryStrToInt64(Field(Receipt, 'expires_at', jtNumber).AsJSON, ExpiresAt) or
-         (ExpiresAt <= 0) then
-        raise ETransitionState.Create('Invalid provisional enrollment receipt');
-      Attempt.Strings['status'] := 'provisional';
-      Attempt.Add('expires_at', ExpiresAt);
-    end;
-    Save(Data);
-  finally
-    Parsed.Free;
-  end;
-end;
-
-function TTransitionStore.PrepareRemoteOperation(Data: TJSONObject;
-  const ReceiptPath: UnicodeString; ConfirmInventory: Boolean): UnicodeString;
-var
-  AttemptKey: string;
-  Attempt: TJSONObject;
-
-  procedure ReserveEmptyReceipt(const Path: UnicodeString);
-  var
-    Handle: THandle;
-  begin
-    // An interruption before Save can leave an empty protected reservation.
-    Handle := OpenStorageFile(Path, GENERIC_WRITE, 0, OPEN_ALWAYS);
-    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
-    CloseHandle(Handle);
-    if FileSizeRequired(Path, 'Missing protected receipt reservation') <> 0 then
-      raise ETransitionState.Create('Unexpected existing transition receipt or intent');
-  end;
-
-begin
-  if ConfirmInventory then
-  begin
-    AttemptKey := 'remote_confirmation';
-    Result := '--confirm';
-  end
-  else
-  begin
-    AttemptKey := 'enrollment';
-    Result := '--enroll';
-  end;
-  if Data.Find(AttemptKey) <> nil then Exit('--recover-' + Copy(Result, 3, MaxInt));
-  ReserveEmptyReceipt(ReceiptPath);
-  if ConfirmInventory then ReserveEmptyReceipt(ReceiptPath + '.intent');
-  Attempt := TJSONObject.Create;
-  Data.Add(AttemptKey, Attempt);
-  Attempt.Add('status', 'pending');
-  Save(Data);
-end;
-
-{$IFDEF M4A_FIXTURE}
-function TTransitionStore.PrepareFixtureRemoteOperation: UnicodeString;
-var
-  Data: TJSONObject;
-begin
-  if not FIsolated or InstallerPending or (ReadState <> tsVerifying) then
-    raise ETransitionState.Create('Reservation fixture requires isolated VERIFYING');
-  Data := Load;
-  try
-    Result := PrepareRemoteOperation(Data, FRoot + 'staging\remote_confirmation.receipt', True);
-  finally
-    Data.Free;
-  end;
-end;
-{$ENDIF}
-
-function TTransitionStore.ProcessApprovedConfirmation(ConfirmInventory: Boolean): Boolean;
-var
-  Data, Enrollment, Backup, Attempt: TJSONObject;
-  Payload, InstallDir, WorkingDir, RegistryDir, Runtime, ReceiptPath, Args: UnicodeString;
-  KeyPath, CertPath: UnicodeString;
-  Locks: TPayloadLocks;
-  RuntimeHandle, KeyHandle, CertHandle: THandle;
-  Recovering: Boolean;
-  Code: DWORD;
-  TransitionID: string;
-  Operation, AttemptKey: UnicodeString;
-  Entry: TJSONObject;
-  I: Integer;
-  KeyVerified, CertVerified: Boolean;
-
-  function Quote(const Value: UnicodeString): UnicodeString;
-  begin
-    if (Value = '') or (Pos('"', Value) <> 0) or (Value[Length(Value)] = '\') then
-      raise ETransitionState.Create('Unsafe enrollment process argument');
-    Result := '"' + Value + '"';
-  end;
-
-  function LockLocalFile(const Path: UnicodeString): THandle;
-  begin
-    CheckLocalPath(Path);
-    Result := CreateFileW(PWideChar(Path), GENERIC_READ, FILE_SHARE_READ, nil,
-      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, 0);
-    if Result = INVALID_HANDLE_VALUE then RaiseLastOSError;
-  end;
-
-
-begin
-  if FIsolated or InstallerPending or (ReadState <> tsVerifying) then
-    raise ETransitionState.Create('Provisional enrollment requires a settled VERIFYING installation');
-  Data := Load;
-  try
-    if Data.Find('local_install_verified') = nil then
-      raise ETransitionState.Create('Remote operations require durable local verification');
-    Enrollment := TJSONObject(Data.Find('enrollment', jtObject));
-    if ConfirmInventory then
-    begin
-      AttemptKey := 'remote_confirmation';
-      Attempt := TJSONObject(Data.Find('remote_confirmation', jtObject));
-      if Attempt <> nil then
-      begin
-        if Attempt.Strings['status'] = 'verified' then Exit(True);
-
-      end;
-      if Enrollment = nil then
-        raise ETransitionState.Create('Inventory confirmation requires provisional enrollment');
-    end
-    else
-    begin
-      AttemptKey := 'enrollment';
-    end;
-    Attempt := TJSONObject(Data.Find(UTF8Encode(AttemptKey), jtObject));
-    Recovering := Attempt <> nil;
-    if Recovering and (Attempt.Strings['status'] = 'expired') then
-      raise ETransitionState.Create('Expired remote operation requires an explicit rollback decision');
-    if Enrollment <> nil then
-    begin
-      if ConfirmInventory and (Enrollment.Strings['status'] <> 'provisional') then
-        raise ETransitionState.Create('Inventory confirmation requires provisional enrollment');
-      if not ConfirmInventory and (Enrollment.Strings['status'] = 'provisional') then Exit(True);
-    end;
-    Payload := FRoot + 'staging\payload';
-    LockVerifiedPayload(Payload, Data.Get('payload_sha256', ''), Locks);
-    try
-      if Locks[PayloadSetupLock] = INVALID_HANDLE_VALUE then
-        raise ETransitionState.Create('Approved enrollment requires the staged identity collector');
-      InstallDir := UTF8Decode(Field(Data.Objects['source'], 'install_dir', jtString).AsString);
-      KeyPath := UTF8Decode(Field(Data.Objects['source'], 'key_path', jtString).AsString);
-      CertPath := UTF8Decode(Field(Data.Objects['source'], 'certificate_path', jtString).AsString);
-      WorkingDir := InstallDir;
-      if RegistryValue('SYSTEM\CurrentControlSet\Services\WAPTService\Parameters',
-        'AppDirectory', 0, RegistryDir) and (RegistryDir <> '') then
-        WorkingDir := ResolvePath(RegistryDir, InstallDir);
-      Runtime := IncludeTrailingPathDelimiter(InstallDir) + 'waptpython.exe';
-      if not Recovering then
-      begin
-        if BackupServiceState('WAPTService') <> SERVICE_STOPPED then
-          raise ETransitionState.Create('WAPTService must remain stopped during transition submission');
-        RequireRollbackProcessesIdle;
-      end;
-      RuntimeHandle := LockLocalFile(Runtime);
-      KeyHandle := INVALID_HANDLE_VALUE;
-      CertHandle := INVALID_HANDLE_VALUE;
-      try
-        KeyHandle := LockLocalFile(KeyPath);
-        CertHandle := LockLocalFile(CertPath);
-        TransitionID := Data.Strings['transition_id'];
-        Backup := LoadVerifiedBackup(FRoot + 'backup', TransitionID, Data.Objects['backup'].Strings['sha256']);
-        try
-          KeyVerified := False;
-          CertVerified := False;
-          for I := 0 to Backup.Arrays['entries'].Count - 1 do
-          begin
-            Entry := Backup.Arrays['entries'].Objects[I];
-            if UnicodeSameText(UTF8Decode(Entry.Strings['source']), KeyPath) then
-              KeyVerified := FileSHA256(KeyHandle) = Entry.Get('sha256', '')
-            else if UnicodeSameText(UTF8Decode(Entry.Strings['source']), CertPath) then
-              CertVerified := FileSHA256(CertHandle) = Entry.Get('sha256', '');
-          end;
-          if not (KeyVerified and CertVerified) then
-            raise ETransitionState.Create('Installed key or certificate differs from the verified historical backup');
-        finally
-          Backup.Free;
-        end;
-        ReceiptPath := FRoot + 'staging\' + AttemptKey + '.receipt';
-        Operation := PrepareRemoteOperation(Data, ReceiptPath, ConfirmInventory);
-        Attempt := Data.Objects[UTF8Encode(AttemptKey)];
-        Args := '-B -E ' + Quote(Payload + '\padit_transition_confirmation.py') + ' ' + Operation + ' ' +
-          Quote(FRoot + 'state.json') + ' ' + Quote(ReceiptPath) + ' ' + Quote(Payload) + ' ' + Quote(WorkingDir);
-        CheckStorageFile(ReceiptPath);
-        if ConfirmInventory then CheckStorageFile(ReceiptPath + '.intent');
-        if not Recovering or not HasCompleteReceipt(ReceiptPath) then
-        begin
-          Code := RunLockedInstaller(Runtime, Args, 60000);
-          if Code = 3 then
-          begin
-            if Recovering then
-            begin
-              Attempt.Strings['status'] := 'expired';
-              Save(Data);
-            end;
-            raise ETransitionState.Create('Original provisional enrollment expired');
-          end;
-          if Code <> 0 then
-            raise ETransitionState.Create('Transition result remains uncertain; submission will not be repeated');
-        end;
-        PersistApprovedReceipt(Data, Attempt, ReceiptPath, ConfirmInventory);
-      finally
-        if CertHandle <> INVALID_HANDLE_VALUE then CloseHandle(CertHandle);
-        if KeyHandle <> INVALID_HANDLE_VALUE then CloseHandle(KeyHandle);
-        CloseHandle(RuntimeHandle);
-      end;
-    finally
-      ReleasePayload(Locks);
-    end;
-  finally
-    Data.Free;
-  end;
-  if ConfirmInventory then
-    Result := TryLog('Remote signed inventory verified; local activation still required')
-  else Result := TryLog('Provisional enrollment acknowledged; inventory confirmation still required');
-end;
-
-function TTransitionStore.CommitVerifiedActivation: Boolean;
-var
-  Data, Remote: TJSONObject;
-  Digest: string;
-begin
-  if InstallerPending or (ReadState <> tsVerifying) then
-    raise ETransitionState.Create('Local activation requires VERIFYING');
-  Data := Load;
-  try
-    Remote := TJSONObject(Data.Find('remote_confirmation', jtObject));
-    if (Remote = nil) or (Remote.Strings['status'] <> 'verified') then
-      raise ETransitionState.Create('Local activation requires a verified remote confirmation');
-    Digest := Remote.Strings['host_info_sha256'];
-  finally
-    Data.Free;
-  end;
-  Result := CommitState(tsCompleted, '', '', 0, Digest);
-end;
-
-function TTransitionStore.ConsumeFixtureRemoteReceipt: Boolean;
-var
-  Data, Attempt: TJSONObject;
-  Path: UnicodeString;
-begin
-  if not FIsolated or InstallerPending or (ReadState <> tsVerifying) then
-    raise ETransitionState.Create('Fixture receipt requires isolated VERIFYING');
-  Data := Load;
-  try
-    Attempt := TJSONObject(Data.Find('remote_confirmation', jtObject));
-    if (Attempt = nil) or (Attempt.Strings['status'] <> 'pending') then
-      raise ETransitionState.Create('No pending fixture confirmation');
-    Path := FRoot + 'staging\remote_confirmation.receipt';
-    CheckStorageFile(Path);
-    Result := HasCompleteReceipt(Path);
-    if Result then PersistApprovedReceipt(Data, Attempt, Path, True);
-  finally
-    Data.Free;
-  end;
-end;
-
-function TTransitionStore.FinishFixtureActivation(const Service: UnicodeString; Port: Integer): Boolean;
-var
-  Data, Remote: TJSONObject;
-begin
-  if not FIsolated or InstallerPending or (Pos('PADIT_BackupTest_', Service) <> 1) or
-     (ReadState <> tsVerifying) then
-    raise ETransitionState.Create('Activation fixture requires isolated VERIFYING and a dedicated service');
-  Data := Load;
-  try
-    Remote := TJSONObject(Data.Find('remote_confirmation', jtObject));
-    if (Remote = nil) or (Remote.Strings['status'] <> 'verified') then
-      raise ETransitionState.Create('Local activation requires a verified remote confirmation');
-    LoadVerifiedBackup(FRoot + 'backup', Data.Strings['transition_id'],
-      Data.Objects['backup'].Strings['sha256']).Free;
-  finally
-    Data.Free;
-  end;
-  RestoreBackupService(Service, SERVICE_RUNNING);
-  WaitForOperationalWapt(Service, Port);
-  Result := CommitVerifiedActivation;
-end;
-
-function TTransitionStore.FinishConfirmedTransition: Boolean;
-var
-  Data, Source, Remote, Backup, Entry: TJSONObject;
+  Data, Source, Backup, Entry: TJSONObject;
   Metadata: TLocalMetadata;
   Payload, InstallDir, WorkingDir, RegistryDir, ConfigPath, PackagesDir: UnicodeString;
   KeyPath, CertPath, HTTPSPath, PackagePath: UnicodeString;
@@ -2459,9 +2160,6 @@ begin
   try
     if Data.Find('local_install_verified') = nil then
       raise ETransitionState.Create('Activation requires durable local installation verification');
-    Remote := TJSONObject(Data.Find('remote_confirmation', jtObject));
-    if (Remote = nil) or (Remote.Strings['status'] <> 'verified') then
-      raise ETransitionState.Create('Local activation requires a verified remote confirmation');
     ID := Data.Strings['transition_id'];
     Source := Data.Objects['source'];
     Metadata := Default(TLocalMetadata);
@@ -2531,7 +2229,7 @@ begin
       finally
         Backup.Free;
       end;
-      Result := CommitVerifiedActivation;
+      Result := CommitState(tsCompleted);
       try
         RetireHistoricalRelay(FRoot, UnicodeString(ID), True);
       except
@@ -2544,7 +2242,7 @@ begin
   except
     on E: Exception do
     begin
-      TryLog('ERROR local finalization after remote confirmation: ' + E.Message);
+      TryLog('ERROR local activation: ' + E.Message);
       raise;
     end;
   end;
@@ -2561,14 +2259,14 @@ var
   Data, Source, Plan: TJSONObject;
   Metadata: TLocalMetadata;
   Payload, InstallDir, ConfigPath, WorkingDir, PackagesDir, HTTPSCA, PackageCA: UnicodeString;
-  Arguments, InstallerPath, MarkerPath, RegistryDir, MapPath: UnicodeString;
+  Arguments, InstallerPath, MarkerPath, RegistryDir, MapPath, LogPath: UnicodeString;
   RepositoryURL: UTF8String;
   HTTPSBundle: RawByteString;
-  ApprovedDigest, MapDigest: string;
+  ApprovedDigest, MapDigest, LogName: string;
   InventoryBody: RawByteString;
   Locks: TPayloadLocks;
   Policy: TTransitionSignerPolicy;
-  Installer, Marker, Key, Cert, Map: THandle;
+  Installer, Marker, Key, Cert, Map, SetupLog: THandle;
   Lines: TStringList;
   Ini: TMemIniFile;
   Service: TWindowsHistoricalService;
@@ -2661,13 +2359,19 @@ begin
           finally
             Data.Free;
           end;
+          LogName := 'inno-' + NewId + '.log';
+          LogPath := FRoot + 'logs\' + UnicodeString(LogName);
+          SetupLog := OpenStorageFile(LogPath, GENERIC_WRITE, 0, CREATE_NEW);
+          if SetupLog = INVALID_HANDLE_VALUE then RaiseNTFSError(LogPath, 'reserve Inno journal');
+          CloseHandle(SetupLog);
+          TryLog('Inno setup log: ' + LogName);
           Arguments := TransitionSetupArguments(InstallDir, ConfigPath, PackagesDir, HTTPSCA, PackageCA,
-            UTF8Decode(Metadata.TargetURL), UTF8Decode(RepositoryURL), MapPath, MapDigest);
+            UTF8Decode(Metadata.TargetURL), UTF8Decode(RepositoryURL), LogPath, MapPath, MapDigest);
           Marker := OpenStorageFile(MarkerPath, GENERIC_WRITE, 0, CREATE_NEW);
-          if Marker = INVALID_HANDLE_VALUE then RaiseLastOSError;
+          if Marker = INVALID_HANDLE_VALUE then RaiseNTFSError(MarkerPath, 'create installer marker');
           MarkerOwned := True;
           try
-            if not FlushFileBuffers(Marker) then RaiseLastOSError;
+            if not FlushFileBuffers(Marker) then RaiseNTFSError(MarkerPath, 'flush installer marker');
           finally
             CloseHandle(Marker);
           end;
@@ -2676,18 +2380,7 @@ begin
           EnteredInstall := True;
           Settled := True; // No process was launched while performing the final local checks.
           TakeControlOfHistoricalService(Service, SERVICE_STOPPED);
-          Data := Load;
-          try
-            Plan := ReadLocalRestorePlan(Data);
-            try
-              PublishTransitionTrustFiles(Plan, Data.Strings['restore_plan_sha256'],
-                Data.Strings['transition_id'], FRoot + 'staging', Payload, PackagesDir, False);
-            finally
-              Plan.Free;
-            end;
-          finally
-            Data.Free;
-          end;
+          StopInstallationTray(InstallDir);
           Settled := False;
           Code := RunLockedInstaller(InstallerPath, Arguments, Timeout);
           Settled := True;
@@ -2940,7 +2633,7 @@ begin
 end;
 
 function TTransitionStore.RestoreSettledTransition(const RestoreScope, InstalledFiles: TBackupPaths;
-  const IsolatedService: UnicodeString): Boolean;
+  const IsolatedService: UnicodeString; ExplicitRecovery: Boolean): Boolean;
 var
   Data, Source, Manifest, Plan: TJSONObject;
   ActiveScope, ActiveAdditions: TBackupPaths;
@@ -2951,7 +2644,7 @@ var
   InitialState, Status: DWORD;
   Body: RawByteString;
   PlanDigest, Approved: string;
-  Payload, ProofDir, PackagesDir: UnicodeString;
+  Payload, ProofDir: UnicodeString;
   StartedJournal: Boolean;
   Port: Integer;
   Lines: TStringList;
@@ -2988,10 +2681,19 @@ begin
   Data := Load;
   if Data = nil then raise ETransitionState.Create('No transition is available for rollback');
   try
-    RequireRemoteRollbackAllowed(Data);
+    if Data.Find('finalizing') <> nil then
+      raise ETransitionState.Create('Transition finalization permanently closed rollback');
     Previous := ParseState(Data.Strings['state']);
-    if not (Previous in [tsInstalling, tsVerifying, tsRollingBack]) then
-      raise ETransitionState.Create('Rollback requires INSTALLING, VERIFYING or ROLLING_BACK');
+    if Previous = tsRecoveryRequired then
+    begin
+      if FIsolated or not ExplicitRecovery or
+        (Data.Strings['previous_state'] <> StateNames[tsRollingBack]) or
+        ((Data.Find('installer_failure_plan', jtString) = nil) and
+         (Data.Find('installer_success_plan', jtString) = nil)) then
+        raise ETransitionState.Create('Recovery rollback requires an interrupted rollback and a durable installer outcome');
+    end
+    else if not (Previous in [tsInstalling, tsVerifying, tsCompleted, tsRollingBack]) then
+      raise ETransitionState.Create('State is not eligible for rollback');
     try
       Source := Data.Objects['source'];
       InstallDir := UTF8Decode(Field(Source, 'install_dir', jtString).AsString);
@@ -3036,7 +2738,8 @@ begin
           RequireWaptIdle(Port, SERVICE_STOPPED);
           if not FIsolated then
           begin
-            RequireRollbackProcessesIdle;
+            StopInstallationTray(InstallDir);
+            RequireRollbackProcessesIdle(InstallDir);
             RequireScheduledWaptIdle(InstallDir);
           end;
           if not FIsolated then
@@ -3048,13 +2751,12 @@ begin
               Payload := FRoot + 'staging\payload';
               ProofDir := FRoot + 'staging';
               Body := RequireApprovedAgentInventory(Payload, Approved);
-              PackagesDir := ExtractFileDir(PlanPackageCA(Plan));
               ReconcileInnoFiles(Plan, Body, PlanDigest, TransitionID, ProofDir, True);
               ReconcileInnoDirectories(Plan, PlanDigest, TransitionID, ProofDir, True);
+              VerifyUnsealedSitePackagesRollback(Plan, Manifest, PlanDigest, TransitionID, ProofDir);
               ReconcileSitePackagesTree(Plan, PlanDigest, TransitionID, ProofDir, True);
-              PublishTransitionTrustFiles(Plan, PlanDigest, TransitionID, ProofDir, Payload, PackagesDir, True);
+              RollbackInnoTrustFiles(Plan, InstallDir + '\padit-transition-https.cabundle', PlanPackageCA(Plan));
               RequireNoUnattributedAdditions(Plan);
-              CompensateProductUninstall(InstallDir, Payload, Approved, TransitionID, PlanDigest);
             finally
               Plan.Free;
             end;
@@ -3062,7 +2764,8 @@ begin
           RestoreVerifiedFiles(BackupRoot, InstallDir, Cache, TransitionID, Digest, ActiveScope, ActiveAdditions);
           if not FIsolated then
           begin
-            RequireRollbackProcessesIdle;
+            StopInstallationTray(InstallDir);
+            RequireRollbackProcessesIdle(InstallDir);
             RequireScheduledWaptIdle(InstallDir);
           end;
           RestoreWaptServiceConfig(BackupRoot, Service, Manifest.Arrays['entries']);
@@ -3111,9 +2814,10 @@ begin
       on E: Exception do
       begin
         Diagnostic := 'Rollback failed while restoring or verifying historical WAPT';
-        if (E is ETransitionBackup) or (E is ETransitionState) or (E is ELocalPrecheck) or
+        if (E is ETransitionBackup) or (E is ETransitionNTFS) or (E is ETransitionState) or (E is ELocalPrecheck) or
           (E is ESecurityPrecheck) then Diagnostic := Copy(E.Message, 1, 500);
-        CommitState(tsRecoveryRequired, Diagnostic);
+        if ReadState in [tsRecoveryRequired, tsCompleted] then TryLog('ERROR explicit rollback: ' + Diagnostic)
+        else CommitState(tsRecoveryRequired, Diagnostic);
         raise;
       end;
     end;
@@ -3213,16 +2917,16 @@ begin
       Ini.Free;
       Lines.Free;
     end;
-    Result := CommitState(tsCompleted, '', '', 0, ReceivedDigest);
+    Result := CommitState(tsCompleted);
   finally
     Data.Free;
   end;
 end;
 
 function TTransitionStore.CommitState(Next: TTransitionState; const Diagnostic, BackupDigest: string;
-  InitialServiceState: DWORD; const InventoryDigest: string): Boolean;
+  InitialServiceState: DWORD): Boolean;
 var
-  Data, Confirmation: TJSONObject;
+  Data: TJSONObject;
   Current: TTransitionState;
   Stamp, EventText: string;
 begin
@@ -3241,7 +2945,12 @@ begin
       if Stamp > Data.Strings['updated_at'] then
         Data.Strings['updated_at'] := Stamp;
       if IsFailure(Next) then
-        Data.Strings['last_error'] := StateNames[Next];
+        Data.Strings['last_error'] := StateNames[Next]
+      else if Current = tsRecoveryRequired then
+      begin
+        Data.Delete('last_error');
+        Data.Add('last_error');
+      end;
       if (IsFailure(Next) or (Next = tsAborted)) and (Diagnostic <> '') then
       begin
         Data.Strings['last_error'] := Diagnostic;
@@ -3254,13 +2963,6 @@ begin
         Data.Objects['backup'].Booleans['verified'] := True;
         Data.Objects['backup'].Strings['manifest'] := 'backup/manifest.json';
         Data.Objects['backup'].Strings['sha256'] := BackupDigest;
-      end;
-      if Next = tsCompleted then
-      begin
-        Confirmation := TJSONObject.Create;
-        Data.Add('confirmation', Confirmation);
-        Confirmation.Add('inventory_sha256', InventoryDigest);
-        Confirmation.Add('confirmed_at', Stamp);
       end;
       Save(Data);
     finally

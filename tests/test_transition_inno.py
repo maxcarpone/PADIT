@@ -65,30 +65,15 @@ class TransitionInnoTest(unittest.TestCase):
         self.assertIn("GetIniString('names', Copy(Entry, 1, Divider - 1), '',", code)
         self.assertIn("if (Name = '')", code)
 
-    def test_product_cleanup_aborts_before_inno_purge(self):
-        code = recipe('common.iss').split('function RunProtectedCleanup', 1)[1]
-        code = code.split('function TransitionHttpsURL', 1)[0]
-        self.assertIn('if not ProductCleanupRequired then Exit;', code)
-        self.assertLess(code.index('ProductOpenEngine('), code.index('GetSHA256OfFile('))
-        self.assertLess(code.index('GetSHA256OfFile('), code.index('Exec('))
-        self.assertIn('ewWaitUntilTerminated', code)
-        self.assertIn('if not ProductCleanupSucceeded then', code)
-        self.assertIn('if not ProductCleanupRequired then RemoveInstallDir();', code)
-        self.assertLess(code.index('usDone:'), code.index('--finish-product-uninstall'))
-        self.assertLess(code.index('--finish-product-uninstall'), code.index('DeleteFile(ProductCleanupEngine)'))
-        self.assertIn("'Retired'", code)
-
-    def test_retired_receipt_requires_both_paths_absent(self):
-        code = recipe('common.iss').split('function ProductPathDefinitelyAbsent', 1)[1]
-        code = code.split('function TransitionHttpsURL', 1)[0]
-        self.assertIn('((Code = 2) or (Code = 3))', code)
-        self.assertIn('ProductPathDefinitelyAbsent(Engine) and', code)
-        self.assertIn("ProductPathDefinitelyAbsent(ExtractFileDir(Engine) + '\\' + Name)", code)
-        self.assertIn('CompareText(Binding, Marker) <> 0', code)
-        self.assertIn('RegGetValueNames', code)
-        self.assertIn('Code := DeleteProductMarkerKey', code)
-        self.assertIn('if Code <> 0 then RaiseException', code)
-        self.assertNotIn('RegDeleteValue', code)
+    def test_transition_trust_files_use_native_inno_uninstall(self):
+        common = recipe('common.iss')
+        for filename in ('padit-transition-https.cabundle', 'padit-transition-packages.pem'):
+            entries = [line for line in common.splitlines()
+                       if 'DestName: "%s"' % filename in line]
+            self.assertEqual(len(entries), 1)
+            self.assertIn('Flags: external ignoreversion', entries[0])
+            self.assertIn('Check: TransitionMode()', entries[0])
+        self.assertNotIn('PADIT.ProductUninstall', common)
 
     def test_production_orchestration_boundaries(self):
         def unit(name):
@@ -109,7 +94,6 @@ class TransitionInnoTest(unittest.TestCase):
         install = install.split('function TTransitionStore.RunFixtureOrchestrator', 1)[0]
         for first, last in (
             ('RequireInstallableRestorePlan;', 'OpenStorageFile(MarkerPath'),
-            ('PublishTransitionTrustFiles(', 'RunLockedInstaller('),
             ('RunLockedInstaller(', 'RecordInstallerOutcome(True);'),
             ('RecordInstallerOutcome(True);', 'FinishSettledInstaller'),
             ('RunLockedInstaller(', 'CloseHandle(Map)'),
@@ -119,9 +103,7 @@ class TransitionInnoTest(unittest.TestCase):
         local = local.split('function TTransitionStore.RunLocalOrchestrator', 1)[0]
         for first, last in (
             ('ReconcileInnoFiles(', 'VerifyHistoricalUninstallRegistry('),
-            ('VerifyHistoricalUninstallRegistry(', 'PersistUninstallInventory('),
-            ('PersistUninstallInventory(', 'RegisterProductUninstall('),
-            ('RegisterProductUninstall(', "Data.Add('local_install_verified'"),
+            ('VerifyHistoricalUninstallRegistry(', "Data.Add('local_install_verified'"),
         ):
             self.assertLess(local.index(first), local.index(last))
         failure = install.split('if OutcomeSaved then raise;', 1)[1]
@@ -132,7 +114,6 @@ class TransitionInnoTest(unittest.TestCase):
         settled = state.split('procedure TTransitionStore.CommitSettledInstaller', 1)[1]
         settled = settled.split('{$IFDEF N6C3B_FIXTURE}', 1)[0]
         self.assertLess(settled.index('DeleteFileW'), settled.index('CommitState(tsRollingBack)'))
-        self.assertIn('Remote operations require durable local verification', state)
         self.assertIn('Activation requires durable local installation verification', state)
 
     def test_existing_transition_guards(self):

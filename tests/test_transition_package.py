@@ -172,12 +172,13 @@ class TransitionPackageTest(unittest.TestCase):
         self.addCleanup(setattr, waptdevutils, '_verify_isolated_transition_installer', original)
         waptdevutils._verify_isolated_transition_installer = verify_native
         result = self.build(installer_trust='isolated', approved_installer_der_path=approved)
-        self.assertFalse(result['deployable'])
+        self.assertTrue(result['deployable'])
         self.assertEqual(len(native_calls), 1)
         with zipfile.ZipFile(result['localpath']) as package:
             policy = json.loads(package.read('signer-policy.json'))
             name = 'certificates/authenticode-installer.der'
             self.assertEqual(policy, dict(schema_version=2, installer_trust='isolated-self-signed',
+                engine_trust='wapt-pinned-signer',
                 engine_sha256='a' * 64, installer_sha256=hashlib.sha256(der).hexdigest(),
                 installer_certificate=name))
             self.assertEqual(package.read(name), der)
@@ -293,7 +294,7 @@ class TransitionPackageTest(unittest.TestCase):
         result = self.build(wapt_server_user='admin-test', wapt_server_passwd='server-password-test')
         self.assertEqual(result['package'], 'test-site-padit-transition')
         self.assertEqual(result['version'], '1.8.3.7759-1')
-        self.assertFalse(result['deployable'])
+        self.assertTrue(result['deployable'])
         self.assertEqual(self.console.uploads, [])
         self.assertEqual(self.console.projects, [])
         path = result['localpath']
@@ -301,12 +302,11 @@ class TransitionPackageTest(unittest.TestCase):
         self.assertEqual(entry.target_os, 'windows')
         self.assertEqual(entry.min_wapt_version, '1.8.2')
         self.assertEqual(entry.impacted_process, 'waptconsole,waptself')
-        self.assertIn('NOT DEPLOYABLE', entry.description)
         entry.unzip_package(target_dir=os.path.join(self.root, 'verified'), cabundle=self.cert)
         with zipfile.ZipFile(path) as package:
             names = set(package.namelist())
             self.assertTrue({'WAPT/control', 'setup.py', 'transition.json', 'waptagent.exe',
-                             'waptagent.sha256', 'patchs/wapttransition.exe', 'padit_transition_confirmation.py', 'certificates/https.pem',
+                             'waptagent.sha256', 'patchs/wapttransition.exe', 'certificates/https.pem',
                              'certificates/packages.pem', 'signer-policy.json', 'WAPT/manifest.sha256',
                              'WAPT/manifest.sha1'}.issubset(names))
             self.assertEqual(package.read('patchs/wapttransition.exe'), 'inert engine fixture')
@@ -328,17 +328,15 @@ class TransitionPackageTest(unittest.TestCase):
             self.assertEqual(package.read('waptagent.sha256'), '%s  waptagent.exe\n' % expected_sha256)
             for field in ('source_server_url', 'target_server_url', 'target_repo_url'):
                 self.assertEqual(transition[field], self.arguments[field])
-            self.assertFalse(transition['deployable'])
+            self.assertTrue(transition['deployable'])
             self.assertEqual(transition['schema_version'], 2)
             self.assertEqual(set(transition['components_sha256']), {
                 'waptagent.exe', 'waptagent.sha256', 'patchs/wapttransition.exe',
-                'padit_transition_confirmation.py', 'certificates/https.pem', 'certificates/packages.pem', 'signer-policy.json', 'setup.py', 'agent-inventory.json'})
+                'certificates/https.pem', 'certificates/packages.pem', 'signer-policy.json', 'setup.py', 'agent-inventory.json'})
             for name, digest in transition['components_sha256'].items():
                 self.assertEqual(hashlib.sha256(package.read(name)).hexdigest(), digest)
             namespace = {}
             eval(compile(package.read('setup.py'), 'setup.py', 'exec'), namespace)
-            with self.assertRaises(RuntimeError):
-                namespace['install']()
         self.assertEqual(os.listdir(self.output), [result['filename']])
 
     def test_fixture_hook_to_native_relay(self):
@@ -443,8 +441,6 @@ class TransitionPackageTest(unittest.TestCase):
                     return 'READY FOR LOCAL ORCHESTRATOR'
 
             fixture = Fixture()
-            with self.assertRaisesRegexp(RuntimeError, 'not deployable'):
-                namespace['install']()
             if scenario in ('boot', 'immediate'):
                 transition_id = namespace['install_fixture'](
                     self.console, entry, source, fixture, conf, root, root)
@@ -498,6 +494,26 @@ class TransitionPackageTest(unittest.TestCase):
         namespace['_windows_authenticode_signer'] = lambda path, handle: (
             'a' if os.path.basename(path) == 'wapttransition.exe' else 'b') * 64
         return entry, source, conf, namespace
+
+    def test_local_preparation_records_a_standalone_producer(self):
+        entry, source, conf, namespace = self._preparation_fixture()
+        collect = namespace['collect_historical_snapshot']
+        ordinary = json.loads(collect(conf, self.root, self.root))
+        self.assertIsNone(ordinary['preparation_pid'])
+        snapshots = []
+        namespace['_prepare_authenticated_payload'](self.console, entry, source, conf,
+            self.root, self.root, lambda engine, directory, digest, snapshot:
+            snapshots.append(json.loads(snapshot)), local_preparation=True)
+        self.assertEqual(len(snapshots), 1)
+        local = snapshots[0]
+        self.assertEqual(local['uuid'], ordinary['uuid'])
+        self.assertEqual(local['preparation_pid'], os.getpid())
+        self.assertGreater(local['preparation_created'], 0)
+        self.assertTrue(os.path.isfile(local['preparation_image']))
+        self.assertIsNone(local['preparation_task_id'])
+        with self.assertRaises(ValueError):
+            collect(conf, self.root, self.root, preparation_row_id=1,
+                    preparation_package='fixture-transition', local_preparation=True)
 
     def test_prepare_only_authenticated_python_boundary(self):
         entry, source, conf, namespace = self._preparation_fixture()
@@ -583,7 +599,7 @@ class TransitionPackageTest(unittest.TestCase):
         before, snapshot = namespace['_prepare_authenticated_payload'](
             self.console, entry, source, conf, self.root, self.root, capture)
         # Fault after Initialize and staging has started, before committing approval.
-        with open(os.path.join(source, 'padit_transition_confirmation.py'), 'ab') as stream:
+        with open(os.path.join(source, 'certificates', 'https.pem'), 'ab') as stream:
             stream.write(' ')
         rc, text = run('prepare-only', interrupted, source, manifest_digest, data=snapshot + '\n')
         self.assertNotEqual(rc, 0)
@@ -655,7 +671,7 @@ class TransitionPackageTest(unittest.TestCase):
         run('abandon-preparation', root, identifier, error='cannot be abandoned')
 
         # Fault before approval. Preserve both the partial staging and its log.
-        component = 'padit_transition_confirmation.py'
+        component = 'certificates/https.pem'
         original = self._read_preparation_file(source, component)
         write_at(os.path.join(source, component), original + ' ')
         run('prepare-only', partial, source, digest, data=snapshot + '\n',
@@ -1116,13 +1132,10 @@ class TransitionPackageTest(unittest.TestCase):
         with open(os.path.join(source, 'setup.py'), 'rb') as script:
             eval(compile(script.read(), 'setup.py', 'exec'), namespace)
         calls = []
-        pin = ['a' * 64]
         namespace['_check_protected_payload'] = lambda path: None
 
         def signer(path, handle):
-            self.assertTrue(handle)
-            self.assertEqual(os.path.basename(path), 'wapttransition.exe')
-            return pin[0]
+            self.fail('VM must use the authenticated image digest for the first engine launch')
 
         def isolated(engine, agent, cert, digest, signer_pin):
             self.assertEqual(digest, hashlib.sha256('inert installer fixture').hexdigest())
@@ -1142,11 +1155,16 @@ class TransitionPackageTest(unittest.TestCase):
         gated()
         self.assertEqual(calls, ['isolated', 'launch'])
         del calls[:]
-        pin[0] = hashlib.sha256(der).hexdigest()
-        with self.assertRaisesRegexp(RuntimeError, 'Unauthorized.*engine'):
+        staged_engine = os.path.join(stage, 'patchs', 'wapttransition.exe')
+        with open(staged_engine, 'rb') as stream:
+            engine_bytes = stream.read()
+        with open(staged_engine, 'ab') as stream:
+            stream.write('tampered')
+        with self.assertRaisesRegexp(RuntimeError, 'image differs'):
             gated()
         self.assertEqual(calls, [])
-        pin[0] = 'a' * 64
+        with open(staged_engine, 'wb') as stream:
+            stream.write(engine_bytes)
         staged_der = os.path.join(stage, 'certificates', 'authenticode-installer.der')
         os.remove(staged_der)
         with self.assertRaisesRegexp(RuntimeError, 'Missing or unsafe'):
@@ -1183,7 +1201,7 @@ class TransitionPackageTest(unittest.TestCase):
             if der_in_manifest:
                 hashes[namespace['_INSTALLER_DER']] = pin
             docs = {'signer-policy.json': raw_policy, 'transition.json': json.dumps(dict(
-                schema_version=2, deployable=False, components_sha256=hashes))}
+                schema_version=2, deployable=True, components_sha256=hashes))}
             def read(name, limit):
                 self.assertTrue(authenticated)
                 return docs[name]
@@ -1226,7 +1244,7 @@ class TransitionPackageTest(unittest.TestCase):
         def prepare(root, digest):
             return invoke(['prepare', root, source, digest], '{"uuid":"fixture"}\n')
 
-        helper = os.path.join(source, 'padit_transition_confirmation.py')
+        helper = os.path.join(source, 'certificates', 'https.pem')
         with open(helper, 'ab') as stream:
             stream.write('# modified')
         bad_root = os.path.join(self.root, 'modified')
@@ -1239,7 +1257,7 @@ class TransitionPackageTest(unittest.TestCase):
         self.assertIn('No fully staged', out)
         with zipfile.ZipFile(package) as archive:
             with open(helper, 'wb') as stream:
-                stream.write(archive.read('padit_transition_confirmation.py'))
+                stream.write(archive.read('certificates/https.pem'))
         code, out = prepare(os.path.join(self.root, 'wrong-manifest'), '0' * 64)
         self.assertNotEqual(code, 0)
         self.assertIn('source component SHA256', out)
@@ -1399,6 +1417,13 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
             self.assertIn('|transition.dll}', effective)
             self.assertIn('check: "ClassicInstall()"', effective)
             self.assertIn('check: "TransitionMode()"', effective)
+            private_files = [line for line in frozen if 'TransitionContentName|' in line]
+            classic_files = [line for line in private_files if 'check: "ClassicInstall()"' in line]
+            transition_files = [line for line in private_files if 'check: "TransitionMode()"' in line]
+            self.assertEqual(len(classic_files), 2)
+            self.assertEqual(len(transition_files), 3)
+            self.assertTrue(all('ignoreversion' not in line for line in classic_files))
+            self.assertTrue(all('flags: "ignoreversion"' in line for line in transition_files))
             self.assertIn(r'name: "{app}\DLLs\empty"', effective)
             with self.assertRaisesRegexp(ValueError, 'Required Inno source'):
                 waptdevutils._describe_agent_recipe(recipe.replace('skipifsourcedoesntexist', 'ignoreversion'),
@@ -1423,6 +1448,52 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
                                                                   'Flags: regserver recursesubdirs'), self.root)
         finally:
             waptdevutils._INVENTORY_CODE_SHA256 = original
+
+    def test_finalization_waits_for_current_inventory(self):
+        class PendingMigration(object):
+            def migration_id(self, active_only=False):
+                if not active_only:
+                    raise AssertionError('Finalization must use the active transition')
+                return 'current-transition'
+
+            def read_param(self, name):
+                if name != 'padit_migration_inventory':
+                    raise AssertionError('Unexpected parameter')
+                return 'previous-transition'
+
+        original = common.subprocess.check_call
+        self.addCleanup(setattr, common.subprocess, 'check_call', original)
+        calls = []
+        common.subprocess.check_call = lambda *args, **kwargs: calls.append(args)
+        common.Wapt.finalize_migration.im_func(PendingMigration())
+        self.assertEqual(calls, [])
+
+    def test_closed_migration_provenance_matches_endpoint(self):
+        from win32com.shell import shell
+        root = os.path.join(self.root, 'PADIT', 'Transition')
+        os.makedirs(root)
+        original = shell.SHGetFolderPath
+        self.addCleanup(setattr, shell, 'SHGetFolderPath', original)
+        shell.SHGetFolderPath = lambda *args: unicode(self.root, 'mbcs')
+        identifier = '028684ff-2d55-46ba-aa3c-f2d40a69dc28'
+        class WaptStatus(object):
+            host_uuid = 'fixture'
+            wapt_base_dir = r'C:\PADIT'
+
+        class Server(object):
+            server_url = 'https://target.example.test'
+
+        status = WaptStatus()
+        status.waptserver = Server()
+        with open(os.path.join(root, 'migration.json'), 'wb') as stream:
+            json.dump(dict(state='COMPLETED', local_install_verified='plan',
+                           transition_id=identifier, host=dict(uuid=status.host_uuid),
+                           source=dict(install_dir=status.wapt_base_dir),
+                           target=dict(url=status.waptserver.server_url)), stream)
+        self.assertEqual(common.Wapt.migration_id.im_func(status), identifier)
+        self.assertIsNone(common.Wapt.migration_id.im_func(status, active_only=True))
+        status.waptserver.server_url = 'https://another.example.test'
+        self.assertIsNone(common.Wapt.migration_id.im_func(status))
 
     def test_inventory_normalization_excludes_transition_code(self):
         before = ["function PrepareToInstall(var NeedsRestart: Boolean): String;",
@@ -1519,11 +1590,11 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
         with self.assertRaises(ValueError):
             self.build()
 
-    def test_non_deployable_package_cannot_be_published(self):
+    def test_transition_is_exported_for_the_historical_server(self):
         with self.assertRaises(RuntimeError) as error:
             self.build(publish=True, wapt_server_user='admin-test',
                        wapt_server_passwd='server-password-test')
-        self.assertIn('non-deployable', str(error.exception))
+        self.assertIn('historical server', str(error.exception))
         self.assertEqual(self.console.uploads, [])
         self.assertEqual(self.repo.updates, 0)
         self.assertEqual(os.listdir(self.output), [])

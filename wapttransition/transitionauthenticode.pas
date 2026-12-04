@@ -15,6 +15,8 @@ procedure CheckIsolatedInstallerFromHandles(Image, Certificate: THandle;
 procedure CheckIsolatedInstallerFiles(const ImagePath, CertificatePath: UnicodeString;
   const ExpectedFileSHA256, ExpectedSignerSHA256: string);
 
+procedure CheckPinnedEngine(Image: THandle; const ExpectedSignerSHA256: string);
+
 implementation
 
 uses JwaWinCrypt, JwaImageHlp, transitionsecurity, transitionstorage;
@@ -91,18 +93,23 @@ var
   EKU: PCERT_ENHKEY_USAGE;
   CodeSigning: Boolean;
 begin
-  Require((Cert <> nil) and (Cert^.cbCertEncoded = DWORD(Length(DER))) and
-    CompareMem(Cert^.pbCertEncoded, @DER[0], Length(DER)), 'CMS signer is not the approved certificate');
+  Require(Cert <> nil, 'Missing CMS signer');
+  if Length(DER) <> 0 then
+    Require((Cert^.cbCertEncoded = DWORD(Length(DER))) and
+      CompareMem(Cert^.pbCertEncoded, @DER[0], Length(DER)), 'CMS signer is not the approved certificate');
   Size := SizeOf(Hash);
   Require(CryptHashCertificate(0, Sha256Algorithm, 0, Cert^.pbCertEncoded,
     Cert^.cbCertEncoded, @Hash[0], Size) and (Size = SizeOf(Hash)), 'Cannot compute signer SHA256');
   Actual := '';
   for I := Low(Hash) to High(Hash) do Actual := Actual + IntToHex(Hash[I], 2);
   RequireAuthorizedSigner(LowerCase(Actual), Pin);
-  Require(CertCompareCertificateName(X509_ASN_ENCODING, @Cert^.pCertInfo^.Issuer,
-    @Cert^.pCertInfo^.Subject), 'Approved certificate is not self-issued');
-  Require(CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
-    Cert, CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, Cert, 0, nil), 'Invalid certificate self-signature');
+  if Length(DER) <> 0 then
+  begin
+    Require(CertCompareCertificateName(X509_ASN_ENCODING, @Cert^.pCertInfo^.Issuer,
+      @Cert^.pCertInfo^.Subject), 'Approved certificate is not self-issued');
+    Require(CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
+      Cert, CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, Cert, 0, nil), 'Invalid certificate self-signature');
+  end;
   Require(CertVerifyTimeValidity(nil, Cert^.pCertInfo) = 0, 'Certificate is outside its validity period');
   Size := 0;
   Require(CertGetEnhancedKeyUsage(Cert, CERT_FIND_EXT_ONLY_ENHKEY_USAGE_FLAG, nil, Size) and
@@ -121,8 +128,8 @@ begin
       ((Usage and CERT_DIGITAL_SIGNATURE_KEY_USAGE) <> 0), 'Certificate requires digitalSignature key usage');
 end;
 
-procedure CheckIsolatedInstaller(Installer: THandle; const ApprovedDER: TBytes;
-  const ExpectedFileSHA256, ExpectedSignerSHA256: string);
+procedure CheckIsolatedImage(Installer: THandle; const ApprovedDER: TBytes;
+  const ExpectedSignerSHA256: string);
 var
   Subject: TSIPSubjectInfo;
   SubjectType: TGUID;
@@ -137,9 +144,6 @@ var
   Indirect: PSIPIndirectData;
 begin
   Require((SizeOf(TSIPSubjectInfo) = 80) and (SizeOf(TSIPIndirectData) = 32), 'Unexpected Win32 SIP layout');
-  Require((Length(ApprovedDER) > 0) and (Length(ApprovedDER) <= 65536), 'Missing approved DER certificate');
-  Require((Length(ExpectedFileSHA256) = 64) and SameText(FileSHA256(Installer), ExpectedFileSHA256),
-    'Installer SHA256 mismatch');
   Require(SIPSubject(nil, Installer, SubjectType) and IsEqualGUID(SubjectType, PETypedSubject),
     'Installer is not a supported PE');
   Count := 0;
@@ -211,6 +215,21 @@ begin
   finally
     CryptMsgClose(Msg);
   end;
+end;
+
+procedure CheckIsolatedInstaller(Installer: THandle; const ApprovedDER: TBytes;
+  const ExpectedFileSHA256, ExpectedSignerSHA256: string);
+begin
+  Require((Length(ApprovedDER) > 0) and (Length(ApprovedDER) <= 65536), 'Missing approved DER certificate');
+  Require((Length(ExpectedFileSHA256) = 64) and SameText(FileSHA256(Installer), ExpectedFileSHA256),
+    'Installer SHA256 mismatch');
+  CheckIsolatedImage(Installer, ApprovedDER, ExpectedSignerSHA256);
+end;
+
+procedure CheckPinnedEngine(Image: THandle; const ExpectedSignerSHA256: string);
+begin
+  // The trusted WAPT manifest authorizes this exact signing certificate.
+  CheckIsolatedImage(Image, nil, ExpectedSignerSHA256);
 end;
 
 procedure CheckIsolatedInstallerFromHandles(Image, Certificate: THandle;

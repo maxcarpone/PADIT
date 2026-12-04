@@ -3853,7 +3853,180 @@ Qualification intégrale réalisée par Max et ChatGPT sur waptworm, Debian 12 e
 - Prochaine etape N6C.4 : qualification Windows reelle sur VM dediee, notamment relais SYSTEM et demarrage naturel, SCM et inactivite, Inno et slot historique, preuves et ACL NTFS/HKLM, reprise apres interruption, confirmation et rollback. N6D : migration pilote avec possibilite de retour arriere, apres validation N6C.4. Les PASS deja acquis portent sur les qualifications ciblees, sans migration reelle.
 - Hook verrouille, garde avant installer.pending fermee, paquet NON DEPLOYABLE et publication interdite. Aucun agent historique concerne par cette integration.
 
+### W109-126-N6C.4B — Acquis du 02/12/2026 et autorisation limitée à arbitrer
+
+- Base officielle release/1.8.3 à e3086f648408b1f7e68a98a96d1ce5b478545ba8. N6C.3 intégré et qualifications acquises.
+- Construction Windows x86 signée PADIT 1.8.3.7778 PASS. SHA256 de waptsetup.exe : 2C7B3EA593A7A8BF0A120FF63AF88FF3616E91C79DE32A00E31A9B2CC7EA06BE.
+- Construction Debian serveur et setup 7778 PASS avec réutilisation de /tmp/padit-rc1-server-runtime.
+- Sauvegarde DR complète v1.1 PASS. Archive /var/www/padit-backups/wapt-dr-waptworm-20261202-132019.tar, SHA256 0cd204fd03653b12a3d248fbba35ab36fbc799dca69efbc3075d4f7f2fbf4131.
+- Mise à niveau de waptworm vers 7778 PASS. Python 2.7.18, OpenSSL 3.5.9 et cryptography 3.3.2 installés. Configuration serveur et cardinalités des six tables PostgreSQL conservées.
+- Console cible 7778 installée sur VM107. Génération réelle de l’agent PASS. Transport de la paire EXE/inventaire par waptupgrade et correspondance des deux SHA256 au manifeste PASS. La console génère les livrables et le serveur les héberge. Contrat historique de l’EXE seul conservé.
+- Agent /var/www/wapt/waptagent.exe, SHA256 0d41067a1b29826da75e0d572540c5fd59e54953903844e16e999b9301c52db6.
+- Paire dans /var/www/wapt/0790007d-waptupgrade_1.8.3.7778-9_all_1f3984ab4d77c85e606e7b62ba0544ed.wapt. SHA256 de l’enveloppe JSON : a1487acfb4c115849db8b84349fa6fc57d46ad10fc2e2a731fb4a8b5566e9ca5.
+- VM103 dédiée : Windows 10 Professionnel 22H2 x64, WAPT Community 1.8.2.7393, WAPTService Running / Automatic, serveur historique https://172.20.127.81, slot Inno unins000. Connectivité console historique et snapshot Proxmox PASS. Cible prévue : waptworm PADIT 7778, console cible VM107.
+- Proposition à arbitrer : autorisation détachée signée après préparation, liée à l’identité de VM103, à l’identifiant de transition, au contenu authentifié et à la cible attendue. Le moteur commun RC1 vérifie et consomme l’autorisation sous le verrou existant. Le garde d’attribution actuel reste une condition d’entrée : aucune autorisation ne tient lieu de preuve de restauration.
+- Hook verrouillé, verrou avant installer.pending fermé, paquet NON DÉPLOYABLE, publication interdite. Essai réel à autoriser séparément.
+
+
+### W109-126-N6C.4B — Mise en œuvre en cours
+
+- Vérification native CMS détachée ajoutée : signataire unique, digest SHA256, pin DER explicite et distinct du rôle Authenticode, validité et usages Code Signing. Compilation ciblée Win32 : PASS. Fixture CMS Win32 PASS avec certificat jetable : signature detachee, document modifie, empreintes incorrecte ou absente et CMS tronque.
+- Autorisation VM103 non opérationnelle. Le moteur reconstruit le document à partir du contexte authentifié, exige un pin indépendant protégé, revalide le document avant programmation et revendication, puis persiste la consommation avec la revendication. La reprise exige cette consommation. Le précontrôle accepte le manifeste v2. Le raccordement reste à qualifier en intégration.
+- Le garde des nouvelles destinations reste en place. La couverture doit être vérifiée pour tous les ajouts. La comparaison de site-packages avec la sauvegarde et le scellement de ses preuves restent dans la phase de publication après Inno. Il faut vérifier le périmètre historique avant lancement et exercer la restauration lorsque Inno échoue avant le scellement. Aucune signature, génération ou exécution opérationnelle autorisée à ce stade.
+
+
+### W109-126-N6C.4B — Recentrage fonctionnel
+
+- CMS suspendu. Recommandation à valider : essai local ponctuel sur VM103 depuis le paquet WAPT signé, sans publication, limité par la remise locale du paquet et le contrôle réseau des accès aux serveurs. Maintenir Authenticode, manifeste, contrôle de l’identité, relais SYSTEM, verrou et états. Conserver les protections actuelles jusqu’à décision explicite.
+- Garde de restauration : contrôle avant Inno de l’arbre historique contre la sauvegarde, des routes authentifiées des nouveaux fichiers, des destinations CA et de leurs condensats, et des répertoires sur NTFS. Le scellement après Inno réutilise la même comparaison de l’arbre historique.
+- En cas d’échec avant scellement, vérifier que l’arbre historique est encore couvert et que les noms réservés aux renommages sont libres. Préserver l’extraction privée, les preuves et les objets non attribués. Signaler toute divergence par le chemin de récupération existant.
+- Compilation ciblée moteur et banc Win32 PASS. Banc n6c4b-unsealed bloqué avant assertions en session Codex non élevée (Win32 1307). Exécuter uniquement ce scénario en Maintenance élevée. Qualification réelle VM103, signature et publication non réalisées.
+
+
+### W109-126-N6C.4B — Finalisation simplifiée
+
+- Maintenance élevée, 02/12/2026 : PASS n6c4b-unsealed, code 0. Garde de restauration avant Inno et contrôle du rollback avant scellement qualifiés. Aucun essai acquis rejoué.
+- Abandon validé de la couche CMS détachée. Le moteur commun réutilise la préparation authentifiée locale, le relais SYSTEM et la reprise existants. Authenticode et vérifications des composants conservés. Le précontrôle reste compatible avec le manifeste v2.
+- Qualification VM103 : remise directe du paquet WAPT signé, snapshot Proxmox et accès réseau limité à la VM dédiée. Réutiliser sans modification la paire agent 7778/inventaire de waptworm. Hook public verrouillé, deployable=false, publication interdite.
+- Compilation ciblée Win32, contrôle statique du retrait CMS et des protections publiques PASS. Le lancement CLI sous Codex non élevé ne donne pas de résultat exploitable. Moteur non signé prêt pour Maintenance : W109-126-N6C4B-wapttransition-unsigned.exe, SHA256 4601D4FC916488C6ABBFCBBC1BDDA01E7273BB0EC27DC11EB649DDC2E5649083. Signature et essai réel à effectuer par Maintenance.
+
+
+- Préparation manuelle : persistance du PID, de la date de création et de l’image du producteur Python ponctuel, sans identifiant de tâche WAPT. L’inventaire signé est verrouillé dès son authentification. Test Python 2.7 ciblé PASS (1 scénario). Le pilote Maintenance de transfert a passé le contrôle syntaxique Python 2.7. Il génère localement ou prépare sur VM103 et ne programme aucun relais.
+
+
+### W109-129 — Confiance Authenticode isolée du moteur de transition
+
+- Acquis Maintenance sur le candidat précédent : signature du moteur PASS (SHA256 E71A567CFBDFC469AF45AA4944733F8993F9DC8952C1BA87DE112BD91D78E3F0), génération locale du paquet signé PASS, transfert VM103 PASS. Préparation VM103 FAIL dans _windows_authenticode_signer pour patchs/wapttransition.exe. Aucune racine Thouet Software dans LocalMachine\Root ou CurrentUser\Root sur cette VM. Le code WinTrust exact du premier essai VM103 reste inconnu.
+- Politique signée engine_trust=wapt-pinned-signer pour la génération en mode isolé. Le générateur garde WinTrust et le pin Authenticode indépendant avant signature WAPT. Le premier lancement se fonde sur le SHA256 du fichier sous verrou et le manifeste WAPT authentifié. En natif, mutualisation SIP/CMS avec le vérificateur de l’agent et contrôle du certificat moteur exact par pin signé, validité et usages. Les contrôles natifs de staging, de reprise, du moteur courant et de la copie produit sont couverts. Les anciennes politiques sans déclaration de mode continuent à utiliser WinTrust sur le poste.
+- Compilation Win32 PASS. Trois tests Python ciblés PASS. Fixture PE Win32 signée par une feuille issue d’une CA absente des magasins : diagnostic WinTrust 0x800B010A avec nom de fichier, acceptation du pin exact, refus du mauvais pin, du PE modifié et du PE sans signature, tous PASS. Ce statut est celui de la fixture, pas celui de VM103.
+- Fichiers dans PADIT-transfer\W109-129 : moteur Win32 non signé, waptdevutils.py et template. Réutiliser le pilote et le flux W109-128D avec cette copie isolée actualisée. Signature Maintenance et nouvelle génération locale requises. Réutiliser l’agent 7778 signé et son inventaire. Aucune VM modifiée, aucun magasin modifié, aucune publication. Hook public verrouillé, deployable=false.
+
+
+### W109-130D — ACL standard des ancêtres de ProgramData
+
+- VM103 : Authenticode franchi. Le contrôle NTFS refuse l’ACE Users Write (CI, applicable à ProgramData, explicite) via FILE_WRITE_ATTRIBUTES. ACL racine relevée : TrustedInstaller propriétaire, AppendData pour Authenticated Users, FullControl pour SYSTEM et Administrateurs, ReadAndExecute/Synchronize pour Users. ProgramData appartient à SYSTEM.
+- Les droits Write standard sont admissibles sur un ancêtre non vide. Refus conservé pour suppression, suppression d’enfants, changement de propriétaire ou de DACL et accès complet par un SID non privilégié. Pour un ancêtre vide, conserver le refus des écritures d’attributs. Les handles sont conservés sans partage de suppression et les points de réanalyse vérifiés avant et après préparation du chemin. Les DACL protégées PADIT restent strictes. Le diagnostic indique chemin, index ACE, SID, masque et drapeaux.
+- Banc Win32 en mémoire, DACL reconstituées d’après VM103 : 7/7 PASS (racine et ProgramData admis, ancêtre vide inscriptible et droits dangereux refusés). Compilation ciblée moteur Win32 PASS. Qualification de préparation avec le nouveau moteur sur VM103 reste à effectuer.
+- Moteur non signé PADIT-transfer\W109-130D-wapttransition-unsigned.exe, SHA256 967BD86DC589FEBF7584469618A873D21FEA385A78749B900ABD9C91FDC61F8A. Signer en Maintenance, puis régénérer localement via W109-129/W109-128D avec l’agent 7778 et son inventaire d’origine. Hook verrouillé, deployable=false, publication interdite. Aucune ACL existante modifiée. Générateur, template et pilote conservés.
+
+
+### W109-131A/B/C/D — Préparation réelle sur VM103
+
+- PASS communiqué par Maintenance le 03/12/2026. Préparation réelle sur VM103 : PREPARED {3DD1473B-3CFB-425B-8280-FF628FC3D7B0}.
+- Conserver cette préparation. Le relais et le rollback réel restent à qualifier. Les entrées natives existantes ne permettent pas de forcer un échec Inno certain sur ce candidat : la programmation du relais lance le parcours nominal et peut atteindre la confirmation serveur.
+
+
+### W109-132A — Vérification VM103 et décision de migration nominale
+
+- PASS communiqué par Maintenance le 03/12/2026. Vérification native de la transition {3DD1473B-3CFB-425B-8280-FF628FC3D7B0} PASS. État PRECHECK et WAPTService Running. Nouveau snapshot Proxmox réalisé dans cet état.
+- Décision validée : effectuer la migration nominale avant de qualifier le rollback. Réutiliser la préparation existante et programmer le relais SYSTEM avec --program-historical-relay et le même identifiant. Migration encore à exécuter sur VM103.
+
+### W109-132B — Premier relais réel VM103
+
+- 03/12/2026, transition {3DD1473B-3CFB-425B-8280-FF628FC3D7B0}. Préparation authentifiée, revendication du relais, contrôle d’inactivité, vérification du contenu et désactivation du déclencheur constatés. À 08:31:18.513Z, PRECHECK -> PRECHECK_FAILED (Missing transition payload file). Échec avant le démarrage de la sauvegarde et de l’installation.
+- Cause établie dans les sources : InspectLocalAgent exige encore patchs\waptdeploy.exe pour estimer la taille de la charge utile. La préparation et le relais contrôlent le contenu authentifié qui contient patchs\wapttransition.exe. Le paquet omet volontairement waptdeploy.exe, comme le vérifie le test de structure.
+- Correction minimale à valider : aligner le nom du moteur contrôlé par le précontrôle sur le contrat réel, en examinant les fixtures qui utilisent le format historique. Aucun changement de code ni reconstruction dans ce diagnostic. Ne pas relancer cette préparation en état PRECHECK_FAILED.
+
+
+### W109-132B — Correction du contrat de précontrôle
+
+- InspectLocalAgent utilise patchs\wapttransition.exe pour estimer la taille de la charge utile. Un fichier manquant affiche désormais son chemin complet. Revue ciblée du staging, du relais et du précontrôle : aucune autre référence à waptdeploy.exe dans le moteur natif. Le test négatif du paquet et le parcours waptupgrade historique conservent leurs références.
+- Banc Win32 ciblé PASS : charge utile v2 avec le moteur actuel seul, puis refus avec chemin exact lorsque le moteur manque. Compilation moteur Win32 et git diff --check PASS. Aucun essai acquis rejoué.
+- Moteur non signé PADIT-transfer\W109-132B-wapttransition-unsigned.exe, SHA256 0132C4458C5EDA046B7AA8B1B1DA4F4D3859188E0C1B87FB704B2691888EC47F. Signature Maintenance et nouvelle génération locale nécessaires avec les mêmes générateur, template, pilote, agent 7778 et inventaire. La transition en PRECHECK_FAILED conserve ses preuves. Qualification réelle avec le nouveau paquet à effectuer.
+
+
+### W109-133A/B/D — Relais VM103 et code 4 avant revendication
+
+- 03/12/2026, signature W109-133A PASS, génération W109-133B PASS, préparation réelle W109-133D PASS après restauration du snapshot initial de VM103. Transition {E6ECA2F7-45EF-4D52-A129-943A56A6420C}. Programmation PASS. Dernière ligne de préparation à 09:11:47.014Z. Tâche Ready, dernier démarrage local 10:12:12, LastTaskResult 4, aucun prochain déclenchement ni déclenchement manqué. Aucune revendication journalisée.
+- Dans le moteur, le code 4 correspond à une expiration après 30 s de violations de partage sur transition.lock. Le relais valide son démarrage et écrit relay-started avant le verrou. En cas de contention expirée, il écrit relay-timeout pour le même nonce avant de retourner 4. Le code du Planificateur doit être corrélé aux marqueurs et à la tentative persistée.
+- W109-132B avait obtenu le verrou et atteint le précontrôle ; le nouvel essai peut rencontrer le processus de programmation encore détenteur ou un accès concurrent au fichier de verrou. Aucun détenteur identifié par le journal. Reprise avec --resume-historical-relay et le même identifiant uniquement si la contention est attribuable et la tâche cohérente au repos. Aucune nouvelle préparation, aucune modification du moteur.
+
+
+### W109-133G — Revue fonctionnelle après reprise du relais VM103
+
+- 03/12/2026, transition {E6ECA2F7-45EF-4D52-A129-943A56A6420C}. Reprise après contention PASS : revendication 09:24:45.773Z, inactivité 09:24:45.929Z, contenu validé et tâche désactivée 09:24:45.945Z. Puis PRECHECK_FAILED à 09:24:49.507Z (Unsupported historical snapshot format), avant sauvegarde.
+- Défaut avéré : collect_historical_snapshot émet 11 champs en schéma 1, dont preparation_created et preparation_image. PrepareAuthenticatedPayload contrôle le type et la version sans exiger 9 champs ; VerifyHistoricalPreparationIdle consomme les nouveaux champs ; InspectLocalAgent exige encore exactement 9 champs. Le banc natif construit manuellement les 9 anciens champs, ce qui explique son PASS. Aligner le lecteur natif et couvrir le contrat avec un instantané produit par le template avant reconstruction.
+- Revue statique : manifeste v2 avec wapttransition.exe ; enveloppe inventaire v1, corps v3 et référence PE ; state.json avec digest du manifeste et du snapshot ; backup/manifest.json v1 avec identifiant et digest ; restore-plan.json v1 lié aux digests d’enveloppe, corps, installateur et sauvegarde ; table Inno et preuves liées au plan ; issue Inno durable avant suppression de installer.pending ; publication et enregistrement local avant appels serveur ; reçus et intention vérifiés avant activation. Le relais local appelle l’orchestrateur de production. Le hook public fermé et deployable=false restent compatibles avec ce parcours.
+- Compatibilité restant à vérifier sur la véritable VM : formes exactes AppParameters/Application et AppPath vues par Inno, prérequis redistribuable x86 si activé, intégralité de l’arbre site-packages et slot unins000 dans la vue de registre, exécution de l’inventaire par le runtime installé, disponibilité du service après confirmation. Aucune hypothèse assimilée à un nouvel échec. Contrat de reprise connu : si la cible n’a pas reçu une première inscription et ne possède aucune fiche authentifiable, /transition/status ne peut pas produire de reçu ; résultat conservé en attente, sans rejeu automatique.
+- Revue statique uniquement. Aucun code, binaire, paquet ni VM modifié. La qualification nominale au-delà du précontrôle reste ouverte.
+
+
+### W109-134 — Contrat historical.json v1
+
+- InspectLocalAgent valide le numéro de schéma, les champs consommés, leurs types et la cohérence des valeurs sans compter les propriétés. Le relais continue de vérifier les informations de producteur au moment de leur utilisation.
+- Le test de contrat a révélé une conversion FPC des échappements Unicode JSON en point d’interrogation sous ACP 1252. Lecture de l’instantané historique en UTF-8 dans le précontrôle et le relais, avec restauration immédiate de la page de codes précédente. Le générateur, le template, le pilote et la paire agent 7778/inventaire sont conservés.
+- PASS Win32 sur les octets du vrai template Python 2.7 produits à partir d’une base SQLite de fixture : instantané v1, chemins U+6F22, champs supplémentaires, refus du schéma et des champs invalides. Aucun autre désaccord avéré lors de la comparaison des compteurs stricts des documents nominaux. Compilation moteur Win32 et git diff --check PASS.
+- VM109 est la référence PADIT vers PADIT ; VM103 reste la référence WAPT Community 1.8.2.7393 vers PADIT. Sur VM109, le contrôle SCM depuis Codex renvoie accès refusé (code 5) et les métadonnées visibles indiquent 1.8.2.7393. L’installation active PADIT n’a donc pas été identifiée dans cette session et aucune qualification ne lui est attribuée. Aucune intervention sur les agents.
+- Moteur non signé PADIT-transfer\W109-134-wapttransition-unsigned.exe, SHA256 CD84CC6F774813905E3E620A617D8407C01D65371D22B1E112D99E195BA9195F. Signer en Maintenance et régénérer le paquet local avec le flux habituel.
+
+
+### W109-135A — Précontrôles en lecture seule sur le véritable agent VM109
+
+- Maintenance confirme WAPT Community 1.8.2.7393 (PE, --version, version-full). WAPTService Running, AUTO_START, LocalSystem, NSSM win64. Application waptpython.exe et AppDirectory sous C:\Program Files (x86)\wapt ; AppParameters désigne waptservice\service.py entre guillemets. La mention de VM109 comme agent PADIT dans W109-134 est rectifiée. PADIT vers PADIT et WAPT vers PADIT restent au périmètre.
+- Codex, depuis le runtime historique installé : vérification de la signature du paquet WAPT transféré PASS ; collecte du véritable historical.json par le template PASS, UUID matériel cohérent avec SQLite. Le lecteur natif W109-134 accepte le document réel et les chemins INI/SQLite, puis s’arrête sur Missing machine private key. Accès au dossier private et aux métadonnées des fichiers refusé depuis Codex ; le diagnostic générique ne démontre pas une clé absente.
+- Banc ponctuel PADIT-transfer\W109-135A prêt pour Maintenance : capture en lecture seule et RunLocalPrecheck dans un stockage temporaire isolé, sans relais ni orchestrateur. Le contrôle complet des préconditions locales reste à effectuer en session élevée. Aucune intervention sur le service, aucune écriture dans l’agent ni inscription serveur. Aucune reconstruction du moteur.
+
+
+### W109-135B — Précontrôles réels VM109 et limite non destructive
+
+- Maintenance administrateur PASS : signature WAPT, instantané historique réel, chemins d’identité et file WAPT. Source WAPT Community 1.8.2.7393, cible PADIT 1.8.3.7778, identification hardware. Dossier : C:\Users\MAINTE~1\AppData\Local\Temp\W109-135A-f22460a1dc8a48489080281e8de2a2bd.
+- Vérification complémentaire en lecture seule : WAPT_is1 dans la vue 32 bits référence unins000.exe ; unins000.exe, unins000.dat et lib\site-packages sont présents sur VM109. Ce relevé ne valide pas leur couverture par une sauvegarde.
+- Limite : RunBackup exige PREPARED et arrête le service même si le stockage est isolé ; CaptureBackup ouvre la base avec FILE_SHARE_READ et exige l’absence de fichiers SQLite annexes après mise au repos. EnsureLocalRestorePlan exige BACKUP_VERIFIED et le manifeste de sauvegarde vérifié correspondant. Une copie à chaud ne qualifie pas ce contrat. Poursuivre la sauvegarde et le plan sur VM103.
+- Aucun arrêt de service, copie SQLite à chaud, lancement Inno, inscription ou reconstruction. Aucune commande Maintenance supplémentaire nécessaire sur VM109 pour ce lot.
+
+
+### W109-136E — Précontrôle et sauvegarde réels VM103, diagnostic PE
+
+- Transition {2CF77113-886D-4E61-9A7B-D7EEC289C217}, 03/12/2026. Contrôles locaux PASS 10:06:32.560Z, PREPARED 10:06:34.576Z, BACKUP_IN_PROGRESS 10:06:37.749Z, sauvegarde vérifiée PASS 10:08:37.607Z. Refus Missing installer PE inventory reference 10:08:41.548Z ; ABORTED 10:08:43.216Z avant INSTALLING et Inno.
+- Banc temporaire du lecteur natif exact sur agent signé 7778 et enveloppe réelle de waptupgrade : référence présente. VerQueryValueW réussit pour OriginalFilename dans la traduction 000004B0 et renvoie 51 unités. Le marqueur PI1-FH2_DQlmCWvJcerPoGjsmfs9aSipl6p6j8We1OxKuQA occupe 47 caractères, suivis de trois espaces et du NUL. Le lecteur impose ValueSize=48 et refuse la ressource valide. Le marqueur normalisé correspond exactement au corps authentifié. SHA256 corps : 147dbf0d0966096bc971eacfa068ec99fb3d6928a997aa7a8fc59ed4ec4ab900.
+- Inventaire réel : enveloppe v1 liée à l’agent et au SHA256 acquis, corps v3, 125 effets et vérification de couverture native PASS, 4 889 routes de fichiers contiguës, nombres de destinations et condensats concordants. VM109 en lecture seule : arbre lib\site-packages, slot unins000.exe/.dat présents, destinations CA finales absentes aux chemins par défaut. Plan réel encore à qualifier avec le manifeste vérifié VM103.
+- Correction minimale à valider : lire la chaîne dans les bornes retournées par Win32, accepter uniquement les espaces de bourrage à droite, conserver la comparaison exacte au marqueur calculé. Conserver l’agent 7778 et son enveloppe. ABORTED à cette frontière implique que le service a été ramené à son état initial ; si le rétablissement échoue, l’état prévu est RECOVERY_REQUIRED. État VM103 non interrogé par Codex.
+- Aucun changement fonctionnel, aucune reconstruction du moteur ni interaction VM103. Seul le banc de lecture temporaire a été compilé.
+
+
+### W109-136E — Correction PE et qualification en place du plan réel
+
+- Maintenance confirme WAPTService Running sur VM103 après ABORTED. Rétablissement réel du service PASS. La sauvegarde vérifiée et la transition {2CF77113-886D-4E61-9A7B-D7EEC289C217} sont conservées.
+- Le lecteur PE accepte les espaces de bourrage après les 47 caractères utiles, contrôle les limites du tampon Win32 et le NUL final, et préserve la comparaison exacte avec le marqueur calculé. PASS dans le banc natif Win32 sur le véritable agent signé 7778 et le corps de son enveloppe d’inventaire d’origine. git diff --check PASS.
+- Banc ponctuel W109-136E-plan-probe.exe, SHA256 B8EFB688074CA61BBF6EB761E74E41A35FCC71F36E79FE785373BA44B70DA3CF. En Maintenance élevée sur VM103, relecture en place de l’inventaire authentifié et de la sauvegarde, construction et validation du plan en mémoire, vérification du slot et de la couverture pré-Inno. La vérification du slot compare le registre vivant et les fichiers au manifeste ; la comparaison du contenu de la ruche n’est pas exercée par le banc.
+- Importer uniquement le banc sur VM103 et rapporter le résultat texte. Aucun manifeste, fichier d’identité ni sauvegarde à sortir de VM103. Ne pas modifier l’état ABORTED ni le stockage. Aucun moteur à signer avant le résultat du plan.
+
+
+### W109-137A — Plan réel VM103 et moteur Win32
+
+Qualification en Maintenance administrateur sur VM103, transition {2CF77113-886D-4E61-9A7B-D7EEC289C217} :
+
+- PASS authenticated installer PE and inventory
+- PASS unchanged verified backup
+- PASS built and verified restoration plan in memory
+- PASS historical uninstall slot and pre-Inno publication coverage
+
+Compilation ciblée Win32 PASS avec la correction du lecteur de référence PE. Moteur non signé PADIT-transfer\W109-137A-wapttransition-unsigned.exe, SHA256 DB6921086104445C825892A49C78D5362ABFA07E6667B6B85642F96417D98D85. Générateur, template, pilote et paire agent 7778/inventaire conservés. Après signature et régénération locale du paquet, reprendre la migration nominale sur VM103 depuis son snapshot initial.
+
+
 ## Backlog post-RC1
+
+### Modernisation du service Windows et remplacement de NSSM
+
+- Étudier le remplacement de NSSM 2.24-103 (2017) conjointement avec une migration vers Python 3, piste privilégiée, ou avec le passage de PADIT à Windows x64.
+- Évaluer en priorité un service Windows natif utilisant pywin32 afin de réduire le nombre de dépendances externes. Comparer les solutions selon leur simplicité, leur maintenabilité et leur compatibilité avec le parc et les parcours d'installation, de mise à jour et de restauration.
+- Chantier post-RC1. Aucun développement ni changement de dépendance pour RC1.
+
+### Cohérence des remplacements Inno et de l'inventaire de transition
+
+- Suivi W109-146E. Vérifier la concordance entre les règles de remplacement Inno en transition et les SHA-256 de l'inventaire. Couvrir les versions PE égales ou supérieures et les fichiers dont seule la signature diffère.
+
+### Roadmap RC2 — Signature Authenticode individuelle de NSSM
+
+- Conserver les exécutables NSSM win32 et win64 d'origine non signés dans le BuildKit, avec leur code source et leur version inchangés.
+- Signer les copies distribuées avec l'agent lors de la construction du produit Windows.
+- Générer l'inventaire SHA-256 à partir des copies après signature.
+- Intégrer la vérification des deux signatures au contrôle Authenticode existant du constructeur Windows.
+- Chantier RC2 distinct de l'étude de modernisation ou de remplacement de NSSM avec Python 3 ou Windows x64. Aucun changement pour RC1.
+
+### Remplacement contrôlé du moteur pendant une récupération
+
+Étudier après RC1 l'admission d'un moteur différent de celui qui a initié la transition, avec conservation du manifeste approuvé, de la sauvegarde, du plan et des preuves de publication. La proposition d'admission distincte de W109-139C est reportée. La qualification RC1 de la reprise explicite utilise le même moteur pendant toute la transition.
 
 ### Console Windows — Suivi dynamique des tâches
 
@@ -3876,3 +4049,781 @@ Les noms informatiques sont imposés par l'organisation. La Description Windows 
 - Conserver durablement une description de référence côté serveur, indépendamment de l'inventaire et de la description Windows courante. Un inventaire vide ne doit pas écraser la référence.
 - Permettre la restauration de la description après réimagerie, automatiquement ou sur validation de l'opérateur. Permettre la modification distante et volontaire de la description depuis la console.
 - Prévoir les opérations sur un poste ou sur une sélection de postes. Gérer les descriptions indépendamment des affectations de paquets.
+
+## W109-138E — VM103, diagnostic du 03/12/2026
+
+Transition {2837C3FD-8350-4A52-BDC3-B39A78812F81}. Observations Maintenance (UTC) :
+
+- 10:45:46.409, BACKUP_IN_PROGRESS → BACKUP_VERIFIED.
+- 10:46:59.894, BACKUP_VERIFIED → INSTALLING.
+- 10:47:45.817, Inno renvoie 5. À 10:47:45.833, le moteur journalise l'issue durable de l'installation.
+- 10:47:47.239, INSTALLING → ROLLING_BACK. À 10:47:58.444, ROLLING_BACK → RECOVERY_REQUIRED sur le contrôle des processus après arrêt du service.
+- WAPTService Stopped. Seul processus WAPT/PADIT détecté : C:\Program Files (x86)\wapt\wapttray.exe, PID 8200, PPID 7460. Aucun journal Inno trouvé dans ProgramData\PADIT\Transition ni dans C:\Windows\Temp pour la période. VM conservée en l'état, sans arrêt de processus ni restauration Proxmox.
+
+### Inno
+
+Ligne de commande reconstituée à partir de TransitionSetupArguments et RunLockedInstaller dans wapttransition/transitioninstall.pas et de l'appel local dans wapttransition/transitionstate.pas. Les chevrons représentent les valeurs propres à VM103 qui ne figurent pas dans le relevé.
+
+```text
+"<racine>\staging\payload\waptagent.exe" /TRANSITION=1 /VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /NOCLOSEAPPLICATIONS /RESTARTEXITCODE=3010 /DIR="C:\Program Files (x86)\wapt" /TRANSITION_INI="<INI historique>" /TRANSITION_PACKAGES_DIR="<public_certs_dir résolu>" /verify_cert="<racine>\staging\payload\certificates\https.pem" /CopyPackagesTrustedCA="<racine>\staging\payload\certificates\packages.pem" /wapt_server="<URL HTTPS cible>" /repo_url="<URL HTTPS dépôt>" /TRANSITION_CONTENT_MAP="<carte INI protégée sous staging>" /TRANSITION_CONTENT_SHA256=<SHA256 de la carte>
+```
+
+La racine est %ProgramData%\PADIT\Transition. Le répertoire de travail d'Inno est staging\payload et l'environnement est hérité du relais SYSTEM. La ligne ne contient ni /LOG ni /LOG="chemin". Les sources de la recette ne déclarent pas SetupLogging. Aucun journal Inno n'est donc attendu pour ce lancement. Si une trace existe, chercher dans le TEMP effectif du processus SYSTEM au moment de l'exécution, notamment %SystemRoot%\Temp et %SystemRoot%\SystemTemp s'il existe, ou au chemin explicite enregistré dans un événement de création du processus. Le TEMP de la session Maintenance peut être différent. Si l'audit de création de processus avec ligne de commande ou Sysmon était déjà actif, les événements Security 4688 ou Sysmon 1 peuvent aussi donner les valeurs exactes. Le journal du moteur est logs\transition.log sous la racine.
+
+Inno documente le code 5 pour une annulation pendant l'installation ou un choix Abort dans un dialogue Abort/Retry/Ignore. En /VERYSILENT /SUPPRESSMSGBOXES, une erreur récupérable peut prendre automatiquement la branche Abort. Une erreur de remplacement d'un fichier utilisé, notamment wapttray.exe, est compatible avec les faits. Un refus d'accès ou une autre erreur d'écriture sur un fichier installé le sont également. Le code seul ne désigne ni un fichier ni l'erreur Win32 5. /NOCLOSEAPPLICATIONS désactive la fermeture automatique des applications par Inno. /NORESTART empêche le redémarrage du système et /RESTARTEXITCODE=3010 réserve un code distinct au redémarrage requis après succès.
+
+Dans waptsetup/common.iss, les refus explicites de PrepareToInstall (service, chemins, carte, CA) relèvent des codes 7/8 documentés par Inno. ApplyTransitionConfig peut lever une exception à ssPostInstall si le service a repris, si les CA échouent à la revérification ou si l'écriture de l'INI échoue. Le relevé ne prouve pas que cette phase a été atteinte. Les appels Abort liés à l'installation de la CA Authenticode dans waptsetup/wapt.iss sont dans le parcours classique, court-circuité en mode transition. Cause exacte du 5 indéterminée.
+
+Sources : [Codes de sortie Inno](https://jrsoftware.org/inno-setup/documentation/topic_setupexitcodes.htm), [Paramètres Inno](https://jrsoftware.org/inno-setup/documentation/topic_setupcmdline.htm), [Événements du script](https://jrsoftware.org/inno-setup/documentation/topic_scriptevents.htm).
+
+### wapttray.exe et reprise
+
+- Avant Inno, TakeControlOfHistoricalService vérifie l'arrêt du SCM et appelle CheckCommandLineAgent avec AfterStop=True. Le contrôle refuse waptpython.exe, waptservice.exe et waptexit.exe, ainsi que wapt-get.exe via le contrôle commun. Il laisse passer wapttray.exe.
+- Dans Inno, le taskkill de ssInstall est réservé au parcours classique. L'entrée [Files] de wapttray.exe appelle BeforeInstall: killtask, mais cette fonction quitte immédiatement en TransitionMode. L'entrée [Run] porte skipifsilent et le raccourci de démarrage commun est réservé à ClassicInstall. La recette de transition silencieuse ne prévoit donc ni l'arrêt ni la relance du tray. Un processus antérieur ou relancé par un mécanisme externe reste possible. L'heure de création, la session et l'identité historique du parent 7460 permettraient de départager ces hypothèses. Le PID du parent peut avoir été réutilisé.
+- En rollback, RequireRollbackProcessesIdle inclut explicitement wapttray.exe. Le premier appel suit l'arrêt du service et précède la réconciliation Inno et RestoreVerifiedFiles. Un second contrôle suit la restauration des fichiers. Le message observé peut être émis aux deux points. Avec le tray déjà présent au premier contrôle, le moteur s'arrête avant toute restauration de fichiers. Le relevé seul ne situe pas formellement l'appel en échec.
+- **Reprise impossible avec le moteur actuellement installé**, même une fois le PID 8200 fermé. ClassifyLocalResume retourne lraRecovery pour RECOVERY_REQUIRED et l'orchestrateur refuse aussi bien --rollback-local-transition que --resume-local-transition. Le relais classe cet état en récupération, la table Successors ne lui donne aucun état suivant et RestoreSettledTransition n'accepte que INSTALLING, VERIFYING ou ROLLING_BACK. L'issue durable de l'installeur ne rouvre pas cet état. Il n'existe donc aucune commande Maintenance de reprise pour cette installation.
+
+Commandes de constat facultatives, en PowerShell Maintenance élevé :
+
+```powershell
+$root = Join-Path $env:ProgramData 'PADIT\Transition'
+Get-Content -LiteralPath (Join-Path $root 'state.json') -Raw |
+    ConvertFrom-Json | Select-Object transition_id, state
+Get-Content -LiteralPath (Join-Path $root 'logs\transition.log') -Tail 60
+Test-Path -LiteralPath (Join-Path $root 'staging\installer.pending')
+Get-Service -Name WAPTService
+Get-CimInstance Win32_Process -Filter 'ProcessId = 8200 OR ProcessId = 7460' |
+    Select-Object ProcessId, ParentProcessId, CreationDate, SessionId, ExecutablePath, CommandLine
+```
+
+Conserver cette installation partielle, l'état, la sauvegarde vérifiée et les preuves de staging pour qualifier le rollback réel sur VM103 si une voie de reprise autorisée est définie. Aucun changement de code ni aucune intervention VM réalisés pour ce diagnostic.
+
+Maintenance indique avoir déplacé 149 anciens éléments de PADIT-transfer dans C:\Users\Maintenance\PADIT\Archives\PADIT-transfer-20261203 et conservé les 12 éléments actifs.
+
+
+## W109-139C — Corrections du moteur et qualification proposée
+
+Suite du diagnostic de la transition VM103 {2837C3FD-8350-4A52-BDC3-B39A78812F81}. Les modifications concernent uniquement le moteur.
+
+- Inno reçoit systématiquement /LOG="<ProgramData>\PADIT\Transition\logs\inno-{GUID}.log" sur le parcours réel de transition. Le moteur réserve un nom unique dans le répertoire protégé avant de lancer Inno, puis indique le nom dans transition.log. Le fichier est conservé sur échec et permet de distinguer les tentatives. Si Inno n'a pas démarré, le fichier réservé peut être vide.
+- Le moteur recherche wapttray.exe dans toutes les sessions Windows et vérifie le chemin de l'image du processus ouvert par rapport à celui de l'installation approuvée. Il termine uniquement les instances dont le chemin correspond, attend leur sortie et refait un contrôle. Un processus homonyme identifié hors de ce chemin est laissé en place. Une instance dont l'identité ne peut pas être vérifiée bloque l'opération. Le contrôle intervient juste avant Inno, avant les opérations de restauration, puis après la restauration des fichiers avant celle de la configuration. Les autres contrôles WAPT restent appliqués. La vérification locale et la soumission nominale utilisent également le contrôle du tray par chemin.
+- Le moteur n'ouvre pas de processus interactif pour relancer le tray. En migration silencieuse, Inno ignore son entrée [Run] et ne crée pas le raccourci de démarrage classique. En rollback, les mécanismes de lancement historiques couverts par la sauvegarde, notamment les raccourcis communs et les tâches WAPT, sont restaurés selon le manifeste. Pour les deux parcours, le lancement lors d'une nouvelle ouverture de session dépend des mécanismes présents après l'opération. Les sessions déjà ouvertes et le prochain logon sont à observer en qualification.
+- --rollback-local-transition peut reprendre RECOVERY_REQUIRED si l'état précédent est ROLLING_BACK, si installer_failure_plan correspond au plan approuvé, si installer.pending est absent et si la sauvegarde, le plan, la charge utile et le relais revendiqué satisfont leurs contrôles existants. La garde d'inscription et de confirmation serveur s'applique avant restauration. --resume-local-transition, le relais automatique et Advance ne peuvent pas ouvrir cette reprise. Le passage explicite vers ROLLING_BACK efface le champ d'erreur courant conformément au schéma et conserve l'incident dans transition.log. La restauration peut revenir à RECOVERY_REQUIRED sur un nouveau refus.
+
+### Rejeu et qualification
+
+La revue du code confirme le rejeu de plusieurs opérations. La réconciliation des publications reconnaît les suppressions déjà effectuées et requiert les preuves existantes pour retirer un objet encore présent. Le retour de site-packages traite les états prouvés avant, pendant et après renommage. En l'absence de scellement, il vérifie l'arbre historique contre la sauvegarde. La compensation du marqueur de désinstallation accepte une clé déjà absente. La restauration des fichiers réécrit les contenus vérifiés du manifeste et réapplique les métadonnées. Les tâches sont réenregistrées en création ou mise à jour sans déclencheur d'enregistrement. Cette revue et la compilation ne qualifient pas un rejeu complet sur NTFS, SCM, registre et planificateur réels. Une divergence ou une preuve manquante doit arrêter le rejeu.
+
+Qualification à effectuer avant livraison d'un moteur signé :
+
+1. Avec une transition qui approuve le moteur corrigé et réutilise l'agent 7778 signé existant, vérifier la création du journal Inno, son chemin consigné et sa conservation sur échec. Observer le tray dans au moins deux sessions ouvertes, plus un homonyme hors de l'installation. Vérifier la libération des fichiers, le maintien de l'homonyme, l'absence de lancement depuis le relais SYSTEM et le lancement éventuel au prochain logon sur les parcours nominal et rollback.
+2. Sur un essai d'installation réellement partielle, obtenir un échec durable puis un rollback interrompu. Exercer la commande explicite avant restauration et après des effets déjà appliqués, notamment après réconciliation des publications puis après restauration des fichiers ou de la configuration. Vérifier ROLLED_BACK, service revenu à son état initial, version WAPT historique, base, identité, registre et tâches conformes à la sauvegarde. Contrôler les refus lorsque le marqueur d'incertitude est présent, que la sauvegarde ou les preuves divergent, que l'issue durable manque, que le relais est actif, ou qu'une confirmation serveur est en attente ou vérifiée.
+3. Vérifier que le relais et la reprise générique laissent RECOVERY_REQUIRED fermé. Pour un moteur corrigé déjà admis par le manifeste de l'essai, la commande attendue en Maintenance élevée est le moteur sous staging\payload\patchs\wapttransition.exe, suivi de --rollback-local-transition et de l'identifiant exact de l'essai. Cette commande n'est pas utilisable sur VM103 avec le moteur corrigé actuel.
+
+### Admission du moteur sur VM103
+
+Le remplacement en place échoue au contrôle des composants. Le digest du moteur d'origine est dans components_sha256 du manifeste dont payload_sha256 constitue l'approbation persistée. L'orchestrateur exige en plus que l'image en cours soit lancée depuis le staging. La signature du remplaçant ne suffit donc pas. Le manifeste approuvé lie aussi le plan de restauration et les preuves de publication. Changer les digests ou réécrire ces preuves casserait cette chaîne.
+
+Pour conserver l'installation partielle réelle, la voie proposée est une admission distincte et explicite du moteur de récupération, à concevoir et qualifier avant livraison. Conserver intact le staging d'origine et toutes ses vérifications. Vérifier le moteur corrigé séparément, depuis un emplacement protégé, par la politique de signature moteur déjà approuvée et une autorisation signée liant au minimum l'identifiant de transition, le digest du manifeste et du plan et le SHA-256 du moteur de récupération. Verrouiller cette image pendant l'exécution, conserver le contrôle du relais d'origine désactivé et inactif, et limiter cette admission à --rollback-local-transition. Les publications et la compensation de désinstallation doivent continuer à utiliser les empreintes des composants d'origine. Cette voie reste une proposition. La qualification de VM103 est bloquée tant qu'elle n'est pas disponible et validée. Conserver VM103 dans son état actuel avec la sauvegarde et les preuves en place.
+
+Vérifications locales : compilation Win32 du moteur en copie temporaire et contrôle ciblé de l'argument /LOG, des classifications de reprise automatique et de l'arc d'état PASS. Aucun agent 7778 reconstruit, aucune recette Inno modifiée, aucune intervention sur VM103, aucune livraison.
+
+## W109-140 — Livraison du moteur Win32
+
+Les trois corrections du moteur sont acceptées. Compilation Win32 i386 PASS. Binaire vérifié PE32 et non signé (Authenticode NotSigned), 1 860 826 octets.
+
+- Fichier livré dans C:\Users\Public\Documents\PADIT-transfer\W109-140-wapttransition-unsigned.exe.
+- SHA-256 : 057032F29340C6E96FCEF94F5744A3B00CCB7415BC0F7BA01A6823FC16BE2847.
+- Signer en Maintenance et régénérer le paquet avec le flux habituel. Réutiliser l'agent 7778 signé, son inventaire, le générateur, le template et le pilote existants.
+- Reprendre le scénario nominal depuis le snapshot initial de VM103. En cas d'échec Inno, conserver le journal détaillé sous %ProgramData%\PADIT\Transition\logs et qualifier le rollback réel sur cette installation partielle. Pour la reprise explicite, utiliser le moteur déjà approuvé qui a initié cette même transition.
+- Le scénario de rollback, y compris la reprise explicite après interruption, reste obligatoire avant RC1. L'étude du remplacement contrôlé en récupération passe au backlog post-RC1. La transition W109-138E antérieure ne fait plus partie du scénario de reprise retenu.
+- Aucune modification fonctionnelle supplémentaire, aucune qualification acquise rejouée, aucune intervention sur VM103, aucun commit ni push.
+
+## W109-141E/F/G — Premier succès Inno réel et arrêt dans VERIFYING sur VM103
+
+Transition {707CA97D-A0AD-4125-AE56-009238EF7DED}, résultats Maintenance du 03/12/2026.
+
+- 11:23:43.739 UTC — BACKUP_IN_PROGRESS → BACKUP_VERIFIED. Sauvegarde vérifiée.
+- 11:24:33.799 UTC — chemin Inno consigné. 11:24:52.296 UTC — BACKUP_VERIFIED → INSTALLING.
+- **Premier PASS Inno réel sur VM103.** logs\inno-{0BEF4A46-B767-4708-A068-6EC3F3B45C1F}.log indique succès à 12:25:36.216 locale, aucun redémarrage nécessaire à 12:25:36.279, fermeture du journal à 12:25:36.310. Journalisation explicite qualifiée.
+- 11:25:36.466 UTC — issue durable consignée. 11:25:37.810 UTC — INSTALLING → VERIFYING. Aucun événement ultérieur communiqué. WAPTService Stopped, aucun processus WAPT/PADIT détecté lors du constat, relais Disabled, LastTaskResult 1. L'absence de processus après l'essai ne prouve pas qu'un tray a été arrêté activement. Vérification locale complète, confirmation serveur, activation et rollback restent à établir.
+
+### Sortie 1 après VERIFYING
+
+Dans wapttransition.lpr, une exception générique devient une sortie 1 et wapttransition: <message> sur stderr. Le relais planifié ne redirige pas stderr vers transition.log. Le délai d'acquisition du verrou a son propre code 4. Le code 1 du planificateur peut donc être celui du moteur après Inno, dont le succès est établi séparément.
+
+- CompleteLocalVerification laisse remonter ses exceptions et journalise seulement son succès via TryLog. Causes possibles : relecture du payload, du plan et de la sauvegarde, contrôle du service, des processus ou des tâches, scellement et publication de site-packages, réconciliation des autres contenus Inno, contrôles version/INI/CA, slot historique de désinstallation, inventaire et enregistrement produit.
+- ProcessApprovedConfirmation laisse aussi remonter ses exceptions. Examiner les contrôles du collecteur, de l'identité historique, du service, des reçus et la sortie du Python installé. Le collecteur retourne 1 sans exposer l'exception. Le parent signale alors une issue incertaine sans préciser si le serveur a reçu la requête. Le code collecteur 3 est traité comme une expiration.
+- FinishConfirmedTransition est postérieure à une confirmation vérifiée. Le bloc principal consigne normalement ERROR local finalization after remote confirmation. Une garde initiale, une erreur de lecture avant ce bloc ou un échec de TryLog peuvent encore expliquer l'absence de ligne. TryLog est non bloquant. La dernière ligne disponible ne localise donc pas à elle seule la panne.
+
+### Preuves persistantes et portée réseau
+
+- installer_success_plan égal à restore_plan_sha256, installer.pending absent et state=VERIFYING établissent l'issue Inno settled. local_install_verified égal au digest du plan prouve le franchissement du jalon durable de vérification et d'enregistrement produit. S'il manque, relever restore-plan.json, site-packages.json, les preuves de publication sous staging, les répertoires incoming/retained/quarantine sous lib\.padit-tree-{GUID}, l'inventaire sous ProgramData\PADIT\Uninstall et la clé HKLM\SOFTWARE\PADIT.ProductUninstall en vue 32 bits. L'ordre des créations permet de situer la dernière étape atteinte, sous réserve d'attribution des artefacts.
+- Sans enrollment dans l'état valide, le collecteur d'inscription de ce parcours n'a pas été lancé. Un reçu vide peut déjà exister car la réservation précède pending. enrollment=pending est persisté avant le lancement et ne prouve aucun échange. Un reçu d'inscription non vide est une preuve candidate à faire valider par le moteur. enrollment=provisional signifie que le moteur a consommé l'accusé provisional et persisté expires_at.
+- remote_confirmation=pending implique un enrollment provisional. Le collecteur peut interroger POST /transition/status avant de renseigner remote_confirmation.receipt.intent et d'envoyer POST /update_host. Une intention non vide établit la préparation de la soumission, sans prouver sa réception. Un reçu non vide reste à valider. remote_confirmation=verified prouve que le moteur a accepté l'accusé et vérifié sa liaison à l'intention. Il reste alors l'activation locale.
+- En cas de pending, corréler les journaux côté serveur cible sur la période UTC, l'UUID historique et l'identifiant de transition (avec et sans accolades). Consulter POST /transition/enroll, POST /transition/status, POST /update_host et l'état serveur de la transition via les accès existants. Un reçu vide et l'absence de ligne moteur n'excluent pas une requête.
+
+### Maintenance élevée — Collecte en lecture seule
+
+```powershell
+$id = '{707CA97D-A0AD-4125-AE56-009238EF7DED}'
+$root = Join-Path $env:ProgramData 'PADIT\Transition'
+$stage = Join-Path $root 'staging'
+$engine = Join-Path $stage 'payload\patchs\wapttransition.exe'
+$taskName = 'PADIT-Transition-' + $id.Trim('{}')
+$s = Get-Content -LiteralPath (Join-Path $root 'state.json') -Raw | ConvertFrom-Json
+$s | Select-Object transition_id,state,previous_state,updated_at,relay_claimed,payload_sha256,
+    installer_success_plan,restore_plan_sha256,local_install_verified,enrollment,remote_confirmation
+$a = Get-Content -LiteralPath (Join-Path $stage 'relay-attempt.json') -Raw | ConvertFrom-Json
+$a | Select-Object transition_id,nonce,at_startup
+Get-Item -LiteralPath (Join-Path $stage ('relay-started-' + $a.nonce)) -ErrorAction SilentlyContinue
+$t = Get-ScheduledTask -TaskPath '\' -TaskName $taskName
+$t | Select-Object TaskName,State
+$t.Actions | Select-Object Execute,Arguments,WorkingDirectory
+Get-ScheduledTaskInfo -TaskPath '\' -TaskName $taskName | Select-Object LastRunTime,LastTaskResult
+Get-Service -Name WAPTService
+Get-CimInstance Win32_Process -Filter "Name LIKE 'wapt%.exe'" | Select-Object Name,ProcessId,ExecutablePath
+Get-Content -LiteralPath (Join-Path $root 'logs\transition.log') -Tail 60
+Get-Content -LiteralPath (Join-Path $root 'logs\inno-{0BEF4A46-B767-4708-A068-6EC3F3B45C1F}.log') -Tail 20
+'installer.pending','restore-plan.json','site-packages.json','enrollment.receipt',
+    'remote_confirmation.receipt','remote_confirmation.receipt.intent' | ForEach-Object {
+    $file = Get-Item -LiteralPath (Join-Path $stage $_) -ErrorAction SilentlyContinue
+    [pscustomobject]@{Name=$_; Present=($null -ne $file); Bytes=$file.Length; LastWriteUtc=$file.LastWriteTimeUtc}
+}
+Get-ChildItem -LiteralPath $stage -Filter '*.json' -File | Select-Object Name,Length,LastWriteTimeUtc
+$tree = Join-Path $s.source.install_dir ('lib\.padit-tree-' + $id)
+Get-ChildItem -LiteralPath $tree -Force -ErrorAction SilentlyContinue | Select-Object Name,LastWriteTimeUtc
+$uninstall = Join-Path $env:ProgramData 'PADIT\Uninstall'
+Get-ChildItem -LiteralPath $uninstall -Force -ErrorAction SilentlyContinue | Select-Object Name,LastWriteTimeUtc
+reg.exe query 'HKLM\SOFTWARE\PADIT.ProductUninstall' /reg:32
+$manifest = Join-Path $stage 'payload\transition.json'
+$m = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+[pscustomobject]@{
+    ManifestMatches = ((Get-FileHash -LiteralPath $manifest).Hash -eq $s.payload_sha256)
+    EngineMatches = ((Get-FileHash -LiteralPath $engine).Hash -eq $m.components_sha256.'patchs/wapttransition.exe')
+}
+```
+
+### Maintenance élevée — Reprise explicite après collecte
+
+Le moteur W109-140 stagé accepte --resume-local-transition avec le GUID exact, l'état revendiqué et non archivé, le verrou disponible et la tâche d'origine présente, reconnue, désactivée et inactive, avec tentative et marqueur de démarrage valides. VERIFYING doit être settled et sans installer.pending. Le moteur revérifie le payload et les signatures. La commande peut contacter le serveur ou démarrer WAPTService. Elle s'exécute pour reprendre la migration, après collecte, dans la même console élevée.
+
+```powershell
+if ($s.transition_id -cne $id -or $s.state -ne 'VERIFYING' -or
+    $s.relay_claimed -ne $true -or -not $s.restore_plan_sha256 -or
+    $s.installer_success_plan -ne $s.restore_plan_sha256 -or
+    $t.State -ne 'Disabled' -or
+    (Test-Path -LiteralPath (Join-Path $stage 'installer.pending'))) {
+    throw 'Constat incompatible avec une reprise VERIFYING settled'
+}
+$resumeLog = Join-Path $env:TEMP ('W109-141-resume-' + [guid]::NewGuid().ToString('N') + '.log')
+& $engine '--resume-local-transition' $id 2>&1 | Tee-Object -FilePath $resumeLog
+$rc = $LASTEXITCODE
+"ExitCode=$rc Capture=$resumeLog"
+Get-Content -LiteralPath (Join-Path $root 'state.json') -Raw | ConvertFrom-Json |
+    Select-Object transition_id,state,local_install_verified,enrollment,remote_confirmation
+Get-Content -LiteralPath (Join-Path $root 'logs\transition.log') -Tail 35
+Get-Service -Name WAPTService
+Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
+```
+
+En VERIFYING settled, la reprise ne relance pas Inno. Sans jalon local, elle rejoue la vérification et les publications sous contrôle des preuves. Sans tentative distante persistée, elle peut lancer l'inscription. Avec pending et un reçu complet, elle vérifie le reçu. Avec pending sans reçu complet, elle demande le statut signé pour la même transition et ne renvoie pas la soumission d'origine. Une absence d'état serveur récupérable, une intention requise manquante, une expiration ou une preuve divergente peut bloquer le moteur actuel. Si la confirmation est déjà verified, la reprise va vers la finalisation locale. En cas de sortie 1, conserver stderr et les statuts après l'essai. Confirmer le succès par COMPLETED et WAPTService Running, avec retrait du relais attendu. Le résultat historique du planificateur correspond à l'ancien lancement.
+
+Diagnostic établi sur le code et les observations Maintenance. Aucun accès direct à VM103, aucune exécution distante, aucune modification fonctionnelle, aucune reconstruction, aucun commit ni push. La qualification du rollback reste obligatoire avant RC1.
+
+
+## W109-142A/B — Refus NTFS en reprise de VERIFYING
+
+VM103, transition {707CA97D-A0AD-4125-AE56-009238EF7DED}. Maintenance confirme VERIFYING, sans jalon local, enrollment ni remote_confirmation, sans installer.pending ni reçu. Les valeurs null affichées par PowerShell peuvent être des propriétés absentes du JSON. Au vu de cet état, aucun collecteur d'inscription de ce parcours n'a été lancé. Le W109-140 stagé lancé en PowerShell administrateur a rendu 1 et wapttransition: Unsafe transition owner or NTFS permissions.
+
+### Point exact d'émission et chemins concernés
+
+Une seule émission du texte exact, dans VerifySecurity (transitionstorage.pas). Ce premier test échoue si le propriétaire est absent ou différent de S-1-5-18 (SYSTEM) et S-1-5-32-544 (Administrateurs), si la DACL est absente/NULL, si elle n'a pas exactement deux ACE, ou si SE_DACL_PROTECTED manque quand RequireProtected=True. Ensuite, type, masque 0x001F01FF et flags (fichier 0, dossier OI|CI, bit hérité ignoré) produisent un autre message, de même que les mauvais bénéficiaires. Le groupe primaire n'est pas testé ici. Un refus Win32 d'ouverture ou de lecture du descripteur, un point de réanalyse ou des liens multiples ont d'autres diagnostics. Les ancêtres de ProgramData et la clé de registre produit ont leurs propres messages.
+
+Ordre des frontières à examiner :
+
+1. L'entrée explicite instancie TTransitionStore avant toute action de reprise. SecureTransitionRoot valide ProgramData\PADIT et Transition avec DACL protégée. Le moteur ouvre transition.lock, valide les racines logs, backup, staging avec DACL protégée et parcourt leurs descendants. Chaque descendant doit satisfaire propriétaire et DACL à deux ACE. Le bit protégé n'est pas imposé aux descendants lors du parcours. Le nouveau fichier logs\inno-{0BEF4A46-B767-4708-A068-6EC3F3B45C1F}.log est inclus dans ce contrôle, ainsi que tout autre fichier du répertoire.
+2. ResumeClaimedOrchestration charge state.json via OpenStorageFile, relit staging\relay-attempt.json et relay-started-{nonce}, puis parcourt staging\payload avant authentification. Le chemin de l'image, la signature, la tâche reconnue et les digests ont d'autres diagnostics. La reprise relit ensuite l'état, le payload et le plan protégé, dont restore-plan.json, et teste installer.pending. L'absence du marqueur exclut sa propre ACL au moment du constat.
+3. CompleteLocalVerification rouvre les mêmes preuves et parcourt la sauvegarde, manifeste et objets compris. SealSitePackagesTree vérifie staging puis, tant que site-packages.json n'existe pas, tout lib\.padit-tree-{GUID}, dont incoming et ses descendants. Si la preuve existe, ce scellement est sauté et ReconcileSitePackagesTree exige une DACL protégée sur la racine privée et vérifie la preuve. Il contrôle ensuite l'identité et les digests des arbres par handle. Les ACL historiques ordinaires de site-packages, notamment retained après renommage, ne sont pas comparables à la règle stricte d'un stockage privé à ce stade.
+4. ReconcileInnoDirectories valide staging et ses preuves directory-*.json. Selon la progression, il crée ou contrôle les répertoires protégés .padit-dirs-{GUID} sous l'ancêtre retenu et crée leur objet privé. ReconcileInnoFiles relit la carte inno-{GUID}.ini et les preuves, puis SealExtractedRestoreFile et la publication contrôlent les répertoires .padit-stage-{GUID} et les fichiers GUID extraits. Les remplacements historiques directement sous l'installation sont vérifiés par identité et/ou digest selon le parcours. La règle des deux ACE ne doit pas être appliquée en masse à l'arbre historique.
+5. Le jalon local est écrit après SecureProductUninstallRoot, PersistUninstallInventory et RegisterProductUninstall. Ceux-ci contrôlent ProgramData\PADIT\Uninstall, sa DACL protégée, tout son contenu, l'inventaire et la copie du moteur. Les ouvertures et écritures protégées via OpenStorageFile (y compris les preuves et les fichiers temporaires d'écriture atomique) réappliquent la vérification si le nom existe déjà. L'inscription, la confirmation et la finalisation relisent ensuite les mêmes stockages et contrôlent les reçus/intention créés sous staging. L'absence du jalon local et des états distants écarte ces opérations réseau pour l'arrêt observé.
+
+### Inno, contexte d'exécution et lien avec le premier arrêt
+
+Les commandes cacls/icacls sur l'installation et les permissions explicites de la recette sont conditionnées par ClassicInstall. En transition, le moteur crée les répertoires d'extraction privés protégés avant Inno. Inno écrit les fichiers destinés à incoming et aux .padit-stage-* via la carte. Leur propriétaire effectif et les ACE héritées doivent respecter la règle du moteur. Un nouveau fichier ou dossier avec un propriétaire individuel ou une ACE supplémentaire constitue une incompatibilité possible, à vérifier sur l'objet réel. Le journal Inno est réservé par le moteur puis ouvert par Inno. Vérifier son descripteur final et le comparer à transition.log avant d'attribuer l'écart à la façon dont Inno l'a ouvert. La documentation Inno décrit les permissions supplémentaires de la recette, sans établir le descripteur obtenu sur VM103. [Documentation Inno, section Files](https://jrsoftware.org/inno-setup/documentation/topic_filessection.htm) · [Documentation Inno, section Dirs](https://jrsoftware.org/inno-setup/documentation/topic_dirssection.htm)
+
+SYSTEM et Maintenance élevée comparent les mêmes SID et les mêmes descripteurs. Une différence de jeton peut changer l'accès au descripteur ou le propriétaire par défaut d'un objet créé. Un refus Win32 d'ouverture est distinct du texte observé. Réessayer sous SYSTEM ne corrige pas un descripteur déjà refusé.
+
+Cette erreur peut expliquer le 1 du relais initial si l'objet était déjà non conforme et contrôlé après INSTALLING → VERIFYING. Le relais avait franchi ses contrôles d'entrée avant Inno. Une modification produite pendant Inno, un contrôle du stockage privé en VERIFYING ou l'ouverture du stockage de désinstallation permettent de relier les deux constats. Si l'objet n'est devenu non conforme qu'après l'arrêt initial, la reprise a rencontré une autre cause. Le texte seul et le résultat du planificateur ne permettent pas de trancher.
+
+### Maintenance élevée — Relever l'objet, sans modifier les ACL
+
+La fonction lit propriétaire et DACL bruts, affiche les chemins refusés et distingue le prédicat du message exact des contrôles suivants. Elle ne suit pas les points de réanalyse. Les listes correspondent aux zones contrôlées par le moteur. Exécuter d'abord sur ProgramData, puis sur les répertoires privés issus de la carte. En cas d'erreur d'accès ou d'énumération, conserver le chemin et le message.
+
+```powershell
+$id = '{707CA97D-A0AD-4125-AE56-009238EF7DED}'
+$padit = Join-Path $env:ProgramData 'PADIT'
+$root = Join-Path $padit 'Transition'
+$stage = Join-Path $root 'staging'
+$uninstall = Join-Path $padit 'Uninstall'
+
+function Inspect-PaditAcl {
+    param([string]$Path, [switch]$ProtectedRoot, [switch]$Walk, [switch]$Show)
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Write-Warning "Reparse point, non suivi : $Path"
+            return
+        }
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+        $system = 'S-1-5-18'
+        $admins = 'S-1-5-32-544'
+        $owner = $raw.Owner.Value
+        $dacl = $raw.DiscretionaryAcl
+        $protected = [bool]($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclProtected)
+        $present = [bool]($raw.ControlFlags -band [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent)
+        $firstTest = ($owner -notin @($system,$admins) -or -not $present -or
+            $null -eq $dacl -or $dacl.Count -ne 2 -or ($ProtectedRoot -and -not $protected))
+        $flags = if ($item.PSIsContainer) { 3 } else { 0 }
+        $aceDiff = $false
+        $trustees = @()
+        if ($null -ne $dacl) {
+            foreach ($ace in $dacl) {
+                if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or
+                    ([int]$ace.AceFlags -band 0xEF) -ne $flags -or $ace.AccessMask -ne 0x001F01FF) {
+                    $aceDiff = $true
+                }
+                $trustees += $ace.SecurityIdentifier.Value
+            }
+        }
+        if ($firstTest -or $aceDiff -or $system -notin $trustees -or $admins -notin $trustees -or $Show) {
+            [pscustomobject]@{
+                Path=$Path; ExactMessagePredicate=$firstTest; AceMismatch=$aceDiff
+                OwnerSid=$owner; AceCount=$dacl.Count; Protected=$protected
+                Sddl=$raw.GetSddlForm([Security.AccessControl.AccessControlSections]'Owner,Access')
+            }
+        }
+        if ($Walk -and $item.PSIsContainer) {
+            Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop | ForEach-Object {
+                Inspect-PaditAcl -Path $_.FullName -Walk
+            }
+        }
+    }
+    catch {
+        Write-Warning "$Path : $($_.Exception.Message)"
+    }
+}
+
+whoami /user
+Inspect-PaditAcl $padit -ProtectedRoot -Show
+Inspect-PaditAcl $root -ProtectedRoot -Show
+'logs','backup','staging' | ForEach-Object {
+    Inspect-PaditAcl (Join-Path $root $_) -ProtectedRoot -Walk
+}
+'transition.lock','state.json','logs\transition.log',
+    'logs\inno-{0BEF4A46-B767-4708-A068-6EC3F3B45C1F}.log' | ForEach-Object {
+    Inspect-PaditAcl (Join-Path $root $_) -Show
+}
+if (Test-Path -LiteralPath $uninstall) {
+    Inspect-PaditAcl $uninstall -ProtectedRoot -Walk
+}
+
+$state = Get-Content -LiteralPath (Join-Path $root 'state.json') -Raw | ConvertFrom-Json
+$plan = Get-Content -LiteralPath (Join-Path $stage 'restore-plan.json') -Raw | ConvertFrom-Json
+$tree = Join-Path $state.source.install_dir ('lib\.padit-tree-' + $id)
+$sealed = Test-Path -LiteralPath (Join-Path $stage 'site-packages.json')
+if (Test-Path -LiteralPath $tree) {
+    if ($sealed) { Inspect-PaditAcl $tree -ProtectedRoot -Show }
+    else { Inspect-PaditAcl $tree -Walk -Show }
+}
+$map = Join-Path $stage ('inno-' + $id + '.ini')
+$stageSuffix = '\.padit-stage-' + $id
+Get-Content -LiteralPath $map | ForEach-Object {
+    if ($_ -match '^[^=]+=(?<dir>[A-Za-z]:\\.+)$' -and
+        $Matches.dir.EndsWith($stageSuffix, [StringComparison]::OrdinalIgnoreCase)) { $Matches.dir }
+} | Sort-Object -Unique | ForEach-Object {
+    if (Test-Path -LiteralPath $_) { Inspect-PaditAcl $_ -Walk -Show }
+}
+$plan.new_directories | ForEach-Object {
+    $parent = Split-Path -LiteralPath $_
+    while ($parent -and $parent -in $plan.new_directories) { $parent = Split-Path -LiteralPath $parent }
+    if ($parent) { Join-Path $parent ('.padit-dirs-' + $id) }
+} | Sort-Object -Unique | ForEach-Object {
+    if (Test-Path -LiteralPath $_) { Inspect-PaditAcl $_ -ProtectedRoot -Show }
+}
+```
+
+Pour un chemin isolé : relever Get-Acl -LiteralPath <chemin> et icacls.exe <chemin> et comparer au parent et à un objet de même type du même lot. Pour un fichier d'extraction, relever aussi le SHA-256 et la correspondance avec le routage et l'inventaire approuvés. Si un objet a pu être modifié par un tiers, rétablir son ACL ne suffit pas à rétablir sa provenance.
+
+### Reprise avec le moteur déjà stagé
+
+Attendre l'identification du chemin et la preuve de son attribution avant toute correction. Si le seul objet en défaut est le journal Inno, il n'entre pas dans le manifeste, le plan ou les preuves de publication. Après accord, le préserver avec son SHA-256 et son descripteur et le placer hors de l'arbre contrôlé de Transition, dans un emplacement protégé. Si le problème touche un objet de staging ou de désinstallation, établir ses empreintes, son identité et sa provenance ainsi que le descripteur attendu avant d'envisager de rétablir uniquement le descripteur de cet objet. Préserver les preuves, l'identité NTFS et les contenus. Un doute sur l'attribution ou une divergence dans les preuves bloque la reprise. Ne pas appliquer une réinitialisation récursive ni retoucher une ACL historique sur la base de cette collecte. Une fois la cause établie et la correction approuvée, réutiliser la commande de reprise avec capture de stderr de W109-141E/F/G et le même moteur stagé.
+
+Diagnostic uniquement. Aucun objet de VM103 inspecté directement, aucune ACL modifiée, aucune reconstruction, aucun commit ni push.
+
+
+## W109-143D/E — Proposition de simplification des contrôles NTFS
+
+VM103, transition {707CA97D-A0AD-4125-AE56-009238EF7DED}. W109-143D PASS Maintenance pour le retrait de trois ACE supplémentaires GSV\TIP sur Transition, backup et backup\agent. L'ouverture depuis l'Explorateur est l'origine probable confirmée par Maintenance. Masques, héritage et SDDL antérieurs non communiqués. W109-143E FAIL en reprise de VERIFYING, sortie 1, même message Unsafe transition owner or NTFS permissions. Ce résultat ne permet pas de désigner l'objet restant à partir des informations disponibles.
+
+### Inventaire des contrôles et proposition avant modification du code
+
+| Périmètre | Contrôle actuel | Proposition |
+|---|---|---|
+| Ancêtres Windows de ProgramData | Propriétaire de confiance, DACL présente, contrôle des droits permettant de modifier/remplacer un ancêtre, avec protection des ancêtres vides contre certaines modifications d'attributs. Répertoires maintenus ouverts contre le renommage/suppression. | Conserver le contrôle de remplacement du chemin et la liste de confiance actuelle (SYSTEM, Administrateurs, TrustedInstaller). Autoriser les ACL publiques de lecture ou traversée et les droits habituels de création sur un ancêtre seulement lorsqu'ils n'ouvrent pas la substitution du chemin protégé. Produire le chemin, le SID et le droit refusé. |
+| Stockages privés et zones d'extraction | Propriétaire SYSTEM/Administrateurs, deux ACE exactement, Full Control exact, flags exacts sauf bit hérité. DACL protégée à chaque appel SecureDirectory sur un répertoire, sans cette obligation pour les descendants inspectés récursivement. Les journaux sont actuellement parcourus comme les preuves. | Garder le descripteur simple à la création. À la lecture, accepter les ACE multiples ou redondantes, les masques fractionnés, les entrées de refus et l'héritage qui ne change pas la protection. Refuser les droits dangereux aux SID hors du périmètre de confiance selon le rôle de l'objet. Protéger la frontière avec les parents d'installation ou système qui ont d'autres règles. Sous une frontière déjà protégée, accepter les DACL héritées vérifiées. Séparer la vérification des journaux de diagnostic de celle des preuves et des exécutables. |
+| Fichiers et répertoires historiques ou cibles publiés | La sauvegarde enregistre propriétaire, groupe et DACL. Le rollback tente de restituer le SDDL puis compare sa chaîne exacte. Les publications valident les identités NTFS et les empreintes, et certaines passent par un dossier privé. | Conserver/restaurer la politique historique, y compris propriétaires et ACL légitimes. Pour la comparaison après restauration, ignorer seulement les variations de représentation dont l'équivalence est établie, par exemple un indicateur d'auto-héritage sans changement d'ACE ni de protection. Conserver l'ordre des ACE lorsqu'il peut affecter les droits. Les fichiers cibles publiés doivent respecter la politique appropriée à l'installation et les permissions minimales d'exécution. N'appliquer les règles du stockage privé qu'aux objets effectivement privés. |
+| Marqueur de désinstallation HKLM, vue 32 bits | Contrôle distinct de l'ACL du registre par comparaison binaire et propriétaire exact. Ce contrôle ne produit pas le message NTFS observé. | Hors du changement NTFS proposé. Conserver les liaisons du marqueur, du moteur et de l'inventaire. |
+
+La frontière d'intégrité est la capacité d'un principal non autorisé à écrire/ajouter des données ou des objets, modifier les attributs ou le descripteur, changer le propriétaire, supprimer/remplacer un objet ou supprimer un enfant depuis son parent. Interpréter les masques génériques selon le type d'objet et les droits héritables selon leur portée. Une ACE inherit-only ne donne aucun droit sur l'objet courant, mais peut créer un droit sur ses descendants. Un propriétaire non approuvé est une possibilité de modification du descripteur. Un SID individuel ne doit pas être réputé de confiance parce qu'il est celui de la session élevée ou d'une ouverture de l'Explorateur. Garder le propriétaire SYSTEM ou Administrateurs pour les objets privés, sans règle spéciale par nom de compte.
+
+Une ACE supplémentaire de lecture ou de traversée peut être inoffensive pour l'intégrité, mais la lecture des sauvegardes contenant des clés, de l'identité et des autres données privées doit rester réservée aux principals autorisés. La lecture/exécution habituelle dans Program Files ou la lecture d'un journal sans données sensibles n'a pas le même impact. L'Explorateur peut ajouter un accès explicite. L'origine observée de l'ACE ne révèle pas son masque et ne décide pas à elle seule si elle est acceptable. Refuser aussi une DACL NULL ou des ACE accordées dont les droits ne peuvent pas être évalués. Les contrôles par handle, les empreintes, l'attribution et les refus de réanalyse, liens multiples et flux hors contrat restent applicables. [Microsoft, sécurité des fichiers](https://learn.microsoft.com/en-us/windows/win32/fileio/file-security-and-access-rights) · [Microsoft, droits fichiers et répertoires](https://learn.microsoft.com/en-us/windows/win32/wmisdk/file-and-directory-access-rights-constants)
+
+Diagnostic proposé pour tous les refus NTFS du moteur, y compris erreurs Win32 de lecture, énumération, volume, reparse, identité, liens, flux, et restitution des ACL. Rapporter le chemin Unicode complet, l'opération et la propriété qui échoue. Pour une DACL, ajouter selon le cas le SID, le rang de l'ACE, les droits ou le bit de protection concernés. Pour une erreur Win32, conserver son code. Remonter le chemin aux contrôles sur handle et aux enveloppes qui réduisent les messages, puis enregistrer le même diagnostic dans le journal du moteur lorsque celui-ci est accessible. Ne pas remplacer stderr. Aucun changement de code avant validation.
+
+### VM103 — Isoler le refus restant avec W109-140
+
+L'exception exacte limite le défaut aux quatre prédicats de VerifySecurity : propriétaire absent/hors SYSTEM ou Administrateurs, DACL absente/NULL, nombre d'ACE différent de deux, ou DACL non protégée sur un dossier où SecureDirectory impose ce bit. Les trois corrections déjà faites ne prouvent pas que le parcours a franchi le constructeur : celui-ci parcourt tous les descendants de logs, backup et staging dès l'ouverture. Une seconde divergence peut ensuite apparaître dans les zones privées de publication ou dans Uninstall. Ne pas relancer l'Explorateur dans les zones protégées.
+
+Relancer la collecte PowerShell W109-142 en lecture seule après W109-143D et isoler les lignes ExactMessagePredicate=True. Vérifier les trois dossiers corrigés et les enfants, puis logs (notamment le journal Inno), staging, state.json, transition.lock et le stockage Uninstall. La même collecte prévoit les zones .padit-tree, .padit-stage et .padit-dirs. Si les répertoires .padit-stage du routage sont conformes, inclure ceux des publications de confiance natives. Ils peuvent être absents de la carte Inno. Exécuter ce complément dans la console où Inspect-PaditAcl est défini :
+
+```powershell
+$plan.candidate_sha256.PSObject.Properties.Name | ForEach-Object {
+    $parent = Split-Path -LiteralPath $_
+    while ($parent -and $parent -in $plan.new_directories) { $parent = Split-Path -LiteralPath $parent }
+    if ($parent) { Join-Path $parent ('.padit-stage-' + $id) }
+} | Sort-Object -Unique | ForEach-Object {
+    if (Test-Path -LiteralPath $_) { Inspect-PaditAcl $_ -Walk -Show }
+} | Where-Object ExactMessagePredicate | Format-List
+```
+
+Pour chaque résultat, conserver chemin complet, SDDL et masque des ACE, date UTC de la collecte, et, pour une preuve ou un fichier publié, liaison au plan et SHA-256 attendu. Si aucun résultat n'apparaît, vérifier les avertissements d'accès/énumération et la couverture de la collecte avant de conclure. Sans ces relevés, le contrôle restant est identifié au niveau du prédicat, mais l'objet et la branche exacte restent indéterminés.
+
+La reprise avec le moteur stagé reste envisageable si l'objet est attribué, si son intégrité et son descripteur attendu sont établis, et si le seul défaut peut être résolu sur cet objet. Un journal de diagnostic isolé peut être conservé hors du stockage vérifié, avec sa trace. Pour un objet nécessaire au plan ou au rollback, préserver le contenu, l'identité NTFS et les preuves, puis valider toute correction ciblée à partir du descripteur attendu. En cas d'accès de modification par un principal non autorisé, vérifier la provenance et l'intégrité avant d'envisager la reprise. Ensuite seulement, relancer --resume-local-transition avec le W109-140 stagé et capturer stderr. Aucune ACL modifiée dans ce diagnostic. Aucun changement fonctionnel, remplacement de moteur, nouvelle infrastructure, reconstruction, commit ou push.
+
+
+## W109-144 — Simplification des contrôles NTFS et journalisation
+
+Implémentation de la proposition W109-143D/E dans le moteur. La piste du banc autonome sur VM103 est abandonnée.
+
+- Un contrôle commun évalue les droits accordés par les DACL des stockages privés et des ancêtres Windows. Les ACL existantes n'ont plus à reproduire exactement deux ACE, deux masques Full Control ou des indicateurs d'héritage identiques. Les ACE redondantes, les droits fragmentés, les refus ordinaires et les entrées héritées sont acceptés si les droits accordés respectent le périmètre. La création continue d'utiliser les descripteurs privés existants.
+- Pour les stockages privés, conserver les propriétaires SYSTEM/Administrateurs, rejeter une DACL absente ou NULL et refuser aux autres SID la modification, la suppression d'enfants, la lecture de contenu et l'exécution de fichiers privés. L’héritage des descendants est accepté sous la frontière privée. Les frontières directement exposées à une autre politique d’héritage restent protégées. Les ancêtres Windows gardent la liste de confiance actuelle et la protection contre la substitution du chemin. Une ACE autorisante non interprétable conduit à un refus explicite. Une ACE individuelle posée par l’Explorateur passe uniquement si ses droits restent autorisés.
+- Les ACL des fichiers historiques et cibles restent distinctes de la règle appliquée aux preuves et aux zones privées. Lors du rollback, la comparaison du SDDL ignore l’indicateur DACL AI uniquement. Elle compare toujours propriétaire, groupe, protection, ACE et leur ordre. Les empreintes, contrôles d’identité NTFS, points de réanalyse, liens multiples et flux restent vérifiés. Le contrôle distinct de la clé HKLM de désinstallation reste inchangé.
+- Les diagnostics des contrôles NTFS renseignent le chemin et l’opération, avec le motif, le SID et le masque d’ACE ou le code Win32 selon le cas. Les refus remontés au point d’entrée, y compris les délais de verrou, tentent systématiquement une écriture ERROR engine dans transition.log. stderr et les codes de sortie sont préservés. Si le stockage ou le fichier journal est inaccessible ou refusé, l’écriture reste impossible en sécurité et stderr porte le diagnostic. Un journal Inno historique non conforme ne bloque plus l’ouverture par un parcours global de logs. transition.log lui-même est toujours contrôlé à l’ouverture.
+- Compilation Win32 i386 en copie temporaire PASS. Qualification ciblée PASS sur 12 descripteurs (variations autorisées, refus écriture/lecture/exécution, héritage dangereux, suppression enfant, changement de DACL, propriétaire, DACL absente, frontière et chemin Unicode) et trois comparaisons de SDDL (AI toléré, protection et ordre d’ACE conservés). L’essai d’écriture du journal en dossier temporaire a rencontré Win32 1307 à la création du fichier sous le propriétaire prévu, avec le jeton local non élevé. Qualification du journal en Maintenance élevée ou SYSTEM et vérification conjointe des droits hérités sur NTFS réel restent à faire. Aucune validation acquise rejouée.
+
+Aucun changement de l’agent 7778, de son inventaire ou des composants de génération. Aucun déploiement, nouvelle infrastructure, intervention sur VM103, commit ni push. La transition en cours reste liée au W109-140 stagé et son objet NTFS fautif n’a pas été identifié par cette implémentation.
+
+
+### Livraison W109-144 et exports de revue W109-145
+
+- Moteur Win32 i386 non signé livré dans PADIT-transfer\W109-144-wapttransition-unsigned.exe. SHA-256 8B888FB94D94284DF31D92DE7523B32774E583B521858CE6AD574CF30B69573D. PE32, Authenticode NotSigned, 1 876 653 octets. L'écriture des exceptions sous SYSTEM sera qualifiée au prochain essai réel sur VM103.
+- W109-145.diff compare le moteur au cliché source de compilation W109-140 antérieur au chantier NTFS. 5 fichiers, 359 lignes ajoutées et 329 supprimées.
+- W109-145-cumulative.diff couvre le code et les tests depuis e3086f648408b1f7e68a98a96d1ce5b478545ba8. 16 fichiers, 908 lignes ajoutées et 400 supprimées. Les notes de suivi, artefacts compilés et changements locaux du sous-module SOGrid sont exclus. Aucun fichier source non suivi détecté.
+- Les deux exports ont passé git apply --check --reverse sur l'arbre de travail. Aucun test rejoué, aucun contrôle fonctionnel ni banc ajouté, aucun moteur W109-145 livré lors de cet export, aucun commit ni push.
+
+## W109-146E — NSSM, remplacement Inno et reprise de VERIFYING
+
+VM103, essai réel du 03/12/2026. **PASS Inno et PASS journalisation des exceptions du moteur** : transition.log contient à 13:41:33.140 UTC ERROR engine: Installed historical replacement differs from inventory: C:\Program Files (x86)\wapt\waptservice\win32\nssm.exe. Aucun refus NTFS communiqué avant ce contrôle. La vérification locale s'est arrêtée au contrôle d'un remplacement lors de la collecte de l'inventaire de désinstallation. Ce point se situe avant le jalon durable de vérification locale et avant l'inscription serveur. Confirmer l'état persistant avant une reprise.
+
+### Attribution et comparaison binaire
+
+Sources lues uniquement : installation locale de référence WAPT Community 1.8.2.7393 (version-full), BuildKit C:\padit-01-kit\runtime\nssm, arbre C:\padit-04-product-7778 et inventaire dans le paquet PADIT-transfer. Le SHA-256 du waptagent.exe lu dans le paquet est 0D41067A1B29826DA75E0D572540C5FD59E54953903844E16E999B9301C52DB6, identique à la référence agent_sha256 de l'inventaire.
+
+| NSSM | WAPT Community 1.8.2.7393 de référence | BuildKit, produit 7778 et inventaire approuvé |
+|---|---|---|
+| Win32 | 332 864 octets, SHA-256 881600343321B9762B86BB84BF8A6B83228A71C5143FADAC95E0079954F53E0A. Correspond exactement au SHA-256 VM103. | 325 120 octets, SHA-256 BCE355F89B95D9F7C7441563D03A6CE6CD429DB865920F66561C0D90D1E0E285. |
+| Win64 | 376 384 octets, SHA-256 CA4A43E8B45897E230F5703F6245DDF0BBFAF21F8A13959F314D152B810CA091. Le SHA-256 VM103 reste à relever. | 368 640 octets, SHA-256 2900F26D2ED74F4D5DB77CBCCBD4F2185FCCE2625A1BE724120984AC2418989B. |
+
+Les deux binaires historiques de référence portent une signature Authenticode valide Tranquil IT Systems (empreinte SHA-1 C23A306725A49848C670A3BDAEA60168135C1049), contresignée par Symantec. Dates de contresignature UTC dans le CMS : 28/09/2018 11:38:28 pour win32, 11:38:29 pour win64. Dernière écriture de cette installation locale : 28/09/2018 13:38:28 UTC pour les deux. La dernière écriture et l'horodatage de signature sont des métadonnées distinctes. Les copies BuildKit, reprises à l'identique par le produit 7778, sont individuellement non signées. Leur dernière écriture remonte au 16/05/2017.
+
+Tous affichent 2.24-103-gdee49fc, version PE fixe 2.24.103.102. Les timestamps COFF concordent dans chaque architecture (16/05/2017 07:46:28 UTC win32 et 07:46:07 UTC win64). L'unique section exécutable .text est identique sur chaque paire : win32 130 048 octets, SHA-256 86534FC052B131F31D80AEC167710AD749125CEC8E62D9F4A0DFF2BE32B88959 ; win64 148 480 octets, SHA-256 F808F96191B39E9244D989AC26BDA562116DBDA14F329F1CE4DBAD3976F1B31C. Dans chaque paire, le SHA-256 de tout le préfixe PE est identique après mise à zéro du checksum et de l'entrée du répertoire des certificats, et exclusion de la table Authenticode terminale de 7 744 octets (offset égal à la taille du fichier non signé). La différence mesurée porte donc intégralement sur la signature et ses champs PE, sans divergence de compilation, de ressources ou de code. Aucune régression de code NSSM mise en évidence. La perte de la signature individuelle reste une différence de confiance à prendre en compte si la politique d'exécution du poste exige un éditeur signé, même si les octets livrés sont authentifiés par l'agent et son inventaire.
+
+tools/03-build-windows-product.ps1 vérifie les deux SHA-256 du BuildKit puis copie explicitement les binaires runtime\nssm\win32 et win64 dans waptservice\win32 et win64. Le constructeur ne recompile pas NSSM. Les empreintes de ces sources sont déjà documentées dans WAPT_HISTORY.md, section 45.9. La provenance amont de l'import initial dans le BuildKit n'est pas attestée par les fichiers examinés.
+
+### Effet Inno et solution générique
+
+Les deux entrées [Files] waptservice\win32\* et win64\* utilisent createallsubdirs recursesubdirs, sans ignoreversion ni replacesameversion. Inno conserve par défaut la version PE égale ou supérieure. Son journal sur VM103 observe 2.24.103.102 des deux côtés et Same version. Skipping pour les deux architectures. Le moteur, lui, valide les octets complets avec le SHA-256 attendu dans replacement_sha256 du plan. Ce sont deux critères distincts. [Documentation Inno, [Files]](https://jrsoftware.org/inno-setup/documentation/topic_filessection.htm)
+
+Comparaison statique de la référence historique locale et de l'arbre 7778 avec l'inventaire : 867 recouvrements de fichiers sans ignoreversion hors arbre site-packages privé, dont 7 avec version historique. Les deux NSSM sont les seuls écarts détectés dans ce périmètre, sur cette référence. Vérifier exhaustivement les entrées de replacement_sha256 du plan réel et tous les sauts du journal Inno sur VM103, afin de traiter ensemble tout autre écart. La référence locale ne couvre pas des fichiers plus récents ou personnalisés propres à VM103.
+
+Pour une prochaine recette, rendre déterministes tous les remplacements privés de transition couverts par la sauvegarde et l'inventaire. Appliquer ignoreversion côté transition à cette classe d'entrées, conserver le comportement classique et régénérer l'inventaire avec la recette. Garder la vérification stricte SHA-256. replacesameversion suffirait pour les NSSM observés mais laisserait subsister les cas où le fichier historique a une version supérieure. La proposition ne demande aucune reconstruction pour traiter VM103.
+
+### VM103 — Possibilité de reprise avec l'agent 7778 et le moteur stagé
+
+La publication manuelle contrôlée est techniquement possible si les preuves la permettent. Ces deux NSSM sont des remplacements historiques, contrôlés à leur destination par le moteur (objet ordinaire, lien unique, pas de flux alternatif, SHA-256 approuvé). Ils ne demandent pas un reçu d'ajout ou de publication native. ReconcileInnoFiles rejoue ce contrôle à la reprise. La sauvegarde historique reste la référence du rollback.
+
+Avant modification, en Maintenance élevée, vérifier VERIFYING settled, relay désactivé et inactif, WAPTService arrêté et absence de processus concernés, installer.pending absent et aucune inscription engagée. Vérifier le manifeste, l'agent signé et l'inventaire de cette transition, puis comparer tous les chemins du plan, en lecture seule :
+
+```powershell
+$root = Join-Path $env:ProgramData 'PADIT\Transition'
+$plan = Get-Content -LiteralPath (Join-Path $root 'staging\restore-plan.json') -Raw | ConvertFrom-Json
+$plan.replacement_sha256.PSObject.Properties | ForEach-Object {
+    $path = $_.Name
+    $expected = @($_.Value)
+    $actual = if (Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop) {
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+    }
+    if ($actual -notin $expected) {
+        [pscustomobject]@{Path=$path; Actual=$actual; Expected=$expected -join ', '}
+    }
+}
+```
+
+Relever pour chaque NSSM le hash source des octets cibles, le hash historique du chemin vivant et la correspondance avec son entrée vérifiée de sauvegarde. La provenance des octets peut être l'arbre de construction 7778 existant, après comparaison au SHA-256 approuvé à la destination exacte. Après décision Maintenance et contrôle d'une éventuelle restriction de signature individuelle, remplacer uniquement les fichiers attribués, depuis des temporaires vérifiés sur le volume cible en conservant la protection de chaque destination. Vérifier après remplacement les deux hashes, permissions et types d'objet attendus. Conserver la sauvegarde, le manifeste, le plan, les preuves et la configuration SCM. Reprendre par --resume-local-transition avec le GUID réel et le même moteur stagé. La reprise ne relance pas Inno. Arrêter la procédure si le scan révèle un écart supplémentaire non attribué ou si les binaires cibles ne peuvent pas être authentifiés.
+
+Aucun fichier remplacé sur VM103. Aucune modification de code, reconstruction, nouvelle infrastructure, commit ni push. La qualification du rollback reste obligatoire avant RC1.
+
+
+## W109-147C — Vérification exhaustive des remplacements sur VM103
+
+Collecte Maintenance en lecture seule sur le plan réel : **4 579 destinations contrôlées, 4 577 conformes, deux écarts seulement**.
+
+| Destination | SHA-256 observé | SHA-256 attendu |
+|---|---|---|
+| waptservice\win32\nssm.exe | 881600343321B9762B86BB84BF8A6B83228A71C5143FADAC95E0079954F53E0A | BCE355F89B95D9F7C7441563D03A6CE6CD429DB865920F66561C0D90D1E0E285 |
+| waptservice\win64\nssm.exe | CA4A43E8B45897E230F5703F6245DDF0BBFAF21F8A13959F314D152B810CA091 | 2900F26D2ED74F4D5DB77CBCCBD4F2185FCCE2625A1BE724120984AC2418989B |
+
+Le Win64 VM103 correspond désormais lui aussi au binaire historique local signé analysé dans W109-146E. Les octets cibles sont disponibles dans C:\padit-04-product-7778\waptservice\win32 et win64 sur VM109. Transfert prévu via PADIT-transfer\W109-147C-NSSM-7778 en conservant les sous-répertoires d'architecture. Avant tout remplacement, contrôler les deux sources, les deux originaux du manifeste de sauvegarde vérifié, les deux destinations, l'état VERIFYING et l'arrêt du service et du relais. Conserver plan, staging, moteur et preuves. Après remplacement et contrôle des empreintes, reprise explicite de VERIFYING avec le moteur stagé. Aucun remplacement exécuté pendant ce diagnostic. Aucune reconstruction, modification de code, qualification rejouée, commit ni push.
+
+
+## W109-147D/E/F/G/H — Publication locale et inscription provisoire vérifiées, confirmation interrompue
+
+Transition {80731F64-946C-405C-9106-C5A1D7FF4EE5}, VM103, 03/12/2026. **PASS remplacement des deux NSSM**, seuls écarts parmi 4 579 destinations. **PASS reprise avec le moteur stagé, publications et enregistrement produit** (jalon durable à 14:10:01.685 UTC). **PASS inscription provisoire** (accusé consommé à 14:10:09.607 UTC, poste visible en console). **PASS journal d'exception** à 14:10:28.797 UTC. Nginx waptworm confirme POST /transition/enroll 200 à 15:10:09 +0100, puis POST /transition/status 200 à 15:10:28 +0100. Aucun POST /update_host observé sur la période. La fiche sans inventaire est cohérente avec l'inscription provisoire. Aucun diagnostic exploitable dans waptserver ou journald. Confirmation et activation restent à qualifier.
+
+### Lancement et portée du message
+
+Le moteur ouvre le Python installé et vérifie clé et certificat historiques par rapport à la sauvegarde. Il réserve remote_confirmation.receipt et .receipt.intent puis persiste pending avant de lancer waptpython.exe -B -E <payload>\padit_transition_confirmation.py --confirm <state.json> <remote_confirmation.receipt> <payload> <AppDirectory NSSM ou install_dir>. Une reprise pending sans reçu complet sélectionne --recover-confirm. Le répertoire courant de l'enfant est celui de waptpython.exe, distinct du dernier argument. Le processus reçoit l'environnement de l'appelant, s'exécute sans fenêtre dans un job, avec délai de 60 s. Python ignore PYTHON* et n'écrit pas de bytecode. Le collecteur ajoute l'installation à sys.path, charge setup.py stagé, signe avec l'identité historique et utilise la CA du payload. requests utilise trust_env=False.
+
+Transition result remains uncertain; submission will not be repeated signifie que le processus enfant est sorti avec un code non nul différent de 3. Le collecteur transforme les exceptions ordinaires en code 1 sans traceback et l'expiration attestée en 3. Le délai du job a son propre diagnostic. Le code exact de l'enfant et l'exception Python d'origine ne sont pas dans les traces fournies.
+
+Dans --confirm, Wapt.inventory() précède le POST de statut. HTTP 200 ne garantit pas success=true. Le collecteur vérifie le corps JSON, la liaison UUID/GUID/challenge, server_now, l'état provisional et l'égalité d'expires_at avec l'état local. Puis il constate la version dans l'inventaire, sérialise, écrit et synchronise l'intention, recharge l'identité, signe et envoie /update_host. Une exception à ces étapes peut expliquer la trace. Wapt utilise normalement waptutils.jsondump, plus tolérant que json.dumps du collecteur sur certains objets Python. Une difficulté de sérialisation est une hypothèse tant qu'aucun traceback ne la confirme.
+
+### Collecte Maintenance et isolement de l'exception
+
+```powershell
+$expectedId = '{80731F64-946C-405C-9106-C5A1D7FF4EE5}'
+$root = Join-Path $env:ProgramData 'PADIT\Transition'
+$stage = Join-Path $root 'staging'
+$payload = Join-Path $stage 'payload'
+$statePath = Join-Path $root 'state.json'
+$receipt = Join-Path $stage 'remote_confirmation.receipt'
+$state = Get-Content -LiteralPath $statePath -Raw -ErrorAction Stop | ConvertFrom-Json
+if ($state.transition_id -cne $expectedId) { throw 'Transition inattendue' }
+$state | Select-Object transition_id,state,local_install_verified,enrollment,remote_confirmation
+'enrollment.receipt','remote_confirmation.receipt','remote_confirmation.receipt.intent' | ForEach-Object {
+    $file = Get-Item -LiteralPath (Join-Path $stage $_) -ErrorAction SilentlyContinue
+    [pscustomobject]@{Name=$_; Present=($null -ne $file); Bytes=$file.Length; LastWriteUtc=$file.LastWriteTimeUtc}
+}
+```
+
+Une intention JSON complète implique que sa préparation a été atteinte, sans prouver l'envoi. Une réservation vide et des journaux de passerelle concordants bornent le défaut avant la persistance de l'intention. Comparer côté serveur l'état et expires_at associés au même UUID et GUID, sans changer l'inscription.
+
+Si la confirmation est pending, le diagnostic suivant utilise le même collecteur en mémoire, vérifie son SHA-256 et imprime le traceback. Il autorise uniquement la requête signée de statut et interrompt le parcours au premier appel d'écriture. L'inventaire local peut ouvrir la base comme le collecteur nominal. Le bloc ne modifie ni état ni reçus et ne soumet aucun inventaire. Exécuter service arrêté, sans reprise concurrente, après la collecte précédente.
+
+```powershell
+if ($state.state -ne 'VERIFYING' -or $state.enrollment.status -ne 'provisional' -or
+    $state.remote_confirmation.status -ne 'pending' -or
+    (Get-Service -Name WAPTService).Status -ne 'Stopped') { throw 'État incompatible avec le diagnostic' }
+$collector = Join-Path $payload 'padit_transition_confirmation.py'
+$manifestPath = Join-Path $payload 'transition.json'
+if ((Get-FileHash -LiteralPath $manifestPath).Hash -ne $state.payload_sha256) { throw 'Manifeste divergent' }
+$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+if ((Get-FileHash -LiteralPath $collector).Hash -ne
+    $manifest.components_sha256.'padit_transition_confirmation.py') { throw 'Collecteur divergent' }
+$installDir = $state.source.install_dir
+$runtime = Join-Path $installDir 'waptpython.exe'
+$workingDir = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\WAPTService\Parameters').AppDirectory
+if (-not $workingDir) { $workingDir = $installDir }
+$workingDir = [Environment]::ExpandEnvironmentVariables($workingDir)
+$probe = @'
+import imp
+import sys
+import traceback
+
+collector, state, receipt, payload, working = sys.argv[1:]
+module = imp.load_source('padit_confirmation_diagnostic', collector)
+signed_post = module._signed_post
+
+def status_only(target, ca, cert, key, endpoint, data, timeout):
+    if endpoint != '/transition/status':
+        raise RuntimeError('Diagnostic: non-status request blocked')
+    response = signed_post(target, ca, cert, key, endpoint, data, timeout)
+    result = response.get('result') if isinstance(response, dict) else None
+    if isinstance(result, dict):
+        print 'status: state=%r expires_at=%r server_now=%r' % (
+            result.get('state'), result.get('expires_at'), result.get('server_now'))
+    elif isinstance(response, dict):
+        print 'status: success=%r error_code=%r' % (response.get('success'), response.get('error_code'))
+    return response
+
+class BeforeWrite(Exception):
+    pass
+
+def stop_before_write(path, value):
+    if path != receipt + '.intent':
+        raise RuntimeError('Unexpected write target')
+    print 'Intent prepared; no file written and no inventory sent.'
+    raise BeforeWrite()
+
+module._signed_post = status_only
+module._write_receipt = stop_before_write
+try:
+    module._run_local_enrollment(state, receipt, payload, working, confirm=True, durable=True)
+except BeforeWrite:
+    sys.exit(0)
+except Exception:
+    traceback.print_exc()
+    sys.exit(1)
+'@
+Push-Location -LiteralPath $installDir
+try {
+    $probe | & $runtime -B -E - $collector $statePath $receipt $payload $workingDir
+    "DiagnosticExitCode=$LASTEXITCODE"
+}
+finally { Pop-Location }
+```
+
+### Voie de reprise avec les composants existants
+
+- Reçu complet et intention présente : --resume-local-transition avec le GUID réel peut valider le reçu et activer le service. Si le reçu manque mais que le serveur a confirmé la même intention, --recover-confirm peut le récupérer via le statut signé. La corrélation des deux empreintes et du nonce reste requise.
+- Serveur encore provisional avec intention vide : la reprise native sélectionne --recover-confirm et ne soumet pas un premier inventaire. Établir la cause avec le traceback. Après résolution, si l'intention réservée est restée vide et si les journaux côté serveur établissent l'absence de premier envoi, une procédure Maintenance distincte et explicitement validée peut exécuter une seule première confirmation via le collecteur stagé authentifié et son protocole existant. Conserver pending, écrire l'intention avant le POST réel, obtenir un reçu authentifié et laisser le moteur le valider à la reprise. Cette voie opératoire n'est pas une reprise automatique du moteur. Elle reste conditionnée au résultat du diagnostic et à la preuve d'absence de premier envoi.
+- Si l'intention est non vide, le statut inconnu ou l'inscription expirée, aucune soumission directe. Ne pas supprimer pending ni fabriquer d'intention ou de reçu. La durée nominale de l'inscription provisoire est 24 heures. Si une correction de sérialisation s'avère nécessaire, déterminer la procédure à partir du traceback et de la sérialisation produit. Ne pas éditer le collecteur authentifié dans le staging.
+
+Diagnostic fondé sur les sources et les résultats fournis. Cause interne exacte non observée à ce stade. Aucune intervention sur VM103 ou waptworm, aucune reconstruction, nouvelle infrastructure, commit ni push.
+
+## Directive fonctionnelle — Paquet historique OK, bascule au prochain redémarrage
+
+Analyse avant modification du code. Le paquet actuel est généré avec deployable=false et son install() refuse le déploiement. La préparation Maintenance utilisée sur VM103 ne démontre ni un OK depuis l'ancienne console, ni sa transmission à l'ancien serveur. Le planificateur sait déjà lancer un relais SYSTEM au démarrage sans permettre le lancement à la demande. La programmation actuelle choisit toutefois ce mode en fonction de waptexit.exe. Sinon, le chemin initial peut démarrer le relais immédiatement. La directive demande de réutiliser le mode démarrage existant systématiquement pour un déploiement console, avec une préparation réussie comme seule portée du OK.
+
+### Contrat cible
+
+1. Depuis l'ancienne console, le paquet authentifie les composants, prépare et vérifie le staging et arme le relais boot existant. Il ne modifie ni l'agent ni son endpoint et n'arrête pas WAPTService. Les vérifications nécessitant un système arrêté ou un état frais, dont la sauvegarde et le contrôle de la file, sont faites au démarrage. Il ne lance pas le relais à la demande et ne demande aucun redémarrage.
+2. Le hook revient normalement uniquement après vérification de la préparation et de l'armement. WAPT enregistre ensuite le résultat de la tâche et le statut du paquet. Pour WAPT Community 1.8.2.7393, le parcours Socket.IO utilise notify_server, faux par défaut si absent de l'action. Le gestionnaire tente la remontée native en fin de tâche si cette option est active, avant d'effacer la tâche active. Qualifier l'action réelle de l'ancienne console avec cette option et la persistance du statut de la version exacte du paquet dans le serveur historique. L'ancien agent continue à fonctionner jusqu'au reboot choisi par l'utilisateur, ce qui laisse les mécanismes natifs de statut fonctionner. L'état idle ne prouve pas l'acceptation distante. La réussite en conditions normales de communication est exigée, sans promettre un accusé en cas de réseau indisponible.
+3. Au prochain démarrage, valider la tentative et le staging existants. Vérifier également l'OK local du paquet exact avec le mécanisme de lecture de la base historique, pour le cas où Windows aurait redémarré entre armement et finalisation WAPT. Sans préparation durable et OK local, ne pas basculer. Prévoir le traitement de l'intervalle où le SCM fait démarrer le service historique, en réutilisant l'attente bornée et les contrôles d'inactivité. Sauvegarder et vérifier l'état historique, arrêter proprement le service, exécuter Inno, puis vérifier les fichiers, la configuration, les certificats et l'identité locale. Aucun redémarrage forcé.
+4. Après vérification locale, démarrer l'agent cible et utiliser la voie native WAPT pour inscrire le poste si nécessaire et envoyer un inventaire forcé avec les mécanismes existants. Ne pas présumer que le seul démarrage déclenche immédiatement une inscription réussie. Qualifier l'UUID et le certificat préservés, le délai de remontée, les autorisations déjà en place, le cas d'une fiche cible existante et le changement de serveur vis-à-vis des hashes d'inventaire mémorisés. Le chemin natif register_computer efface le paramètre UUID mis en cache et peut créer ou actualiser un certificat. Vérifier les modes UUID matériel et forcé avant de l'utiliser comme reprise native. Ne pas élargir la politique d'inscription pour faire passer l'essai.
+5. Constater dans la nouvelle console le même poste, à la version PADIT attendue et avec un inventaire récent postérieur à la bascule. Ces critères utilisent les données natives. Une fiche vide, une version sans fraîcheur d'inventaire ou une ancienne fiche ne prouve pas la migration. Pour une qualification de cohorte, comparer aux postes ayant reçu le paquet côté historique. Si l'exigence désigne un champ ou badge explicite Migré dans l'interface, le parcours natif ne fournit pas nécessairement ce marquage ni un lien au GUID de transition. Décider séparément si l'identification par version cible et inventaire frais est suffisante.
+
+### Rôle et simplification des mécanismes spécifiques
+
+- L'inscription provisoire prouve la possession de la clé historique auprès du serveur cible et protège temporairement la fiche jusqu'à la confirmation. Elle permet aussi de réconcilier une inscription incertaine. Elle ne contribue ni à l'OK historique ni au déclenchement au reboot. La supprimer du parcours nominal si l'inscription native sous les règles existantes assure l'identité attendue, y compris face à une fiche déjà présente. Maintenir comme cas distinct les conflits UUID/certificat et les postes déjà engagés dans le parcours provisoire. Ne pas traiter une inscription provisoire existante comme une inscription native à partir de zéro.
+- Le collecteur de transition force un inventaire frais, lui associe nonce et digests et vérifie un accusé lié à cette tentative. Il remplit un rôle plus strict qu'une remontée WAPT normale, mais il n'est pas nécessaire pour afficher l'inventaire et la version cible. Le remplacer, pour les nouvelles transitions, par l'envoi forcé natif et la vérification d'une remontée récente acceptée par le serveur. Le parcours simplifié renonce à la preuve spécifique par GUID et nonce. Un HTTP 200 ou un exit 0 d'une commande native n'est pas suffisant si la réponse métier est négative ou si la fiche n'est pas à jour.
+- Le service doit rester arrêté pendant la sauvegarde quiescente, le remplacement et la vérification locale. L'attente à l'arrêt jusqu'à l'accusé distant appartient au contrat actuel de confirmation spécifique. Dans le parcours natif, démarrer le service après validation locale et laisser l'inscription et l'inventaire suivre. Distinguer service cible opérationnel et migration attestée dans la console. Laisser le serveur cible indisponible se traduire par un état de migration non attesté et une nouvelle tentative native ou une décision de restauration, sans recréer un protocole de confirmation.
+
+### Restauration et qualification
+
+Conserver la sauvegarde vérifiée et le rollback local existants. Un échec de l'installation ou de la vérification locale entraîne la restauration avant activation. Si le service cible a démarré mais reste inutilisable, permettre une restauration explicite après son arrêt, en tenant compte des effets éventuellement déjà enregistrés sur le serveur cible. Après publication distante, restaurer l'ancien agent ne supprime pas la fiche cible et ne révoque pas son inventaire. Traiter ces effets via les opérations d'administration existantes, sans suppression automatique. Le W109 actuel a des gardes distinctes pour les états pending et pour la confirmation vérifiée. Le nouveau parcours devra distinguer ses propres frontières de retour arrière et conserver le comportement des transitions déjà engagées.
+
+Qualifier sans infrastructure nouvelle : vrai déploiement depuis la console historique avec lecture du statut paquet sur l'ancien serveur avant arrêt ; absence de bascule avant reboot ; reboot utilisateur et restauration sur échec du cutover ; envoi natif forcé, identité et inventaire frais sur PADIT ; réseau historique indisponible et réseau cible indisponible ; redémarrage pendant la finalisation WAPT et cible déjà connue avec la même identité ou en conflit. Fin d'installation OK signifie prêt à migrer au prochain démarrage. La migration effective se constate côté cible après réception de l'inventaire et mise en service.
+
+Analyse uniquement. Aucun changement de code, de configuration ou de protocole et aucun essai exécuté. La transition en cours sur VM103 garde son moteur, ses preuves et son parcours de confirmation d'origine.
+
+
+## VM103 — Cause confirmée de l'échec de confirmation d'inventaire
+
+Transition {80731F64-946C-405C-9106-C5A1D7FF4EE5}. Diagnostic Maintenance : statut serveur provisional accepté, local_install_verified renseigné, remote_confirmation.receipt et remote_confirmation.receipt.intent à 0 octet. Traceback dans _run_local_enrollment, puis prepare_inventory et _canonical, avec TypeError: Version('10.0.19045') is not JSON serializable. DiagnosticExitCode=1. La préparation des empreintes de l'inventaire échoue avant l'écriture de l'intention et avant /update_host. Cela correspond aux traces de la tentative initiale et aux réservations vides.
+
+Dans WAPT Community 1.8.2.7393 et PADIT 7778, update_server_status sérialise l'inventaire avec waptutils.jsondump. Ce dernier appelle json.dumps avec default_json, qui utilise as_dict, as_json ou isoformat selon le type et convertit sinon via ensure_unicode. Pour l'objet waptutils.Version, sa représentation habituelle donne la chaîne JSON "10.0.19045". Les champs host_info.windows_version et host_info.os_version sont construits avec windows_version(), qui retourne un objet Version. Le collecteur de transition applique directement json.dumps sans le callback WAPT. Le premier échec est observé lors de la canonisation utilisée pour les SHA-256 de host_info et wapt_status. La reconstruction ou l'introduction d'un second sérialiseur ne sont pas nécessaires pour résoudre l'incompatibilité de type si le collecteur est conservé.
+
+Le moteur déjà stagé ne peut pas finaliser seul cet état avec les composants inchangés. Sans reçu complet, --resume-local-transition choisit --recover-confirm. Celui-ci demande le statut puis exige une intention JSON et une confirmation existante qui lui corresponde. Une intention vide n'autorise pas de premier envoi. Un lancement inchangé en --confirm rencontre la même exception. Un inventaire natif ordinaire ne crée ni l'intention ni le reçu liés au nonce qu'exige l'activation du moteur actuel, même s'il est visible dans PADIT.
+
+Une finalisation ponctuelle sans reconstruire ni modifier les fichiers du payload est techniquement envisageable après arbitrage et autorisation explicite. Elle consisterait à utiliser le sérialiseur WAPT déjà installé pour normaliser l'inventaire en mémoire avant la canonisation du collecteur existant, puis à conserver son protocole d'intention durable, de soumission signée et de vérification du reçu. Le moteur stagé validerait ensuite ce reçu avec --resume-local-transition. Cette opération est une adaptation fonctionnelle ponctuelle, même sans modification des fichiers. Elle n'a pas été développée, autorisée ni exécutée. Elle exigerait de confirmer de nouveau l'état provisoire non expiré, les réservations vides, l'absence de premier envoi et l'intégrité de l'état et du payload. Ne pas effacer pending ni fabriquer de reçu.
+
+La nouvelle directive privilégie le OK du paquet dans l'ancienne console, puis la bascule au prochain démarrage et les remontées natives côté PADIT. Le présent constat renforce l'intérêt d'arbitrer le maintien du collecteur avant de le corriger. Il ne valide pas le déploiement historique et ne change pas les conditions de la transition déjà engagée sur VM103. Aucun code, payload ou état modifié, aucune reconstruction.
+
+
+## Plan à valider — Transition au redémarrage, remontées natives et visibilité Migrés
+
+Architecture simplifiée acceptée sur le principe. Plan ci-dessous soumis à validation avant modification du code. Pour les nouveaux déploiements, un seul parcours nominal. Le statut OK côté historique signifie préparation réussie pour le prochain démarrage. Le statut Migré côté PADIT signifie réception d'un inventaire après validation locale et activation du nouvel agent.
+
+### 1. Paquet, générateur et démarrage
+
+- Ouvrir install() dans templates/padit_transition_setup.py uniquement pour le paquet signé admissible. Réutiliser l'authentification, les contrôles du payload, le snapshot historique et le staging protégé. Lier à la préparation l'identité exacte du paquet (au minimum nom et version, et ligne d'installation si disponible). Réutiliser le contexte de la tâche WAPT et les lectures SQLite en lecture seule. La préparation suivie aujourd'hui vérifie une ligne active. La vérification du OK final est une étape distincte à ajouter.
+- Programmer systématiquement le relais boot SYSTEM existant pour ce chemin. Retourner normalement au gestionnaire WAPT seulement après vérification de l'armement. Supprimer le lancement immédiat pour le déploiement console et la dépendance à waptexit.exe pour choisir son mode. Aucun arrêt de service, changement d'endpoint ou reboot demandé par le hook.
+- Au démarrage, avant de prendre le contrôle du service, vérifier la préparation persistante, le relais et le statut OK local du paquet exact. Si le reboot a interrompu le hook, si le paquet a été annulé ou si la ligne ne correspond plus, conserver l'ancien agent et la possibilité de reprendre la préparation. Traiter le démarrage transitoire du SCM avec une attente bornée et les mécanismes de file existants.
+- Ajuster dans waptdevutils.py le contrat des composants et l'indicateur deployable avec validation cohérente au client. Retirer le collecteur du paquet nouveau et des listes obligatoires du constructeur. Conserver la signature du paquet, le manifeste des composants, l'inventaire SHA-256 de l'agent et son rattachement à l'installateur. Garder la publication fermée tant que le déploiement et le rollback ne sont pas qualifiés.
+- L'action de déploiement depuis la console historique doit utiliser la notification native de fin de tâche (notify_server). Le relais vérifie le OK local. Aucun accusé de réception de transition n'est ajouté entre les deux serveurs. La qualification vérifie dans l'ancienne console le OK de la version exacte du paquet avant arrêt en conditions normales de communication.
+
+### 2. Moteur Windows et agent
+
+- Réutiliser la prise de contrôle, le verrouillage, la sauvegarde vérifiée, le plan de restauration, Inno, la journalisation, les contrôles d'inventaire et l'enregistrement de désinstallation. Conserver la vérification des remplacements et le rollback local. Le nouvel orchestrateur découple validation locale et remontée serveur, puis démarre WAPTService normalement après la validation locale.
+- Conserver UUID, clé et certificat historiques, base et données locales. L'inscription native standard doit fonctionner sous la politique déjà en place, avec une fiche absente ou avec la même identité déjà connue. Le code register_computer efface le paramètre UUID mis en cache et peut actualiser le certificat. Qualifier les modes UUID matériel, configuré et mémorisé et le comportement de la CA avant de retenir cette voie. Si l'appel natif ne conserve pas ces invariants, limiter le changement à une adaptation du chemin natif de l'agent pour conserver l'identité. Un conflit de certificat relève des opérations d'administration existantes, sans élargir la politique d'inscription.
+- Forcer une remontée native d'inventaire vers la cible en réutilisant le code WAPT, sans réutiliser les hashes historiques comme preuve de réception. La remontée standard forcée et l'inscription initiale ne demandent pas nécessairement les mêmes sections (DMI/WMI notamment). Qualifier la présence réelle des sections requises et réutiliser le paramétrage existant des collectes complètes. Ne pas dupliquer la collecte, la sérialisation ou la signature.
+- Ajouter la seule donnée nécessaire à la distinction fonctionnelle absente d'un inventaire ordinaire : une trace de provenance minimale, par exemple un identifiant de transition dans wapt_status. La produire par l'agent à partir d'une transition validée localement et associée à la cible active. Une installation directe ne la produit pas. Le moteur peut utiliser l'état local existant comme source ou un paramètre local restaurable. Aucun échange supplémentaire. Un changement de version n'est pas une preuve de provenance, notamment pour PADIT vers PADIT à version égale. Cet ajout minimal touche l'agent et exige ultérieurement un produit/inventaire cohérent. Il ne justifie aucune reconstruction maintenant.
+
+### 3. Serveur et console
+
+- Réutiliser add_host et update_host ainsi que les règles natives de certificat et de signature. Promouvoir la provenance dans le champ serveur Hosts.padit_transition déjà présent uniquement après acceptation de l'inventaire natif signé et de la persistance des sections requises. Séparer le fait que la fiche est visible du fait que l'inventaire est pris en charge. La trace d'inventaire ne doit jamais pouvoir affecter directement le champ serveur, que le code exclut actuellement de l'affectation générique. Rendre la mise à jour idempotente et préserver le premier horodatage d'une migration connue. Les inventaires ultérieurs ordinaires et Connected ne doivent pas effacer ce classement. Aucun endpoint, nonce, reçu ni retour de confirmation spécifique.
+- Conserver la colonne Transition et le filtre Migrés comme exigences de livraison. Les libellés sont consignés dans les décisions, mais aucun câblage de la colonne ou du filtre n'a été retrouvé dans la console source inspectée. Prévoir leur raccordement à la liste d'hôtes existante et au statut serveur, avec filtrage avant la limite des résultats. Migrés = trace de migration attestée côté serveur. Un poste natif sans trace n'est jamais inclus. Les traces confirmées historiques restent affichables sans migration de données destructive. Provisional ou inventaire absent ne permet pas de classer Migré. Ne pas déduire ce statut de la version, de la présence du paquet ou de la connexion seule.
+
+### 4. Code supprimable et transition entre versions
+
+- Dans le moteur nominal nouveau, supprimer les états d'inscription provisoire et de confirmation distante, les modes de réconciliation, la réservation et la lecture des reçus/intention et l'attente de l'accusé avant démarrage. Simplifier la finalisation à la validation locale et aux contrôles de service, en gardant la constatation Migré côté console après réception de l'inventaire. Retirer templates/padit_transition_confirmation.py et les références dans génération, manifeste, staging et constructeur. Supprimer les tests dédiés aux chemins retirés en conservant ceux des mécanismes réutilisés.
+- Côté serveur, retirer /transition/enroll, /transition/status, la fenêtre provisoire, les branches nonce, preuve et read-back spécifiques, après inventaire et résolution des transitions actives. Conserver le champ de provenance, la lecture des traces historiques confirmées et les contrôles natifs d'identité. Revoir séparément les verrous transactionnels partagés avec les écritures natives. Conserver ceux nécessaires aux chemins qui subsistent. Ne pas maintenir deux parcours nominaux. Les essais déjà engagés comme VM103 gardent leur moteur et preuves d'origine jusqu'à décision explicite. La fermeture de leurs endpoints précède ou suit le déploiement selon leur résolution, avec une durée bornée de coexistence si nécessaire.
+- Conserver la restauration automatique sur échec local et une restauration explicite après démarrage cible selon l'état effectif. Arrêter le service cible, remettre données et agent historiques et restaurer l'état initial. Si une remontée a déjà été acceptée, le rollback local ne retire pas la fiche cible. L'administration existante décide du traitement de cette trace. Ne pas déclencher un rollback destructeur sur un simple défaut transitoire de réseau.
+
+### Validation ciblée avant livraison
+
+Vrai déploiement depuis l'ancienne console, OK de la bonne version observable avant arrêt en conditions normales, aucune bascule avant reboot, refus au reboot après échec local du paquet, démarrage stable et inventaire natif complet après reboot, identité préservée avec cible nouvelle ou déjà connue. Tester la distinction Migré/Natif dont PADIT vers PADIT à version égale, les comportements hors réseau historique et cible, le conflit de certificat et une restauration réelle avant et après démarrage cible. Aucun protocole ni infrastructure supplémentaire. Aucun code modifié dans ce lot d'analyse.
+
+
+## W109-149 — Trace du paquet de transition après bascule vers NewServ
+
+Précision fonctionnelle : NewServ est issu d'une restauration de OldServ avec conservation des fiches clients. Le paquet est généré sur NewServ, puis importé, signé et affecté exclusivement sur OldServ. Le client prépare la transition, affiche OK côté OldServ et reste opérationnel sur ce serveur jusqu'au prochain redémarrage naturel. Après bascule et prise en charge par NewServ, la colonne Transition doit afficher la valeur Migré et le filtre Migrés doit sélectionner ces postes. La fiche préexistante sur NewServ et une version agent identique ne constituent pas une preuve de migration.
+
+### Comportement natif du paquet après migration
+
+- La transition préserve la base SQLite historique et son chemin, contrôlés avant la publication. Inno écrit les paramètres d'endpoint dans l'INI historique. Ses opérations de nettoyage de runtime ne suppriment pas la base et la préparation doit refuser tout recouvrement avec les données protégées. La ligne locale wapt_localstatus du paquet en section base, avec sa version et install_status=OK, reste dans la base après migration.
+- L'inventaire natif installed_packages lit wapt_localstatus. La jointure avec wapt_package est une jointure gauche, qui enrichit la ligne avec les détails éventuels du dépôt. Le serveur range les données reçues dans HostPackagesStatus sans exiger une entrée catalogue ni une affectation. NewServ reçoit donc la ligne lors d'un inventaire effectivement accepté. Comme NewServ peut avoir été restauré avant l'installation du paquet, le premier inventaire natif doit inclure installed_packages et ne pas se fier aux hashes historiques.
+- Sans entrée dans les dépôts actifs, le paquet reste installé et conserve son OK local. Il est absent du catalogue et n'a aucun candidat de mise à jour. C'est un paquet orphelin au sens courant. Le parcours examiné ne lui affecte pas un statut natif Orphelin ou Unavailable du seul fait de cette absence. Le serveur peut afficher ERROR, NEED-UPGRADE, NEED-DOWNGRADE ou NEED-REMOVE si le client signale effectivement ces conditions. Unavailable désigne notamment une demande que le résolveur ne peut pas satisfaire, par exemple si une affectation résiduelle demande un paquet absent.
+- Le retrait des paquets devenus non pertinents vise les sections host, unit et profile. Le générateur produit un paquet de section base. Aucune désinstallation automatique ne découle donc de son absence du dépôt ou d'une absence d'affectation. Le nettoyage natif peut effacer un fichier .wapt du cache et garder la ligne SQLite. Une commande explicite de suppression ou d'oubli, ou un conflit déclaré par un paquet, reste susceptible de retirer la trace. Vérifier également l'absence de dépendance/conflict/affectation résiduelle sur NewServ après restauration de la base serveur.
+- Sans candidat dans les dépôts actifs de NewServ, une mise à jour normale ne réinstalle pas ce paquet et la ligne OK ne réexécute pas son hook. Le suivi du catalogue et l'inventaire n'arment pas le relais. Une réinstallation forcée, une version ultérieure disponible dans un dépôt actif, une dépendance résiduelle ou un relais déjà armé doivent être distingués de ce comportement. Vérifier aussi que l'URL de l'ancien dépôt ne subsiste pas parmi les autres dépôts effectivement consultés.
+- Il n'est pas nécessaire de conserver le paquet dans un dépôt actif de NewServ. Conserver ce paquet signé hors dépôt actif pour audit, si nécessaire, sans affectation sur NewServ. La fiche de paquet installé fournit la trace du déploiement via les mécanismes natifs. Elle ne suffit pas à elle seule au classement Migré, car elle atteste la préparation et non l'activation après reboot.
+
+Qualification fonctionnelle : vérifier sur un poste réel la ligne de la bonne version en OK côté OldServ, la conservation de la même ligne SQLite après le reboot, sa remontée native sur la fiche restaurée NewServ avec inventaire frais et le classement Migré. Vérifier qu'un cycle standard de mise à jour, planification et nettoyage ne demande ni suppression ni installation du paquet absent. Aucun mécanisme spécifique de conservation de cette ligne n'est requis.
+
+Analyse uniquement pour cette précision. Aucun code modifié pendant cette analyse et aucune intervention sur les VM. Les modifications W109-149 déjà entamées avant la précision sont suspendues. Le lot complet n'est pas livré ni qualifié.
+
+
+## W109-149 — Implémentation de la transition au redémarrage et inventaire natif
+
+Le paquet signé existant est exporté par le générateur pour import et affectation sur OldServ. Les préfixes ne changent pas. Le hook lie sa préparation à la ligne d'installation active, vérifie le serveur source et arme le relais boot SYSTEM existant avant de rendre la main à WAPT. Le relais n'est plus lancé à la demande dans le parcours nominal. Le SQLite historique est relu au démarrage et le moteur exige OK pour le même ID de ligne, nom et version. L'ancien agent et son endpoint sont conservés jusqu'au démarrage suivant. Aucun redémarrage forcé ni accusé de réception spécifique côté OldServ. La remontée native d'OK reste à qualifier depuis la véritable console historique avant arrêt.
+
+Après sauvegarde, Inno et vérification locale, le moteur démarre WAPTService et enregistre l'activation locale indépendamment de la disponibilité de NewServ. L'agent réutilise la tâche WAPT native de mise à jour du statut, la collecte complète et les hashes de statut existants. Une remontée en attente est retentée via le planificateur WAPT, sans rollback automatique sur défaut réseau. L'inscription native liée à une transition conserve l'UUID et le certificat machine au lieu d'émettre un CSR ou de recalculer l'UUID. La sauvegarde et la reprise explicite du rollback local restent disponibles après activation. Une fiche NewServ éventuellement déjà mise à jour reste un effet serveur distinct du rollback local.
+
+NewServ reçoit la provenance dans wapt_status par l'inventaire natif signé. Le serveur inscrit la trace quand les sections requises ont été acceptées et la lie à son server_uuid natif. La colonne Transition affiche Migré pour la trace confirmée de ce serveur. Le filtre Migrés est appliqué au serveur avant la limite des résultats. Les anciennes traces non rattachées à un serveur sont visibles comme Historique et ne sont pas assimilées à une migration vers NewServ. Qualifier avec des server_uuid distincts sur OldServ et NewServ. Une valeur d'agent identique ne suffit pas à classer un poste. Aucune publication du paquet dans le dépôt actif NewServ, aucun traitement spécial du paquet et aucune suppression de sa ligne SQLite.
+
+Le générateur d'inventaire Inno fige les remplacements privés de transition avec ignoreversion, y compris les deux NSSM, et préserve le comportement de la recette classique. Vérification SHA-256 post-installation maintenue. Qualifier la recette générée et la paire installateur/inventaire correspondante avant déploiement. L'agent 7778 historique n'a pas été modifié ni reconstruit dans PADIT-transfer.
+
+Supprimés du parcours nominal et des sources concernées : collecteur Python spécifique et sa présence dans le paquet, réservation et traitement des reçus/intention, bascule conditionnée par un accusé distant, modes de réconciliation, endpoints /transition/enroll et /transition/status, nonce et read-back dédiés, tests propres aux chemins retirés. Les règles natives, le champ serveur et les preuves locales sont conservés. Ne pas déployer le retrait des endpoints sur waptworm tant que la transition VM103 déjà engagée avec son payload d'origine n'a pas été résolue.
+
+Vérifications locales : compilation Win32 moteur PASS ; compilation Win32 console avec dépendances en copie temporaire PASS ; syntaxe Python 2.7 PASS ; quatre tests ciblés PASS (structure/signature du paquet, export sans publication, flags Inno et contrôle SQLite exact RUNNING/OK/version). Pas de qualification opérationnelle revendiquée sur un déploiement réel. Restent notamment : OldServ OK observable avant arrêt, démarrage naturel, installation et restauration avant/après activation, conservation de l'identité sur un NewServ restauré, inventaire natif avec et sans réseau et classement Migré/Natif à version égale. Le support d'une première transition PADIT vers PADIT à version égale ne constitue pas une qualification du réenchaînement depuis un stockage de transition déjà occupé. Aucune intervention sur VM103 ou waptworm, aucun commit ni push.
+
+## W109-149 — Prérequis d'intégration et qualification réelle
+
+### Identité serveur après restauration
+
+Le script tools/waptserver-restore.sh recopie server_uuid depuis le waptserver.ini du bundle, puis vérifie l'égalité des valeurs source et cible dans /opt/wapt/conf/waptserver.ini. Le script préserve l'identité HTTPS de la cible. Une restauration de OldServ vers NewServ produit donc le même UUID à l'issue de la procédure. Les valeurs actuellement en service restent à relever en Maintenance, séparément sur les deux serveurs, avant qualification. Un éventuel changement ultérieur n'est pas attesté par cette revue.
+
+L'inventaire natif accepté lie la trace confirmée à l'UUID du serveur qui le reçoit. L'affichage « Migré » et le filtre « Migrés » utilisent ce même UUID. Si les deux serveurs partagent l'UUID, une trace confirmée et liée à cet UUID, déjà présente dans la base restaurée, peut afficher « Migré » sur NewServ avant tout contact du client avec NewServ. Une fiche copiée sans cette trace ne devient pas « Migré » par la seule égalité des UUID. Qualifier avec deux UUID distincts et une fiche de référence avant migration. Si les UUID relevés sont égaux, faire valider par Maintenance la mise en service d'une identité distincte pour NewServ et ses conséquences, notamment sur les traces déjà rattachées. Conserver l'identité machine et le certificat client. Aucun changement de configuration réalisé pendant cette revue.
+
+### Stockage local et migrations PADIT successives
+
+Une première transition PADIT vers PADIT à version égale peut être préparée avec un stockage disponible et deux endpoints distincts. La préparation refuse un state.json existant, un staging non vide ou une sauvegarde existante. L'archivage pris en charge vise une préparation PRECHECK abandonnée et exige notamment l'absence de sauvegarde et d'installation en attente ainsi que la vérification du relais. Cet archivage ne libère pas un stockage occupé par une transition terminée ou en récupération. En complément, le stockage produit Uninstall associe l'inventaire au répertoire d'installation. Un inventaire existant doit correspondre et le marqueur de désinstallation déjà enregistré doit appartenir à la même tentative, même si les versions ou les exécutables sont identiques.
+
+W109-149 couvre la première migration à version égale avec un stockage disponible. Le réenchaînement après une transition terminée reste à arbitrer séparément, avec conservation des preuves et de la capacité de restauration. Garder l'état, le plan, la sauvegarde et le marqueur existants. Aucun mécanisme de succession développé.
+
+### Plan d'intégration et de qualification
+
+1. Préserver la transition provisoire VM103 {80731F64-946C-405C-9106-C5A1D7FF4EE5}, le moteur stagé, le payload 7778 et les endpoints actuels sur waptworm. Dernières preuves acquises : conformité des 4579 destinations après remplacement des NSSM, validation locale persistée, inscription provisoire acceptée, puis échec de sérialisation Python Version avant soumission de l'inventaire. Faire constater par Maintenance l'état courant, y compris la validité de l'inscription provisoire, et décider de la clôture selon le parcours d'origine avant de retirer les endpoints. Une reprise avec le moteur W109-149 en cours de transaction ne fait pas partie du plan.
+2. Relire le diff W109-149 avec la correction de libellé et confirmer les UUID distincts. Après validation d'intégration, construire et signer les composants appariés, dont le moteur, la console et le produit Windows avec son inventaire correspondant. Préparer le serveur et la console compatibles avant le pilote. Générer sur NewServ puis importer, signer et affecter le paquet exclusivement sur OldServ.
+3. Sur un poste pilote approuvé avec stockage disponible, relever UUID, certificat, fiche restaurée et état initial de la colonne. Observer le statut OK dans l'ancienne console et le maintien de l'ancien agent sur OldServ avant le redémarrage naturel. Après le démarrage, vérifier la bascule avec la nouvelle recette Inno, l'identité et les données conservées, le service PADIT actif et l'inventaire natif complet sur NewServ. Constater « Migré », le filtre « Migrés » et la remontée de la ligne du paquet installé malgré son absence du dépôt cible.
+4. Qualifier les deux variantes WAPT vers PADIT et première migration PADIT vers PADIT à version égale. Vérifier le fonctionnement local pendant une indisponibilité de NewServ, puis la remontée native au rétablissement du réseau. Qualifier la restauration locale avant et après activation et le retour effectif vers OldServ. Vérifier séparément l'effet éventuel sur la fiche NewServ déjà mise à jour.
+
+Les compilations Win32, la syntaxe Python 2.7 et les quatre tests ciblés consignés ci-dessus restent acquis, de même que les observations réelles W109-146 et W109-147. La qualification réelle porte sur le parcours modifié et ses variantes. La correction de libellé conserve le statut interne confirmed et le filtre Migrés. Aucun déploiement, aucune intervention sur VM103 ou waptworm, aucun commit ni push pendant cette revue.
+
+
+## W109-149 — Arbitrages avant intégration
+
+### UUID du serveur restauré
+
+Conserver la restauration à l'identique pour la reprise après sinistre. En coexistence, sauvegarder la configuration de NewServ, générer un UUID avec l'interpréteur Python du serveur et l'algorithme natif (`import uuid; print(str(uuid.uuid1()))`), puis remplacer uniquement `[options] server_uuid` dans `/opt/wapt/conf/waptserver.ini` sur NewServ. Redémarrer ensuite le service WAPT serveur cible et relever les deux UUID. Cette opération est proposée pour validation Maintenance. postconf.py génère déjà cette valeur lorsqu'elle manque, mais relancer toute la postconfiguration peut modifier d'autres réglages.
+
+Le changement conserve les fiches restaurées, les UUID et certificats machines, la CA, les URL et les affectations. Les jetons WAPT émis sous l'ancien UUID sont refusés sur NewServ. Après redémarrage, la reconnexion native doit obtenir un jeton valide et réassocier à NewServ les sessions des clients qui s'y connectent. Les actions à distance filtrées par UUID restent indisponibles pour ces fiches jusqu'à réassociation. Vérifier en pilote la reconnexion, l'inventaire et une action distante normale sans réinscription forcée ni modification des fiches SQL. Les anciennes traces confirmées liées à l'UUID précédent sortent du filtre Migrés de NewServ et restent en base. Les migrations suivantes seront liées au nouvel UUID par l'inventaire natif.
+
+### Migrations successives, y compris à version égale
+
+Proposition : une transition active et une seule génération de retour arrière. Conserver la sauvegarde et le rollback de la dernière transition jusqu'à une clôture locale explicite autorisée par Maintenance. Ne clore qu'une transition terminée dans un état cohérent, avec agent opérationnel, preuves vérifiées et relais inactif. Préserver un résumé de l'opération et ses journaux dans l'emplacement prévu, puis retirer l'état actif, le staging et la sauvegarde périmée de façon reprenable. Clore explicitement la possibilité de revenir à l'agent d'avant cette transition. En cas d'état intermédiaire ou RECOVERY_REQUIRED, résoudre d'abord l'incident. Dès la migration suivante, sauvegarder l'agent PADIT en place et ses données comme source du nouveau rollback. La version installée ne décide ni de la clôture ni de la propriété de la nouvelle tentative.
+
+Le marqueur, l'inventaire et le moteur de désinstallation appartiennent au produit installé et restent utilisables après clôture. Les inclure dans la sauvegarde de la prochaine transition. Réutiliser les mécanismes de vérification et de publication du moteur pour transférer la propriété à la nouvelle tentative après validation locale, avec restauration de l'ensemble précédent si l'installation échoue ou si un rollback est demandé. L'actuel contrôle de propriété, l'inventaire indexé par répertoire d'installation et le moteur de désinstallation partagé nécessitent une adaptation ciblée de cette succession. La commande de désinstallation du produit n'est pas une procédure de clôture. Vérifier un enchaînement A vers B puis B vers C à version égale et un retour de C vers B, y compris la désinstallation de B restaurée. Un résumé local suffit pour l'historique, sans archive complète par transition ni protocole serveur.
+
+### Diagnostic Git
+
+Le même Git Windows détecte le répertoire principal comme arbre de travail avec core.bare=false. Dans le sandbox, les commandes qui doivent opérer sur l'arbre échouent, et le changement de répertoire Git vers SOGrid renvoie Permission denied. L'échec de diff --check persiste avec --ignore-submodules=all. Hors sandbox, la détection et le parcours fonctionnent avec le même dépôt. Utiliser git --no-optional-locks diff --check dans le contexte autorisé. Aucun changement de core.worktree, du sous-module ou de l'index requis.
+
+Le contrôle hors sandbox soulève un point distinct sur les fins de ligne CRLF des fichiers uwaptconsole.lfm et uwaptconsole.pas. Employer l'option ponctuelle -c core.whitespace=cr-at-eol pour contrôler les véritables blancs en fin de ligne dans ces fichiers Windows, sous réserve de la convention du dépôt. Éviter une renormalisation générale. Aucun commit, push ni déploiement, et aucune modification du moteur ou de la configuration serveur dans cette revue.
+
+
+## W109-149C — Procédure Maintenance et état d'intégration
+
+### Donner un UUID distinct à NewServ après restauration
+
+Appliquer cette procédure uniquement lorsque OldServ et NewServ doivent fonctionner en parallèle. Une restauration de reprise après sinistre conserve la configuration et l'UUID existants.
+
+1. Relever sur chacun des deux serveurs la valeur de `server_uuid` dans la section `[options]` de `/opt/wapt/conf/waptserver.ini`. Si les UUID sont déjà distincts, conserver les valeurs en place.
+2. Sur NewServ uniquement, sauvegarder `waptserver.ini` dans un emplacement protégé, en conservant ses permissions. Avec l'interpréteur Python utilisé par le serveur, exécuter `python -c 'import uuid; print(str(uuid.uuid1()))'` en substituant le chemin de cet interpréteur à `python` si nécessaire.
+3. Remplacer uniquement la valeur de `server_uuid` dans `[options]` sur NewServ. Conserver le propriétaire et les permissions du fichier. Garder les certificats, clés et autres paramètres restaurés. Redémarrer le service applicatif de NewServ avec le gestionnaire de services habituel et vérifier que le serveur répond.
+4. Confirmer les deux valeurs distinctes et contrôler une reconnexion native, la remontée d'inventaire et une action distante sur un poste pilote. Les anciens jetons liés à l'UUID de OldServ sont refusés sur NewServ. En cas d'échec de démarrage imputable au changement, remettre la configuration sauvegardée et redémarrer le service cible dans la fenêtre Maintenance. Reporter la qualification tant que les deux serveurs partagent l'UUID.
+
+Le script de restauration est conservé. Cette procédure ne requiert aucun nouveau script et n'a pas été exécutée.
+
+### Clôture et passage à la migration suivante
+
+L'automatisation de la clôture reste à implémenter avec le transfert et la restauration des métadonnées de désinstallation. Le code actuel attend un moteur unique dans ProgramData\PADIT\Uninstall, un inventaire indexé par répertoire d'installation et un marqueur HKLM lié au plan et à la tentative. L'Inno de l'agent installé utilise directement cet ensemble. La compensation actuelle supprime uniquement un marqueur attribué à sa propre tentative. Elle n'assure pas la restauration du marqueur, de l'inventaire et du moteur d'une tentative antérieure.
+
+L'intégration doit traiter ces opérations ensemble : sauvegarder la désinstallation de l'agent en place, rendre la publication de la nouvelle désinstallation reprenable et restaurer l'ensemble précédent lors du rollback. Le paquet pourra alors clore automatiquement un état COMPLETED, conserver ses journaux et libérer la sauvegarde, sans toucher aux états en cours ou en échec. La préparation conserve actuellement son refus d'écraser un état existant. L'enchaînement A vers B puis B vers C à version égale et le rollback C vers B restent à implémenter et à qualifier. Aucune intervention sur VM103 ou waptworm, aucun commit ni push.
+
+
+## W109-149 — Fin automatique du droit au rollback après inventaire natif
+
+Cette décision remplace la clôture manuelle envisagée dans W109-149C. Une seule sauvegarde est conservée pendant la migration. Après validation locale, service opérationnel et acceptation de l'inventaire natif sur la cible, la finalisation libère la sauvegarde et l'espace de travail temporaire. Les journaux, la trace de migration et les éléments de désinstallation du produit restent en place. La finalisation met fin au rollback vers l'ancien agent. Si la migration échoue ou reste non confirmée, les preuves actives et la sauvegarde sont conservées.
+
+Point d'appui existant : common.py mémorise padit_migration_inventory à l'issue de update_host quand la réponse native confirme les empreintes des quatre sections envoyées pour l'identifiant courant. Sur PADIT, ce même traitement serveur enregistre la trace confirmed quand les quatre sections ont été appliquées et que le serveur a un UUID. Le seul état local COMPLETED est insuffisant pour supprimer la sauvegarde. La qualification doit établir le lien entre cette preuve d'inventaire, la cible et l'identifiant de la transition, et vérifier qu'en l'absence de confirmation ou après un redémarrage pendant la finalisation, le comportement reste déterministe. Aucun endpoint ni accusé de réception dédié à ajouter.
+
+Conserver la provenance durable en dehors de l'état de travail : actuellement migration_id() relit state.json. La finalisation doit préserver la trace avant de libérer l'état actif et empêcher qu'un rollback démarre après l'engagement de la suppression. Le nettoyage doit pouvoir reprendre après interruption, sans réutiliser une sauvegarde entamée. Conserver les journaux existants dans leur emplacement et les éléments du produit actif sous Uninstall.
+
+La migration suivante sauvegarde le PADIT en place, y compris les éléments nécessaires à sa désinstallation, dans l'unique sauvegarde de cette nouvelle tentative. L'inventaire, le moteur et le marqueur de désinstallation doivent être repris avec l'agent lors d'un rollback de cette tentative. Les contrôles actuels lient le marqueur au plan et à la tentative et refusent de reprendre un inventaire ou un moteur différent au même emplacement. Ce transfert est distinct du nettoyage de Transition et reste nécessaire, à version égale comprise. Aucun mécanisme d'archivage supplémentaire ni intervention individuelle.
+
+État de cette revue : règle consignée et points d'appui identifiés. La suppression automatique et la passation de la désinstallation ne sont pas implémentées ni qualifiées. Aucune intervention sur VM103 ou waptworm.
+
+
+## W109-149 — Arbitrage définitif sur la sauvegarde et la désinstallation
+
+La sauvegarde est strictement temporaire. Une migration validée sur la cible déclenche automatiquement une clôture définitive. Dès l'engagement durable de cette clôture, le rollback doit être refusé, y compris si une interruption impose de reprendre le nettoyage. Après suppression de la sauvegarde, libérer le staging et l'état de travail. Préserver les journaux, la provenance de migration et les éléments utiles au produit installé. Une migration échouée ou sans confirmation conserve sa sauvegarde. Aucun retour historique après clôture, aucune sauvegarde imbriquée et aucun archivage de tentative. Une nouvelle transition prend comme source l'installation effective, avec sa configuration et son SQLite courants, éventuellement mis à jour par waptupgrade.
+
+Réutiliser le flux signé update_host. Le serveur inscrit la trace confirmed quand les sections requises ont été appliquées. Le client mémorise déjà padit_migration_inventory après acceptation de leurs empreintes. La clôture doit s'appuyer sur cette preuve pour la transition locale et l'endpoint cible, après validation locale et démarrage du service. COMPLETED seul est insuffisant. Garder la provenance hors de state.json avant de libérer l'espace de travail, puisque migration_id() relit aujourd'hui ce fichier. Aucun protocole de confirmation dédié.
+
+Le moteur fixe ProgramData\PADIT\Uninstall\wapttransition.exe et le marqueur HKLM constituent actuellement un contrat avec Inno. Engine lie l'exécutable à son SHA256 et au répertoire d'installation. Owner lie l'inventaire à l'identifiant de la tentative et au plan. La désinstallation normale utilise Engine et l'inventaire du produit sans relire le plan. Conserver le contrôle d'identité du moteur et le périmètre de l'inventaire. Réexaminer Owner comme preuve de travail pendant la transition, puis comme métadonnée du produit actif uniquement s'il reste nécessaire. La transition suivante doit pouvoir reprendre les éléments présents sans retrouver l'ancien plan, son staging ou sa sauvegarde. Tant que la nouvelle migration n'est pas clôturée, les éléments nécessaires à la désinstallation de l'agent immédiatement précédent relèvent de l'unique sauvegarde courante.
+
+L'inventaire actuel compare l'identité NTFS et l'empreinte des fichiers avant suppression. Une mise à jour normale peut remplacer ces fichiers et rendre l'inventaire obsolète. Privilégier la désinstallation Inno pour les fichiers gérés par Inno et conserver le nettoyage protégé pour les ajouts que son journal ne couvre pas. Identifier ces ajouts dans la recette et vérifier la désinstallation après un waptupgrade réel avant de modifier la répartition des responsabilités. Les refus sur des objets non attribués restent nécessaires. Le marqueur Retired est utilisé par la finalisation de la désinstallation du produit et ne doit pas servir de reçu de clôture de migration.
+
+Cette entrée remplace les propositions de conservation du rollback historique et d'archivage. Revue de conception uniquement, sans changement fonctionnel ni intervention sur les machines.
+
+
+## W109-149F — Clôture automatique, état de l'implémentation
+
+Le cycle de WAPTService appelle la clôture pour un état local COMPLETED validé et un padit_migration_inventory correspondant à la transition active de cet agent et à son endpoint. Le moteur de désinstallation installé est contrôlé contre son empreinte enregistrée avant lancement. Le moteur exige que WAPTService soit démarré, termine le relais attribué, puis persiste l'interdiction de rollback avant d'effacer la sauvegarde et le staging. La suppression reprend après interruption. L'état clôturé devient migration.json et sert de provenance. Les journaux restent dans logs. Socket.IO relève de la qualification réelle. Aucun changement de update_host, aucun délai de 24 heures et aucune nouvelle tâche planifiée.
+
+L'inventaire de désinstallation spécifique est limité aux fichiers de confiance publiés hors du journal Inno. Les fichiers installés par Inno restent à sa charge. Le comportement après mise à jour normale via waptupgrade reste à vérifier sur un poste réel.
+
+Limite restante : la clôture libère le stockage de préparation, mais elle ne rend pas encore possible le parcours complet d'une seconde migration. La vérification du plan refuse les deux destinations de confiance déjà présentes, et le moteur, l'inventaire et le marqueur de désinstallation existants restent liés à la première publication. La gestion de leur succession n'a pas été modifiée. Ne pas traiter ce diff comme une livraison finalisée du scénario PADIT vers PADIT successif.
+
+Vérifications locales : compilation Win32 PASS après correction, syntaxe Python 2.7 PASS, deux tests ciblés PASS sur l'absence de clôture sans inventaire correspondant et sur la provenance conservée et liée à la cible. Aucun test réel de suppression sous SYSTEM, de désinstallation après waptupgrade ou de seconde migration. Aucune intervention sur VM103 ou waptworm, aucun commit, push ni déploiement.
+
+
+## W109-149 — Implantation standard du moteur et fichiers persistants
+
+Les exécutables permanents PADIT relèvent du répertoire d'installation standard, d'Inno Setup et de waptupgrade. ProgramData ne constitue pas un second répertoire d'installation. Le constructeur Windows compile et intègre déjà wapttransition.exe et contrôle son Authenticode dans le mode signé. waptsetup Community l'installait déjà pour la génération des paquets depuis la console. L'entrée Inno commune couvre maintenant aussi waptagent Community. waptupgrade réutilise cet installateur et ne nécessite aucune logique de version propre au moteur. La clôture appelle la copie installée dans le répertoire WAPT. La copie de staging reste temporaire pour le relais.
+
+Après clôture, ProgramData contient les journaux et la provenance, ainsi que l'ancien ensemble de désinstallation qui reste encore utilisé par Inno : moteur, inventaire et marqueur PADIT.ProductUninstall. Ce moteur permanent ne sert plus à la clôture. Il reste requis par le hook de désinstallation tant qu'Inno ne gère pas les deux certificats. Les certificats actifs sont des données de confiance nécessaires, situées dans le répertoire WAPT et le répertoire de certificats de paquets déjà configuré.
+
+Inno sait installer des fichiers externes issus du staging et prendre en charge leur désinstallation. Le générateur d'inventaire réserve actuellement le flag external au mode classique, tandis que le moteur trace et vérifie la publication native des deux certificats et refuse une collision lorsque leurs destinations existent. La suppression de la copie permanente, de l'inventaire et du marqueur doit accompagner la prise en charge par Inno, avec sauvegarde des destinations éventuellement existantes et vérification de leur contenu à l'installation et au rollback. La transition suivante doit pouvoir reprendre ces destinations depuis l'installation courante. Aucun transfert de propriété ou gestion de versions entre moteurs n'est retenu. Aucune suppression manuelle des métadonnées existantes sur un poste.
+
+Validation locale : diff --check PASS pour les fichiers modifiés et trois tests Python 2.7 PASS (inventaire agent figé, refus de clôture sans inventaire correspondant et provenance liée à la cible). La recette agent modifiée n'a pas été reconstruite ou signée dans cette revue. Le parcours réel migration, waptupgrade et désinstallation Inno reste à qualifier. Aucun commit, push ni déploiement.
+
+
+## W109-149 — Prise en charge finale des fichiers de confiance par Inno
+
+Les deux fichiers de confiance sont installés directement par Inno depuis le payload authentifié. Les destinations et empreintes attendues restent liées au plan vérifié. Inno inscrit les destinations finales dans son journal de désinstallation et applique ignoreversion. Le plan admet les destinations déjà présentes si leurs originaux figurent dans la sauvegarde vérifiée. Le rollback restaure ces originaux par le chemin habituel. Pour une destination initialement absente, le rollback retire seulement un fichier dont l'empreinte correspond au plan et préserve tout contenu inattendu. Le contrôle final des fichiers de confiance et des remplacements Inno reste actif.
+
+Suppression du mécanisme de désinstallation spécifique dans les sources : copie permanente ProgramData\PADIT\Uninstall, inventaire associé, marqueur PADIT.ProductUninstall et commandes natives de nettoyage. Le moteur standard reste dans le répertoire WAPT. Les migrations prises en charge par cette recette ne créent plus ces éléments et ne dépendent plus d'un marqueur de tentative antérieure. Cette suppression ne purge aucune installation déjà réalisée avec un prototype.
+
+Reprise du 4 décembre : la compilation du banc natif échouait sur trois appels à TransitionSetupArguments auxquels manquaient le chemin du journal et les paramètres de carte Inno. Les appels et l'assertion du journal ont été alignés sur l'interface actuelle. Compilation Win32 du moteur acquise. Compilation du banc et test inno-trust-rollback PASS. Deux tests statiques ciblés PASS sur la recette et les étapes d'orchestration. Prétraitement ISCC puis validation ciblée de l'empreinte [Code] et des deux entrées du fichier figé PASS. La validation intégrale de la recette avec les fichiers d'un produit 7778 existant a rencontré un fichier source requis absent. Aucun agent n'a été reconstruit. La migration successive réelle et la désinstallation après waptupgrade restent à qualifier sur un produit apparié. Diff cumulatif W109-149-final.diff exporté dans PADIT-transfer depuis e3086f648408b1f7e68a98a96d1ce5b478545ba8, hors artefacts compilés et SOGrid. Aucun commit, push ni déploiement.
+
+
+## W109-149 — Intégration locale et bundle Maintenance
+
+Le premier fichier source introuvable lors du contrôle de la recette complète était ..\libeay32.dll vers {app}. Cette demande provenait du prétraitement d'une copie temporaire contenant les recettes seules. Sans libcrypto-3.dll et libssl-3.dll à la racine attendue par le préprocesseur, wapt.iss sélectionnait le repli OpenSSL 1.x. Le produit 7778 dispose des deux DLL OpenSSL 3. En les recopiant dans la seule arborescence temporaire du contrôle, le prétraitement a sélectionné OpenSSL 3 et la génération complète de l'inventaire a réussi avec les sources produit 7778 existantes. Une construction complète copie le runtime vers le produit avant de lancer Inno. Aucune DLL OpenSSL 1.x à réintroduire. Aucun produit reconstruit.
+
+Intégration cumulative depuis e3086f648408b1f7e68a98a96d1ce5b478545ba8 sur release/1.8.3. Les modifications locales de SOGrid et les artefacts compilés sont exclus. Bundle incrémental W109-149-incremental.bundle destiné à Maintenance dans PADIT-transfer. Le bundle exige ce commit de base. Aucune intervention sur VM103 ou waptworm, aucun push.

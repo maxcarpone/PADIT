@@ -24,6 +24,7 @@ from __future__ import absolute_import
 from waptutils import __version__
 
 import os
+import errno
 import re
 import logging
 import datetime
@@ -5590,6 +5591,42 @@ class Wapt(BaseObjectClass):
         """
         return self.cabundle.certificates(valid_only = self.check_certificates_validity)
 
+    def migration_id(self, activating=False, active_only=False):
+        """Provenance from the local transition journal for the active endpoint."""
+        if os.name != 'nt' or not self.waptserver:
+            return None
+        from win32com.shell import shell, shellcon
+        program_data = shell.SHGetFolderPath(0, shellcon.CSIDL_COMMON_APPDATA, 0, 0)
+        path = os.path.join(program_data, 'PADIT', 'Transition', 'state.json')
+        try:
+            try:
+                with open(path, 'rb') as stream:
+                    transition = json.load(stream)
+            except IOError as error:
+                if active_only or error.errno != errno.ENOENT:
+                    raise
+                with open(os.path.join(os.path.dirname(path), 'migration.json'), 'rb') as stream:
+                    transition = json.load(stream)
+            stages = ('COMPLETED', 'VERIFYING') if activating else ('COMPLETED',)
+            if (transition.get('state') not in stages or not transition.get('local_install_verified') or
+                    os.path.normcase(transition['source']['install_dir']) != os.path.normcase(self.wapt_base_dir) or
+                    transition['target']['url'].rstrip('/').lower() != self.waptserver.server_url.rstrip('/').lower()):
+                return None
+            if transition['host']['uuid'] != self.host_uuid:
+                raise RuntimeError('The current host UUID differs from the completed transition identity')
+            return str(uuid.UUID(transition['transition_id']))
+        except (IOError, ValueError, KeyError, TypeError):
+            return None
+
+    def finalize_migration(self):
+        migration = self.migration_id(active_only=True)
+        if not migration or self.read_param('padit_migration_inventory') != migration:
+            return
+
+        engine = os.path.join(self.wapt_base_dir, 'wapttransition.exe')
+        subprocess.check_call([engine, '--finalize-local-transition',
+                               '{%s}' % migration.upper()])
+
     def register_computer(self,description=None):
         """Send computer informations to WAPT Server
             if description is provided, updates local registry with new description
@@ -5608,8 +5645,13 @@ class Wapt(BaseObjectClass):
             except Exception as e:
                 logger.critical(u'Unable to change computer description to %s: %s' % (description,e))
 
-        # force regenerating uuid
-        self.delete_param('uuid')
+        migration = self.migration_id(activating=True)
+        if migration:
+            if not (os.path.isfile(self.get_host_certificate_filename()) and
+                    os.path.isfile(self.get_host_key_filename())):
+                raise RuntimeError('The historical transition identity files are missing')
+        else:
+            self.delete_param('uuid')
 
 
         new_hashes = {}
@@ -5620,8 +5662,11 @@ class Wapt(BaseObjectClass):
 
         #inv = self.inventory()
         inv['uuid'] = self.host_uuid
-        inv['host_certificate'] = self.create_or_update_host_certificate()
-        inv['host_certificate_signing_request'] = self.get_host_certificate_signing_request().as_pem()
+        if migration:
+            inv['host_certificate'] = self.get_host_certificate().as_pem()
+        else:
+            inv['host_certificate'] = self.create_or_update_host_certificate()
+            inv['host_certificate_signing_request'] = self.get_host_certificate_signing_request().as_pem()
 
         data = jsondump(inv)
         if self.waptserver:
@@ -5656,7 +5701,7 @@ class Wapt(BaseObjectClass):
                 if 'status_hashes' in result_data:
                     # invalidate unmatching hashes for next round.
                     self.write_param('last_update_server_hashes',result_data['status_hashes'])
-                if 'host_certificate' in result_data:
+                if not migration and 'host_certificate' in result_data:
                     # server has signed the certificate, we replace our self signed one.
                     new_host_cert = SSLCertificate(crt_string=result_data['host_certificate'])
                     logger.info('Got signed certificate from server. Issuer: %s. CN: %s' % (new_host_cert.issuer_cn,new_host_cert.cn))
@@ -6028,7 +6073,10 @@ class Wapt(BaseObjectClass):
                 new_hashes = {}
                 old_hashes = self.read_param('last_update_server_hashes',{},ptype='json')
 
-                inv = self._get_host_status_data(old_hashes, new_hashes, force=force)
+                migration = self.migration_id()
+                pending = migration and self.read_param('padit_migration_inventory') != migration
+                inv = self._get_host_status_data(old_hashes, new_hashes, force=force or pending,
+                                                 include_dmi=bool(pending), include_wmi=bool(pending))
                 inv['status_hashes'] = new_hashes
                 logger.info('Updated data keys : %s' % [k for k in new_hashes if k != new_hashes.get(k)])
                 logger.info('Supplied data keys : %s' % list(inv.keys()))
@@ -6048,6 +6096,10 @@ class Wapt(BaseObjectClass):
                         # known server hashes for next round.
                         self.write_param('last_update_server_hashes',result['result']['status_hashes'])
 
+                    accepted = result.get('result', {}).get('status_hashes', {})
+                    if pending and all(name in new_hashes and accepted.get(name) == new_hashes[name]
+                                       for name in ('wapt_status', 'host_info', 'installed_softwares', 'installed_packages')):
+                        self.write_param('padit_migration_inventory', migration)
                     logger.info(u'Status on server %s updated properly' % self.waptserver.server_url)
                 else:
                     logger.info(u'Error updating Status on server %s: %s' % (self.waptserver.server_url,result and result['msg'] or 'No message'))
@@ -6166,6 +6218,9 @@ class Wapt(BaseObjectClass):
         }
         """
         result = {}
+        migration = self.migration_id()
+        if migration:
+            result['padit_migration_id'] = migration
         if os.name=='nt':
             waptexe = os.path.join(self.wapt_base_dir,'wapt-get.exe')
             if os.path.isfile(waptexe):

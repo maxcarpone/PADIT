@@ -43,7 +43,7 @@ Source: "{#wapt_base_dir}waptconsole.exe.manifest"; DestDir: "{app}";
 
 Source: "{#wapt_base_dir}waptdevutils.py"; DestDir: "{app}";
 
-#if edition == "waptsetup"
+#if edition == "waptsetup" || edition == "waptagent"
 #ifndef waptenterprise
 Source: "{#wapt_base_dir}wapttransition.exe"; DestDir: "{app}"; Flags: ignoreversion;
 #endif
@@ -65,6 +65,8 @@ Source: "{#wapt_base_dir}waptmessage.exe"; DestDir: "{app}"; Flags: ignoreversio
 
 Source: "{param:CopyPackagesTrustedCA}"; DestDir: "{app}\ssl"; Flags: external createallsubdirs recursesubdirs; Check: ClassicInstall() and CopyPackagesTrustedCACheck();
 Source: "{param:CopyServersTrustedCA}"; DestDir: "{app}\ssl\server"; Flags: external createallsubdirs recursesubdirs; Check: ClassicInstall() and CopyServersTrustedCACheck();
+Source: "{param:verify_cert}"; DestDir: "{app}"; DestName: "padit-transition-https.cabundle"; Flags: external ignoreversion; Check: TransitionMode()
+Source: "{param:CopyPackagesTrustedCA}"; DestDir: "{param:TRANSITION_PACKAGES_DIR}"; DestName: "padit-transition-packages.pem"; Flags: external ignoreversion; Check: TransitionMode()
 
 [Setup]
 #ifdef waptenterprise
@@ -262,37 +264,37 @@ en.Example=Example
 en.Advanced=Advanced
 
 ;French translations here
-fr.StartAfterSetup=Lancer PADIT session setup à l'ouverture de session
+fr.StartAfterSetup=Lancer PADIT session setup ï¿½ l'ouverture de session
 fr.RegisterHostOnServer=Enregistre l'ordinateur sur le serveur PADIT
-fr.UpdateAvailablePkg=Mise à jour des paquets disponibles sur le dépôt principal
-fr.UpdatePkgUponShutdown=Mise à jour des paquets à l'extinction du poste
-fr.EnableCheckCertificate=Activer la vérification du certificat https du serveur PADIT
-fr.UseWaptServer=Activer l'utilisation d'un serveur PADIT et la gestion centralisée de cet ordinateur
+fr.UpdateAvailablePkg=Mise ï¿½ jour des paquets disponibles sur le dï¿½pï¿½t principal
+fr.UpdatePkgUponShutdown=Mise ï¿½ jour des paquets ï¿½ l'extinction du poste
+fr.EnableCheckCertificate=Activer la vï¿½rification du certificat https du serveur PADIT
+fr.UseWaptServer=Activer l'utilisation d'un serveur PADIT et la gestion centralisï¿½e de cet ordinateur
 fr.InstallSSLCertificates=Installer les certificats fournis par cet installeur.
 fr.InstallStartPackages=Installer maintenant les paquets {#set_start_packages}
 fr.UseKerberosForRegister=Utiliser le compte Kerberos de la machine pour l'enregistrement sur le serveur PADIT
-fr.VerifyServerCertificates=Vérifier les certificats https
-fr.DisableHiberBoot=Désactiver l'hiberboot, et augmenter le temps pour les GPO (recommandé)
-fr.RemoveAllFiles=Des fichiers restent présents dans votre répertoire {app} Souhaitez-vous le supprimer ainsi que tous les fichiers qu'il contient ?
+fr.VerifyServerCertificates=Vï¿½rifier les certificats https
+fr.DisableHiberBoot=Dï¿½sactiver l'hiberboot, et augmenter le temps pour les GPO (recommandï¿½)
+fr.RemoveAllFiles=Des fichiers restent prï¿½sents dans votre rï¿½pertoire {app} Souhaitez-vous le supprimer ainsi que tous les fichiers qu'il contient ?
 fr.UseWizard=Utiliser l'assistant pour achever la phase de configuration initiale.
 fr.DontChangeServerSetup=Ne pas modifier la configuration actuelle
 fr.StaticURLS=URLS PADIT statiques
-fr.RunConfigTool=Exécuter l'assistant de configuration
+fr.RunConfigTool=Exï¿½cuter l'assistant de configuration
 fr.WAPTConsole=Console PADIT
 fr.WAPTSelf=Self service logiciels PADIT
-fr.UseRandomUUID=Utiliser un UUID aléatoire pour identifier l'ordinateur au lieu du BIOS
+fr.UseRandomUUID=Utiliser un UUID alï¿½atoire pour identifier l'ordinateur au lieu du BIOS
 fr.InstallationOptions=Options d'installation
-fr.RepoURL=URL du dépôt :
+fr.RepoURL=URL du dï¿½pï¿½t :
 fr.ServerURL=URL du serveur :
 fr.Example=Exemple
-fr.Advanced=Avancé
+fr.Advanced=Avancï¿½
 
 ;German translation here
-de.StartAfterSetup=PADIT Setup-Sitzung bei Sitzungseröffnung starten
+de.StartAfterSetup=PADIT Setup-Sitzung bei Sitzungserï¿½ffnung starten
 de.RegisterHostOnServer=Diesen Computer auf PADIT Server speichern
-de.UpdateAvailablePkg=Liste der verfügbaren Pakete auf Main Repostitory aktualisieren
+de.UpdateAvailablePkg=Liste der verfï¿½gbaren Pakete auf Main Repostitory aktualisieren
 de.UpdatePkgUponShutdown=Packete aktualisieren beim herunterfahren
-de.RunConfigTool=Führen Sie das Konfigurationstool aus
+de.RunConfigTool=Fï¿½hren Sie das Konfigurationstool aus
 de.EnableCheckCertificate=Pruefung des HTTPS-Zertifikats des PADIT-Servers aktivieren
 de.UseWaptServer=Computerstatus an einen PADIT-Server melden und Fernverwaltung aktivieren
 de.InstallSSLCertificates=Die mit diesem Installationsprogramm bereitgestellten Zertifikate installieren
@@ -506,149 +508,10 @@ begin
   end;
 end;
 
-#if edition == "waptagent" || edition == "waptsetup"
-const
-  ProductUninstallKey = 'SOFTWARE\PADIT.ProductUninstall';
-
-var
-  ProductCleanupRequired: Boolean;
-  ProductCleanupSucceeded: Boolean;
-  ProductCleanupRetired: Boolean;
-  ProductCleanupEngine: String;
-  ProductCleanupPin: String;
-
-function ProductOpenEngine(Path: String; Access, Share: Longword; Security: Longword;
-  Disposition, Flags, Template: Longword): Longword;
-  external 'CreateFileW@kernel32.dll stdcall';
-function ProductCloseEngine(Handle: Longword): Longword;
-  external 'CloseHandle@kernel32.dll stdcall';
-
-function RunProtectedCleanup(const Verb, AppPath: String): Boolean;
-var
-  Handle: Longword;
-  Code: Integer;
-begin
-  Result := False;
-  if not TransitionLocalPath(ProductCleanupEngine) then Exit;
-  { Lock the approved image against writes and replacement until Exec returns. }
-  Handle := ProductOpenEngine(ProductCleanupEngine, $80000000, 1, 0, 3, $00200000, 0);
-  if Handle = $FFFFFFFF then Exit;
-  try
-    if CompareText(GetSHA256OfFile(ProductCleanupEngine), ProductCleanupPin) <> 0 then Exit;
-    Code := -1;
-    Result := Exec(ProductCleanupEngine, Verb + ' "' + AppPath + '"',
-      ExtractFileDir(ProductCleanupEngine), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
-    Log('PADIT product uninstall ' + Verb + ', result ' + IntToStr(Code));
-  finally
-    ProductCloseEngine(Handle);
-  end;
-end;
-
-function ProductPathDefinitelyAbsent(const Path: String): Boolean;
-var
-  Attr, Code: Longword;
-begin
-  Attr := TransitionFileAttributes(Path);
-  Code := DLLGetLastError;
-  Result := (Attr = $FFFFFFFF) and ((Code = 2) or (Code = 3));
-  if (Attr = $FFFFFFFF) and not Result then
-    Log('Cannot inspect product cleanup path ' + Path + ', Win32 ' + IntToStr(Code));
-end;
-
-function RecoverableProductReceipt(const AppPath, Marker, Receipt, Engine: String): Boolean;
-var
-  Name, Binding: String;
-  I: Integer;
-begin
-  Result := False;
-  if (Length(Receipt) <= 70) or (Pos('|', Receipt) <> 65) then Exit;
-  Binding := Copy(Receipt, 1, Length(Receipt) - 70);
-  if (Copy(Receipt, Length(Binding) + 1, 1) <> '|') or
-     (CompareText(Copy(Binding, 66, MaxInt), AppPath) <> 0) or
-     ((Marker <> '') and (CompareText(Binding, Marker) <> 0)) then Exit;
-  Name := Copy(Receipt, Length(Binding) + 2, MaxInt);
-  if Copy(Name, 65, 5) <> '.json' then Exit;
-  for I := 1 to 64 do
-    if Pos(Name[I], '0123456789abcdef') = 0 then Exit;
-  for I := 1 to 64 do
-    if Pos(Binding[I], '0123456789abcdef') = 0 then Exit;
-  Result := ProductPathDefinitelyAbsent(Engine) and
-    ProductPathDefinitelyAbsent(ExtractFileDir(Engine) + '\' + Name);
-end;
-
-function DeleteProductMarkerKey(Root: Longword; Key: String; View, Reserved: Longword): Longint;
-  external 'RegDeleteKeyExW@advapi32.dll stdcall';
-
-procedure RetireProductMetadata();
-var
-  Names: TArrayOfString;
-  I, Code: Integer;
-begin
-  if not RegGetValueNames(HKLM32, ProductUninstallKey, Names) then
-    RaiseException('PADIT could not inspect its finalization metadata.');
-  for I := 0 to GetArrayLength(Names) - 1 do
-    if (CompareText(Names[I], 'Engine') <> 0) and (CompareText(Names[I], 'Retired') <> 0) and
-       (CompareText(Names[I], 'Owner') <> 0) then
-      RaiseException('PADIT found foreign values in its finalization key.');
-  { A single nonrecursive Win32 delete retires both values or retains the receipt. }
-  Code := DeleteProductMarkerKey($80000002, ProductUninstallKey, $0200, 0);
-  if Code <> 0 then RaiseException('PADIT could not retire its finalization key. Win32 ' + IntToStr(Code));
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  AppPath, Marker, ProductDirectory, Receipt: String;
-begin
-  AppPath := ExpandConstant('{app}');
-  case CurUninstallStep of
-    usUninstall:
-      begin
-        ProductCleanupRequired := RegKeyExists(HKLM32, ProductUninstallKey);
-        if not ProductCleanupRequired then Exit;
-        ProductCleanupEngine := ExpandConstant('{commonappdata}\PADIT\Uninstall\wapttransition.exe');
-        Marker := '';
-        RegQueryStringValue(HKLM32, ProductUninstallKey, 'Engine', Marker);
-        ProductCleanupRetired := RegQueryStringValue(HKLM32, ProductUninstallKey, 'Retired', Receipt) and
-          RecoverableProductReceipt(AppPath, Marker, Receipt, ProductCleanupEngine);
-        if ProductCleanupRetired then
-        begin
-          ProductCleanupSucceeded := True;
-          Exit;
-        end;
-        if not RegQueryStringValue(HKLM32, ProductUninstallKey, 'Engine', Marker) or
-           (Pos('|', Marker) <> 65) or
-           (CompareText(Copy(Marker, 66, MaxInt), AppPath) <> 0) then
-          RaiseException('PADIT uninstall metadata is invalid. No product cleanup was performed.');
-        ProductCleanupPin := Copy(Marker, 1, 64);
-        ProductCleanupSucceeded := RunProtectedCleanup('--clean-product-uninstall', AppPath);
-        if not ProductCleanupSucceeded then
-          RaiseException('PADIT cleanup is incomplete. Product evidence has been kept for retry.');
-      end;
-    usPostUninstall:
-      if not ProductCleanupRequired then RemoveInstallDir();
-    usDone:
-      if ProductCleanupSucceeded then
-      begin
-        if not ProductCleanupRetired then
-        begin
-          if not RunProtectedCleanup('--finish-product-uninstall', AppPath) then
-            RaiseException('PADIT product cleanup could not be finalized. Evidence has been kept.');
-          ProductDirectory := ExtractFileDir(ProductCleanupEngine);
-          if not DeleteFile(ProductCleanupEngine) then
-            RaiseException('PADIT could not remove its product cleanup engine.');
-          RemoveDir(ProductDirectory);
-        end;
-        RetireProductMetadata();
-      end;
-  end;
-end;
-
-#else
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then RemoveInstallDir();
 end;
-#endif
 
 function TransitionHttpsURL(const Value: String): Boolean;
 begin
@@ -885,8 +748,6 @@ begin
   if not TransitionLocalPath(TransitionContentMap()) or not FileExists(TransitionContentMap()) or
     (CompareText(GetSHA256OfFile(TransitionContentMap()),
       ExpandConstant('{param:TRANSITION_CONTENT_SHA256|}')) <> 0) then Exit;
-  Result := 'The native transition CA files are missing or differ from the approved payload.';
-  if not TransitionPublishedTrust(AppPath, PackagesDir) then Exit;
 
 #ifdef vcredist
   Result := 'The required VC++ redistributable must be installed before transition.';

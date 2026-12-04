@@ -24,9 +24,9 @@ function OpenInnoContentMap(Plan: TJSONObject; const InventoryRaw: RawByteString
   const PlanDigest, Attempt: string; const ProofDir: UnicodeString; Prepare: Boolean;
   out MapPath: UnicodeString; out Digest: string): THandle;
 procedure ReconcileInnoDirectories(Plan: TJSONObject; const PlanDigest, Attempt: string;
-  const ProofDir: UnicodeString; Rollback: Boolean; Entries: TJSONArray = nil);
+  const ProofDir: UnicodeString; Rollback: Boolean);
 procedure ReconcileInnoFiles(Plan: TJSONObject; const InventoryRaw: RawByteString;
-  const PlanDigest, Attempt: string; const ProofDir: UnicodeString; Rollback: Boolean; Entries: TJSONArray = nil);
+  const PlanDigest, Attempt: string; const ProofDir: UnicodeString; Rollback: Boolean);
 procedure RequireHistoricalUninstallSlot(Paths: TJSONArray; const InstallDir, Executable: UnicodeString; Entries: TJSONArray);
 procedure RequireNoUnattributedAdditions(Plan: TJSONObject);
 procedure PrepareRestorePublication(Plan: TJSONObject; const PlanDigest, Attempt, ExpectedSHA256: string;
@@ -37,27 +37,17 @@ procedure PublishPreparedRestoreFile(Plan: TJSONObject; const PlanDigest, Attemp
   const ProofDir, Destination: UnicodeString);
 procedure RollbackRestorePublication(Plan: TJSONObject; const PlanDigest, Attempt, ExpectedSHA256: string;
   const ProofDir, Destination: UnicodeString);
-procedure PublishTransitionTrustFiles(Plan: TJSONObject; const PlanDigest, Attempt: string;
-  const ProofDir, Payload, PackagesDir: UnicodeString; Rollback: Boolean = False);
+procedure RollbackInnoTrustFiles(Plan: TJSONObject; const HTTPSCA, PackageCA: UnicodeString);
 
+procedure RequireInstallPublicationCoverage(Plan, Backup: TJSONObject; const InventoryRaw: RawByteString;
+  const PlanDigest, Attempt: string; const ProofDir, PackageCA: UnicodeString;
+  const HTTPSDigest, PackageDigest: string);
+procedure VerifyUnsealedSitePackagesRollback(Plan, Backup: TJSONObject; const PlanDigest, Attempt: string;
+  const ProofDir: UnicodeString);
 procedure SealSitePackagesTree(Plan, Backup, Inventory: TJSONObject; const PlanDigest, Attempt: string;
   const ProofDir: UnicodeString; const Excluded: TBackupPaths);
 procedure ReconcileSitePackagesTree(Plan: TJSONObject; const PlanDigest, Attempt: string;
-  const ProofDir: UnicodeString; Rollback: Boolean; Entries: TJSONArray = nil);
-
-procedure RecordUninstallFile(Plan: TJSONObject; const PlanDigest, Attempt, ExpectedSHA256: string;
-  const ProofDir, Destination: UnicodeString; Entries: TJSONArray);
-procedure StageProductUninstallEngine(const Store, Payload: UnicodeString; const ApprovedDigest: string);
-procedure PersistUninstallInventory(const Store, InstallDir, PackageCA: UnicodeString; Entries: TJSONArray);
-// Future VERIFYING: after collecting and verifying all publication proofs and
-// persisting the inventory, before enrollment or activation. Safe to repeat
-// with the same inventory and authenticated engine while holding the phase lock.
-procedure RegisterProductUninstall(const InstallDir, Payload: UnicodeString;
-  const ApprovedDigest, TransitionID, PlanDigest: string);
-procedure CompensateProductUninstall(const InstallDir, Payload: UnicodeString;
-  const ApprovedDigest, TransitionID, PlanDigest: string);
-procedure RunProductUninstall(const InstallDir: UnicodeString; Finalize: Boolean);
-function CleanUninstallInventory(const Store, InstallDir: UnicodeString; Diagnostics: TStrings): Boolean;
+  const ProofDir: UnicodeString; Rollback: Boolean);
 
 implementation
 
@@ -92,16 +82,6 @@ begin
   Result := UnicodeSameText(Path, Parent) or UnicodeSameText(
     Copy(Path, 1, Length(IncludeTrailingPathDelimiter(Parent))),
     IncludeTrailingPathDelimiter(Parent));
-end;
-
-function DiagnosticPath(const Path: UnicodeString): string;
-var
-  C: WideChar;
-begin
-  Result := '';
-  for C in Path do
-    if (Ord(C) >= 32) and (Ord(C) <= 126) then Result := Result + AnsiChar(C)
-    else Result := Result + '[U+' + IntToHex(Ord(C), 4) + ']';
 end;
 
 // An ASCII ordinal key keeps TStringList independent of its ANSI code page.
@@ -140,10 +120,10 @@ begin
       ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND: Exit;
     end;
     raise ETransitionBackup.CreateFmt('Cannot inspect restoration path "%s" (GetFileAttributesW, Win32 %d)',
-      [DiagnosticPath(Path), Code]);
+      [UTF8Encode(Path), Code]);
   end;
   Require((Result and (FILE_ATTRIBUTE_REPARSE_POINT or FILE_ATTRIBUTE_ENCRYPTED)) = 0,
-    'Unsupported reparse point or encrypted restoration path: ' + DiagnosticPath(Path));
+    'Unsupported reparse point or encrypted restoration path: ' + UTF8Encode(Path));
 end;
 
 procedure ValidatePath(const Path: UnicodeString; IsDirectory: Boolean);
@@ -155,21 +135,21 @@ procedure ValidatePath(const Path: UnicodeString; IsDirectory: Boolean);
   begin
     Require((ExtractFileName(Part) <> '') and
       not (Part[Length(Part)] in [' ', '.']) and (Pos(#0, Part) = 0),
-      'Invalid restoration path component: ' + DiagnosticPath(Part));
+      'Invalid restoration path component: ' + UTF8Encode(Part));
     Parent := ExcludeTrailingPathDelimiter(ExtractFileDir(Part));
     if Length(Parent) > 2 then
       if not Inspect(Parent, True) then Exit(False);
     Attr := Attributes(Part);
     Result := Attr <> INVALID_FILE_ATTRIBUTES;
     if Result then Require(((Attr and FILE_ATTRIBUTE_DIRECTORY) <> 0) = Directory,
-      'Restoration path has an unexpected type: ' + DiagnosticPath(Part));
+      'Restoration path has an unexpected type: ' + UTF8Encode(Part));
   end;
 
 begin
   Require((Length(Path) > 3) and ((Path[1] in ['A'..'Z', 'a'..'z'])) and
     (Copy(Path, 2, 2) = ':\') and UnicodeSameText(ExpandFileName(Path), Path) and
     (Pos('/', Path) = 0) and (Pos(':', Copy(Path, 3, MaxInt)) = 0),
-    'Restoration path must be a canonical local drive path: ' + DiagnosticPath(Path));
+    'Restoration path must be a canonical local drive path: ' + UTF8Encode(Path));
   Inspect(Path, IsDirectory);
 end;
 
@@ -211,9 +191,9 @@ begin
       Destinations.Add(PathKey(UnicodeLowerCase(Path)));
       Require((Entry.QWords['attributes'] and not QWord(FileMetadata or
         FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_NORMAL)) = 0,
-        'Unsupported original NTFS attributes');
+        'Validate original NTFS attributes: unsupported flags for ' + UTF8Encode(Path));
       Require(SddlToDescriptor(PWideChar(UTF8Decode(Entry.Strings['sddl'])), 1, Descriptor, nil),
-        'Invalid original NTFS permissions');
+        'Decode original NTFS permissions: invalid descriptor for ' + UTF8Encode(Path));
       LocalFree(HLOCAL(Descriptor));
     end;
     for Candidate in InstalledFiles do
@@ -298,7 +278,7 @@ var
     end;
   end;
 
-  procedure CheckFile(const Destination: UnicodeString; const Digest: string; MustBeNew: Boolean = False);
+  procedure CheckFile(const Destination: UnicodeString; const Digest: string);
   var
     Parent: UnicodeString;
   begin
@@ -307,7 +287,6 @@ var
     Require(not UnicodeSameText(Destination, ConfigPath), 'Static installer file overlaps historical configuration');
     if Attributes(Destination) <> INVALID_FILE_ATTRIBUTES then
     begin
-      Require(not MustBeNew, 'Transition output collides with an existing file');
       RequireCovered(Destination, False);
       if Replacements.Find(UTF8Encode(Destination), jtArray) = nil then
         Replacements.Add(UTF8Encode(Destination), TJSONArray.Create);
@@ -441,8 +420,8 @@ begin
         else Require((Name = 'uninstallrun') and (Effect.Get('mode', '') = 'uninstall'),
           'Uncovered Windows installer effect');
       end;
-      CheckFile(InstallDir + '\padit-transition-https.cabundle', HTTPSDigest, True);
-      CheckFile(PackagesDir + '\padit-transition-packages.pem', PackageDigest, True);
+      CheckFile(InstallDir + '\padit-transition-https.cabundle', HTTPSDigest);
+      CheckFile(PackagesDir + '\padit-transition-packages.pem', PackageDigest);
       for I := Low(UninstallPatterns) to High(UninstallPatterns) do
         CheckDeletion(IncludeTrailingPathDelimiter(InstallDir) + UninstallPatterns[I], False);
       Result := TJSONObject.Create;
@@ -566,7 +545,7 @@ begin
     Require(IsSHA256(Hash), 'Missing verified Inno uninstall file digest');
     FileHandle := CreateFileW(PWideChar(Path), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING,
       FILE_FLAG_OPEN_REPARSE_POINT, 0);
-    if FileHandle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    if FileHandle = INVALID_HANDLE_VALUE then RaiseNTFSError(Path, 'open historical uninstaller');
     try
       CheckStreams(FileHandle);
       ObjectIdentity(FileHandle);
@@ -659,13 +638,13 @@ begin
   begin
     Code := Windows.GetLastError;
     raise ETransitionBackup.CreateFmt('Cannot pin restoration parent "%s" (CreateFileW, Win32 %d)',
-      [DiagnosticPath(Parent), Code]);
+      [UTF8Encode(Parent), Code]);
   end;
   SetLength(Pins, Length(Pins) + 1);
   Pins[High(Pins)] := Handle;
-  Require(GetFileInformationByHandle(Handle, Info) and
-    ((Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) =
-      FILE_ATTRIBUTE_DIRECTORY), 'Unsafe restoration parent directory');
+  if not GetFileInformationByHandle(Handle, Info) then RaiseNTFSError(Parent, 'read restoration parent identity');
+  if (Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) <>
+     FILE_ATTRIBUTE_DIRECTORY then RejectNTFS(Parent, 'pin restoration parent', 'not an ordinary directory');
 end;
 
 procedure ReleasePins(const Pins: TDirectoryPins);
@@ -712,10 +691,11 @@ var
   Volume, FileSystem: array[0..MAX_PATH] of WideChar;
 begin
   CheckLocalPath(Parent);
-  Require(GetVolumePathNameW(PWideChar(Parent), @Volume[0], Length(Volume)) and
-    GetVolumeInformationW(@Volume[0], nil, 0, @Result, nil, nil, @FileSystem[0], Length(FileSystem)) and
-    UnicodeSameText(UnicodeString(PWideChar(@FileSystem[0])), 'NTFS'),
-    'Publication requires a local NTFS destination');
+  if not GetVolumePathNameW(PWideChar(Parent), @Volume[0], Length(Volume)) or
+     not GetVolumeInformationW(@Volume[0], nil, 0, @Result, nil, nil, @FileSystem[0], Length(FileSystem)) then
+    RaiseNTFSError(Parent, 'query publication volume');
+  if not UnicodeSameText(UnicodeString(PWideChar(@FileSystem[0])), 'NTFS') then
+    RejectNTFS(Parent, 'check publication volume', 'NTFS required');
 end;
 
 function PublicationContext(Plan: TJSONObject; const PlanDigest, Attempt, ExpectedSHA256: string;
@@ -762,9 +742,10 @@ function ObjectIdentity(Handle: THandle): string;
 var
   Info: TByHandleFileInformation;
 begin
-  Require(GetFileInformationByHandle(Handle, Info) and (Info.nNumberOfLinks = 1) and
-    ((Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) = 0),
-    'Unsafe publication file identity');
+  if not GetFileInformationByHandle(Handle, Info) then RaiseNTFSError(NTFSHandlePath(Handle), 'read publication file identity');
+  if (Info.nNumberOfLinks <> 1) or
+     ((Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) <> 0) then
+    RejectNTFS(NTFSHandlePath(Handle), 'verify publication file identity', 'unexpected type, reparse point or multiple links');
   Result := IntToHex(Info.dwVolumeSerialNumber, 8) + ':' +
     IntToHex(Info.nFileIndexHigh, 8) + IntToHex(Info.nFileIndexLow, 8) + ':' +
     IntToHex(Info.ftCreationTime.dwHighDateTime, 8) + IntToHex(Info.ftCreationTime.dwLowDateTime, 8);
@@ -782,7 +763,7 @@ begin
   if Handle = INVALID_HANDLE_VALUE then
   begin
     if GetLastError = ERROR_FILE_NOT_FOUND then Exit(nil);
-    RaiseLastOSError;
+    RaiseNTFSError(Context.Proof, 'open publication proof');
   end;
   try
     Stream := THandleStream.Create(Handle);
@@ -823,21 +804,21 @@ begin
   Require(CreateGUID(ID) = 0, 'Cannot allocate publication proof');
   Temp := Path + '.' + UnicodeString(GUIDToString(ID)) + '.tmp';
   Handle := OpenStorageFile(Temp, GENERIC_WRITE, 0, CREATE_NEW);
-  if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(Temp, 'create publication proof');
   try
     try
       Stream := THandleStream.Create(Handle);
       try
         Data := Proof.AsJSON;
         Stream.WriteBuffer(Data[1], Length(Data));
-        if not FlushFileBuffers(Handle) then RaiseLastOSError;
+        if not FlushFileBuffers(Handle) then RaiseNTFSError(Temp, 'flush publication proof');
       finally
         Stream.Free;
       end;
     finally
       CloseHandle(Handle);
     end;
-    if not MoveFileExW(PWideChar(Temp), PWideChar(Path), MoveWriteThrough) then RaiseLastOSError;
+    if not MoveFileExW(PWideChar(Temp), PWideChar(Path), MoveWriteThrough) then RaiseNTFSError(Path, 'publish proof');
   except
     DeleteFileW(PWideChar(Temp));
     raise;
@@ -869,12 +850,12 @@ begin
     end;
     Require(Attributes(Destination) = INVALID_FILE_ATTRIBUTES, 'Publication destination already exists');
     Require(FileSHA256(Source) = ExpectedSHA256, 'Publication source differs from the approved digest');
-    SecureDirectory(Context.PrivateDir);
+    SecureDirectory(Context.PrivateDir, False, True);
     Require(CreateGUID(ID) = 0, 'Cannot allocate private publication file');
     Stage := Context.PrivateDir + '\' + UnicodeString(GUIDToString(ID));
     PinParents(Stage, Pins);
     Handle := OpenStorageFile(Stage, GENERIC_READ or GENERIC_WRITE, 0, CREATE_NEW);
-    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(Stage, 'create staged publication file');
     try
       Input := THandleStream.Create(Source);
       try
@@ -922,8 +903,8 @@ begin
   Info := PRenameInfo(@Buffer[0]);
   Info^.NameBytes := Length(Destination) * SizeOf(WideChar);
   Move(Destination[1], Info^.Name, Info^.NameBytes);
-  Require(SetFileInformation(Handle, ReplaceFileNameInfo, Info, Size),
-    'Cannot publish file without replacement');
+  if not SetFileInformation(Handle, ReplaceFileNameInfo, Info, Size) then
+    RaiseNTFSError(Destination, 'publish object without replacement');
 end;
 
 procedure VerifyPublicationFile(Handle: THandle; Proof: TJSONObject; const Digest: string);
@@ -932,18 +913,13 @@ var
 begin
   Observed := ObjectIdentity(Handle);
   Expected := Proof.Strings['identity'];
-  Require(Copy(Observed, 1, 8) = Copy(Expected, 1, 8), 'Publication volume serial mismatch');
-  Require(Copy(Observed, 10, 16) = Copy(Expected, 10, 16), 'Publication NTFS file index mismatch');
+  Require(Copy(Observed, 1, 8) = Copy(Expected, 1, 8), 'Publication volume serial mismatch: ' + Proof.Strings['destination']);
+  Require(Copy(Observed, 10, 16) = Copy(Expected, 10, 16), 'Publication NTFS file index mismatch: ' + Proof.Strings['destination']);
   Require(Copy(Observed, 27, 16) = Copy(Expected, 27, 16),
     'Publication creation FILETIME mismatch (expected ' + Copy(Expected, 27, 16) +
-    ', observed ' + Copy(Observed, 27, 16) + ')');
+    ', observed ' + Copy(Observed, 27, 16) + '): ' + Proof.Strings['destination']);
   Require(FileSHA256(Handle) = Digest, 'Publication SHA256 mismatch');
-  try
-    CheckStreams(Handle);
-  except
-    on E: ETransitionBackup do
-      raise ETransitionBackup.Create('Publication NTFS stream verification failed: ' + E.Message);
-  end;
+  CheckStreams(Handle);
 end;
 
 procedure ResolveRestorePublication(Plan: TJSONObject; const PlanDigest, Attempt, ExpectedSHA256: string;
@@ -985,25 +961,26 @@ begin
       end;
       Exit;
     end;
-    Require(not Rollback and (GetLastError = ERROR_FILE_NOT_FOUND), 'Cannot exclusively open publication destination');
+    if Rollback or (GetLastError <> ERROR_FILE_NOT_FOUND) then
+      RaiseNTFSError(Destination, 'exclusively open publication destination');
     // Only the recorded same-parent private path may be used on replay.
-    CheckStorageTree(Context.PrivateDir);
+    CheckStorageTree(Context.PrivateDir, True);
     Stage := Context.PrivateDir + '\' + UTF8Decode(Proof.Strings['stage_name']);
     PinParents(Stage, Pins);
     Handle := OpenStorageFile(Stage, GENERIC_READ or GENERIC_WRITE or DeleteAccess, 0, OPEN_EXISTING);
-    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(Stage, 'open staged publication file');
     try
       VerifyPublicationFile(Handle, Proof, ExpectedSHA256);
-      if not GetFileTime(Handle, @BeforeRename, nil, nil) then RaiseLastOSError;
+      if not GetFileTime(Handle, @BeforeRename, nil, nil) then RaiseNTFSError(Stage, 'read creation time before publication');
       RenamePublicationFile(Handle, Destination);
-      if not GetFileTime(Handle, @AfterRename, nil, nil) then RaiseLastOSError;
+      if not GetFileTime(Handle, @AfterRename, nil, nil) then RaiseNTFSError(Destination, 'read creation time after publication');
       // NTFS can inherit the creation time of a recently deleted destination.
       // Correct only the file we just renamed, on the same exclusive handle.
       if (AfterRename.dwLowDateTime <> BeforeRename.dwLowDateTime) or
         (AfterRename.dwHighDateTime <> BeforeRename.dwHighDateTime) then
       begin
-        if not SetFileTime(Handle, @BeforeRename, nil, nil) then RaiseLastOSError;
-        if not FlushFileBuffers(Handle) then RaiseLastOSError;
+        if not SetFileTime(Handle, @BeforeRename, nil, nil) then RaiseNTFSError(Destination, 'restore creation time after publication');
+        if not FlushFileBuffers(Handle) then RaiseNTFSError(Destination, 'flush published file');
       end;
       VerifyPublicationFile(Handle, Proof, ExpectedSHA256);
     finally
@@ -1033,7 +1010,7 @@ begin
     Stage := IncludeTrailingPathDelimiter(Context.PrivateDir) + UnicodeString(StageName);
     PinParents(Stage, Pins);
     PinParents(Context.Proof, Pins);
-    CheckStorageTree(Context.PrivateDir);
+    CheckStorageTree(Context.PrivateDir, True);
     Proof := ReadPublicationProof(Context);
     try
       if Proof <> nil then
@@ -1045,7 +1022,7 @@ begin
       Proof.Free;
     end;
     Handle := OpenStorageFile(Stage, GENERIC_READ or GENERIC_WRITE, FILE_SHARE_READ, OPEN_EXISTING);
-    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(Stage, 'open extracted publication file');
     try
       CheckStreams(Handle);
       Require((FileSHA256(Handle) = ExpectedSHA256) and FlushFileBuffers(Handle),
@@ -1074,39 +1051,6 @@ begin
   ResolveRestorePublication(Plan, PlanDigest, Attempt, ExpectedSHA256, ProofDir, Destination, True);
 end;
 
-procedure PublishTransitionTrustFiles(Plan: TJSONObject; const PlanDigest, Attempt: string;
-  const ProofDir, Payload, PackagesDir: UnicodeString; Rollback: Boolean);
-var
-  Locks: TPayloadLocks;
-  InstallDir, HTTPS, Packages: UnicodeString;
-  HTTPSHash, PackageHash: string;
-begin
-  InstallDir := UTF8Decode(Plan.Get('install_dir', ''));
-  HTTPS := IncludeTrailingPathDelimiter(InstallDir) + 'padit-transition-https.cabundle';
-  Packages := IncludeTrailingPathDelimiter(PackagesDir) + 'padit-transition-packages.pem';
-  LockVerifiedPayload(Payload, Plan.Get('manifest_sha256', ''), Locks);
-  try
-    Require(FileSHA256(Locks[1]) = Plan.Get('installer_sha256', ''),
-      'Publication installer does not match the approved plan');
-    HTTPSHash := FileSHA256(Locks[4]);
-    PackageHash := FileSHA256(Locks[5]);
-    if Rollback then
-    begin
-      RollbackRestorePublication(Plan, PlanDigest, Attempt, PackageHash, ProofDir, Packages);
-      RollbackRestorePublication(Plan, PlanDigest, Attempt, HTTPSHash, ProofDir, HTTPS);
-    end
-    else
-    begin
-      PrepareRestorePublication(Plan, PlanDigest, Attempt, HTTPSHash, ProofDir, HTTPS, Locks[4]);
-      PrepareRestorePublication(Plan, PlanDigest, Attempt, PackageHash, ProofDir, Packages, Locks[5]);
-      PublishPreparedRestoreFile(Plan, PlanDigest, Attempt, HTTPSHash, ProofDir, HTTPS);
-      PublishPreparedRestoreFile(Plan, PlanDigest, Attempt, PackageHash, ProofDir, Packages);
-    end;
-  finally
-    ReleasePayload(Locks);
-  end;
-end;
-
 type
   TSitePackagesPaths = record
     Target, PrivateRoot, Incoming, Retained, Quarantine, Proof: UnicodeString;
@@ -1124,9 +1068,11 @@ begin
   Result.Target := IncludeTrailingPathDelimiter(UTF8Decode(Plan.Get('install_dir', ''))) + 'lib\site-packages';
   ValidatePath(Result.Target, True);
   CheckLocalPath(ExtractFileDir(Result.Target));
-  Require(GetVolumePathNameW(PWideChar(ExtractFileDir(Result.Target)), @Volume[0], Length(Volume)) and
-    GetVolumeInformationW(@Volume[0], nil, 0, nil, nil, nil, @FS[0], Length(FS)) and
-    UnicodeSameText(UnicodeString(PWideChar(@FS[0])), 'NTFS'), 'Site-packages publication requires NTFS');
+  if not GetVolumePathNameW(PWideChar(ExtractFileDir(Result.Target)), @Volume[0], Length(Volume)) or
+     not GetVolumeInformationW(@Volume[0], nil, 0, nil, nil, nil, @FS[0], Length(FS)) then
+    RaiseNTFSError(Result.Target, 'query site-packages volume');
+  if not UnicodeSameText(UnicodeString(PWideChar(@FS[0])), 'NTFS') then
+    RejectNTFS(Result.Target, 'check site-packages volume', 'NTFS required');
   Result.PrivateRoot := ExtractFileDir(Result.Target) + '\.padit-tree-' + UnicodeString(Attempt);
   Result.Incoming := Result.PrivateRoot + '\incoming';
   Result.Retained := Result.PrivateRoot + '\retained';
@@ -1139,10 +1085,11 @@ function TreeHandleIdentity(Handle: THandle; Directory: Boolean; out Digest: str
 var
   Info: TByHandleFileInformation;
 begin
-  Require(GetFileInformationByHandle(Handle, Info) and
-    ((Info.dwFileAttributes and (FILE_ATTRIBUTE_REPARSE_POINT or FILE_ATTRIBUTE_ENCRYPTED)) = 0) and
-    (((Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) = Directory) and
-    (Directory or (Info.nNumberOfLinks = 1)), 'Unsafe object in site-packages tree');
+  if not GetFileInformationByHandle(Handle, Info) then RaiseNTFSError(NTFSHandlePath(Handle), 'read site-packages identity');
+  if ((Info.dwFileAttributes and (FILE_ATTRIBUTE_REPARSE_POINT or FILE_ATTRIBUTE_ENCRYPTED)) <> 0) or
+     (((Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) <> Directory) or
+     (not Directory and (Info.nNumberOfLinks <> 1)) then
+    RejectNTFS(NTFSHandlePath(Handle), 'verify site-packages identity', 'unexpected type, encryption, reparse point or multiple links');
   CheckStreams(Handle);
   Digest := '';
   if not Directory then Digest := FileSHA256(Handle);
@@ -1157,7 +1104,7 @@ var
 begin
   Handle := CreateFileW(PWideChar(Path), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING,
     FILE_FLAG_OPEN_REPARSE_POINT or FILE_FLAG_BACKUP_SEMANTICS, 0);
-  if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(Path, 'open site-packages object');
   try
     Result := TreeHandleIdentity(Handle, Directory, Digest);
   finally
@@ -1165,11 +1112,8 @@ begin
   end;
 end;
 
-procedure AddUninstallEntry(Entries: TJSONArray; const Path: UnicodeString; Directory: Boolean;
-  const Identity, Digest: string); forward;
-
 function SnapshotSiteTree(const Root: UnicodeString; Coverage: TStringList = nil;
-  RootHandle: THandle = 0; Entries: TJSONArray = nil): string;
+  RootHandle: THandle = 0): string;
 var
   Observed, Identities: TStringList;
 
@@ -1187,12 +1131,11 @@ var
       ID := TreeIdentity(Path, Directory, Digest);
     Observed.Add(PathKey(Relative) + '=' + Digest);
     Identities.Add(PathKey(Relative) + '=' + ID + ':' + Digest);
-    if Entries <> nil then AddUninstallEntry(Entries, Path, Directory, ID, Digest);
     if not Directory then Exit;
     Search := FindFirstFileW(PWideChar(IncludeTrailingPathDelimiter(Path) + '*'), Item);
     if Search = INVALID_HANDLE_VALUE then
     begin
-      Require(GetLastError = ERROR_FILE_NOT_FOUND, 'Cannot enumerate site-packages tree');
+      if GetLastError <> ERROR_FILE_NOT_FOUND then RaiseNTFSError(Path, 'enumerate site-packages tree');
       Exit;
     end;
     try
@@ -1200,12 +1143,12 @@ var
         Name := UnicodeString(Item.cFileName);
         if (Name = '.') or (Name = '..') then Continue;
         Require((Item.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0,
-          'Reparse point in site-packages tree');
+          'Check site-packages tree: reparse point at ' + UTF8Encode(IncludeTrailingPathDelimiter(Path) + Name));
         Walk(IncludeTrailingPathDelimiter(Path) + Name, Relative + '\' + Name,
           (Item.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0);
       until not FindNextFileW(Search, Item);
       Code := GetLastError;
-      Require(Code = ERROR_NO_MORE_FILES, 'Could not enumerate the complete site-packages tree');
+      if Code <> ERROR_NO_MORE_FILES then RaiseNTFSError(Path, 'enumerate site-packages tree');
     finally
       Windows.FindClose(Search);
     end;
@@ -1231,13 +1174,57 @@ begin
   end;
 end;
 
+function VerifiedHistoricalSiteTree(const Target: UnicodeString; Backup: TJSONObject): string;
+var
+  Coverage: TStringList;
+  Entries: TJSONArray;
+  Entry: TJSONObject;
+  Path: UnicodeString;
+  I: Integer;
+begin
+  Coverage := TStringList.Create;
+  try
+    Coverage.UseLocale := False;
+    Coverage.Sorted := True;
+    Coverage.CaseSensitive := True;
+    Coverage.Duplicates := dupError;
+    Entries := Backup.Arrays['entries'];
+    for I := 0 to Entries.Count - 1 do
+    begin
+      Entry := Entries.Objects[I];
+      if Entry.Find('artifact') <> nil then Continue;
+      Path := Original(Entry);
+      if Below(Path, Target) then
+        Coverage.Add(PathKey(Copy(Path, Length(Target) + 1, MaxInt)) + '=' + Entry.Get('sha256', ''));
+    end;
+    Require(Coverage.Count > 0, 'Site-packages has incomplete historical coverage');
+    Result := SnapshotSiteTree(Target, Coverage);
+  finally
+    Coverage.Free;
+  end;
+end;
+
+procedure VerifyUnsealedSitePackagesRollback(Plan, Backup: TJSONObject; const PlanDigest, Attempt: string;
+  const ProofDir: UnicodeString);
+var
+  Tree: TSitePackagesPaths;
+begin
+  Tree := SitePackagesPaths(Plan, PlanDigest, Attempt, ProofDir);
+  if Attributes(Tree.Proof) <> INVALID_FILE_ATTRIBUTES then Exit;
+  Require((Attributes(Tree.Retained) = INVALID_FILE_ATTRIBUTES) and
+    (Attributes(Tree.Quarantine) = INVALID_FILE_ATTRIBUTES), 'Missing tree proof after publication');
+  // Inno writes to the private incoming tree. Its incomplete contents are retained.
+  if Attributes(Tree.PrivateRoot) <> INVALID_FILE_ATTRIBUTES then CheckStorageTree(Tree.PrivateRoot, True);
+  VerifiedHistoricalSiteTree(Tree.Target, Backup);
+end;
+
 procedure SealSitePackagesTree(Plan, Backup, Inventory: TJSONObject; const PlanDigest, Attempt: string;
   const ProofDir: UnicodeString; const Excluded: TBackupPaths);
 const
   RelativeRoot = '{app}\lib\site-packages';
 var
   Paths: TSitePackagesPaths;
-  OldCoverage, NewCoverage: TStringList;
+  NewCoverage: TStringList;
   Pins: TDirectoryPins;
   Proof, Entry: TJSONObject;
   Entries, Destinations: TJSONArray;
@@ -1267,8 +1254,6 @@ begin
   for Path in Excluded do
     Require((Path <> '') and not Below(Path, Paths.Target) and not Below(Paths.Target, Path),
       'Site-packages overlaps a protected historical path');
-  OldCoverage := TStringList.Create;
-  OldCoverage.UseLocale := False;
   NewCoverage := TStringList.Create;
   NewCoverage.UseLocale := False;
   Proof := TJSONObject.Create;
@@ -1281,21 +1266,10 @@ begin
     // A previous attempt may already have sealed the incoming tree.
     // ReconcileSitePackagesTree will validate the protected proof before any rename.
     if Attributes(Paths.Proof) <> INVALID_FILE_ATTRIBUTES then Exit;
-    CheckStorageTree(Paths.PrivateRoot);
-    OldCoverage.Sorted := True;
-    OldCoverage.CaseSensitive := True;
+    CheckStorageTree(Paths.PrivateRoot, True);
     NewCoverage.Sorted := True;
     NewCoverage.CaseSensitive := True;
     NewCoverage.Duplicates := dupIgnore;
-    Entries := Backup.Arrays['entries'];
-    for I := 0 to Entries.Count - 1 do
-    begin
-      Entry := Entries.Objects[I];
-      if Entry.Find('artifact') <> nil then Continue;
-      Path := Original(Entry);
-      if Below(Path, Paths.Target) then
-        OldCoverage.Add(PathKey(Copy(Path, Length(Paths.Target) + 1, MaxInt)) + '=' + Entry.Get('sha256', ''));
-    end;
     NewCoverage.Add('=');
     Entries := Inventory.Arrays['effects'];
     for I := 0 to Entries.Count - 1 do
@@ -1311,7 +1285,7 @@ begin
       Destinations := Entry.Arrays['directories'];
       for J := 0 to Destinations.Count - 1 do AddIncoming(UTF8Decode(Destinations.Strings[J]), '');
     end;
-    Require((OldCoverage.Count > 0) and (NewCoverage.Count > 1),
+    Require(NewCoverage.Count > 1,
       'Site-packages has incomplete historical or installer coverage');
     Require((Attributes(Paths.Retained) = INVALID_FILE_ATTRIBUTES) and
       (Attributes(Paths.Quarantine) = INVALID_FILE_ATTRIBUTES), 'Site-packages private name is already occupied');
@@ -1321,19 +1295,18 @@ begin
     Proof.Add('installer_sha256', Plan.Strings['installer_sha256']);
     Proof.Add('attempt', Attempt);
     Proof.Add('target', UTF8Encode(Paths.Target));
-    Proof.Add('old_tree', SnapshotSiteTree(Paths.Target, OldCoverage));
+    Proof.Add('old_tree', VerifiedHistoricalSiteTree(Paths.Target, Backup));
     Proof.Add('new_tree', SnapshotSiteTree(Paths.Incoming, NewCoverage));
     SavePublicationProof(Paths.Proof, Proof);
   finally
     ReleasePins(Pins);
     Proof.Free;
     NewCoverage.Free;
-    OldCoverage.Free;
   end;
 end;
 
 procedure ReconcileSitePackagesTree(Plan: TJSONObject; const PlanDigest, Attempt: string;
-  const ProofDir: UnicodeString; Rollback: Boolean; Entries: TJSONArray);
+  const ProofDir: UnicodeString; Rollback: Boolean);
 var
   Paths: TSitePackagesPaths;
   Pins: TDirectoryPins;
@@ -1342,9 +1315,6 @@ var
   Parsed: TJSONData;
   Proof: TJSONObject;
   OldTree, NewTree, Target, Retained, Incoming, Quarantine: string;
-  Captured: TJSONArray;
-  I: Integer;
-
   function Stamp(const Path: UnicodeString): string;
   begin
     if Attributes(Path) = INVALID_FILE_ATTRIBUTES then Exit('');
@@ -1360,15 +1330,15 @@ var
     Require(Stamp(Destination) = '', 'Site-packages destination is occupied');
     Handle := CreateFileW(PWideChar(Source), GENERIC_READ or FILE_WRITE_ATTRIBUTES or DeleteAccess,
       FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS or FILE_FLAG_OPEN_REPARSE_POINT, 0);
-    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(Source, 'open tree for publication');
     try
       Require(SnapshotSiteTree(Source, nil, Handle) = Digest, 'Site-packages changed before rename');
-      if not GetFileTime(Handle, @BeforeRename, nil, nil) then RaiseLastOSError;
+      if not GetFileTime(Handle, @BeforeRename, nil, nil) then RaiseNTFSError(Source, 'read tree creation time before publication');
       RenamePublicationFile(Handle, Destination);
-      if not GetFileTime(Handle, @AfterRename, nil, nil) then RaiseLastOSError;
+      if not GetFileTime(Handle, @AfterRename, nil, nil) then RaiseNTFSError(NTFSHandlePath(Handle), 'read creation time after publication');
       if (BeforeRename.dwHighDateTime <> AfterRename.dwHighDateTime) or
         (BeforeRename.dwLowDateTime <> AfterRename.dwLowDateTime) then
-        if not SetFileTime(Handle, @BeforeRename, nil, nil) then RaiseLastOSError;
+        if not SetFileTime(Handle, @BeforeRename, nil, nil) then RaiseNTFSError(NTFSHandlePath(Handle), 'restore creation time after publication');
     finally
       CloseHandle(Handle);
     end;
@@ -1391,9 +1361,9 @@ begin
     PinParents(Paths.Proof, Pins);
     CheckStorageTree(ProofDir);
     Require(DirectoryExists(Paths.PrivateRoot), 'Missing site-packages private root');
-    SecureDirectory(Paths.PrivateRoot);
+    SecureDirectory(Paths.PrivateRoot, False, True);
     FileHandle := OpenStorageFile(Paths.Proof, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-    if FileHandle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    if FileHandle = INVALID_HANDLE_VALUE then RaiseNTFSError(Paths.Proof, 'open site-packages proof');
     try
       Stream := THandleStream.Create(FileHandle);
       try
@@ -1418,20 +1388,6 @@ begin
     Retained := Stamp(Paths.Retained);
     Incoming := Stamp(Paths.Incoming);
     Quarantine := Stamp(Paths.Quarantine);
-    if Entries <> nil then
-    begin
-      Require(not Rollback and (Target = NewTree) and (Retained = OldTree) and
-        (Incoming = '') and (Quarantine = ''), 'Site-packages publication is incomplete');
-      Captured := TJSONArray.Create;
-      try
-        Require(SnapshotSiteTree(Paths.Target, nil, 0, Captured) = NewTree,
-          'Published site-packages changed during inventory capture');
-        for I := 0 to Captured.Count - 1 do Entries.Add(Captured.Items[I].Clone);
-      finally
-        Captured.Free;
-      end;
-      Exit;
-    end;
     if Rollback then
     begin
       if (Target = OldTree) and (Retained = '') and
@@ -1590,6 +1546,58 @@ begin
   end;
 end;
 
+procedure RequireInstallPublicationCoverage(Plan, Backup: TJSONObject; const InventoryRaw: RawByteString;
+  const PlanDigest, Attempt: string; const ProofDir, PackageCA: UnicodeString;
+  const HTTPSDigest, PackageDigest: string);
+var
+  Routes, Candidates, Directories: TJSONArray;
+  Route: TJSONObject;
+  Tree: TSitePackagesPaths;
+  Path, InstallDir: UnicodeString;
+  I, J: Integer;
+  Covered: Boolean;
+begin
+  Tree := SitePackagesPaths(Plan, PlanDigest, Attempt, ProofDir);
+  VerifiedHistoricalSiteTree(Tree.Target, Backup);
+  Require((Attributes(Tree.Proof) = INVALID_FILE_ATTRIBUTES) and
+    (Attributes(Tree.Retained) = INVALID_FILE_ATTRIBUTES) and
+    (Attributes(Tree.Quarantine) = INVALID_FILE_ATTRIBUTES),
+    'Unexpected site-packages publication before installer launch');
+  RequireNoUnattributedAdditions(Plan);
+  Routes := InnoContentRoutes(Plan, InventoryRaw, PlanDigest, Attempt, ProofDir);
+  try
+    InstallDir := UTF8Decode(Plan.Strings['install_dir']);
+    Candidates := Plan.Arrays['installed_candidates'];
+    for I := 0 to Candidates.Count - 1 do
+    begin
+      Path := UTF8Decode(Candidates.Strings[I]);
+      Covered := (UnicodeSameText(Path, InstallDir + '\padit-transition-https.cabundle') and
+        MatchesDestination(Plan.Objects['candidate_sha256'], Path, HTTPSDigest)) or
+        (UnicodeSameText(Path, PackageCA) and
+        MatchesDestination(Plan.Objects['candidate_sha256'], Path, PackageDigest));
+      for J := 0 to Routes.Count - 1 do
+      begin
+        Route := Routes.Objects[J];
+        if (Route.Strings['kind'] <> 'replacement') and
+          UnicodeSameText(Path, UTF8Decode(Route.Strings['target'])) then Covered := True;
+      end;
+      Require(Covered, 'No authenticated publication route for: ' + UTF8Encode(Path));
+      if not Below(Path, Tree.Target) then VerifyPublicationVolume(ExistingPublicationParent(Plan, Path));
+    end;
+    Directories := Plan.Arrays['new_directories'];
+    for I := 0 to Directories.Count - 1 do
+    begin
+      Path := UTF8Decode(Directories.Strings[I]);
+      ValidatePath(Path, True);
+      Require(Below(Path, InstallDir) and not UnicodeSameText(Path, InstallDir),
+        'Unapproved Inno directory');
+      if not Below(Path, Tree.Target) then VerifyPublicationVolume(ExistingPublicationParent(Plan, Path));
+    end;
+  finally
+    Routes.Free;
+  end;
+end;
+
 procedure SecureContentPath(const Path, Parent: UnicodeString);
 var
   Pins: TDirectoryPins;
@@ -1599,7 +1607,7 @@ begin
   Pins := nil;
   try
     PinParents(Path, Pins);
-    SecureDirectory(Path);
+    SecureDirectory(Path, False, UnicodeSameText(ExtractFileDir(Path), Parent));
   finally
     ReleasePins(Pins);
   end;
@@ -1685,27 +1693,27 @@ begin
       Require(CreateGUID(ID) = 0, 'Cannot allocate Inno content map');
       Temp := MapPath + UnicodeString(GUIDToString(ID)) + '.tmp';
       Handle := OpenStorageFile(Temp, GENERIC_WRITE, 0, CREATE_NEW);
-      if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+      if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(Temp, 'create protected content map');
       try
         try
           Stream := THandleStream.Create(Handle);
           try
             Stream.WriteBuffer(Bytes[1], Length(Bytes));
-            if not FlushFileBuffers(Handle) then RaiseLastOSError;
+            if not FlushFileBuffers(Handle) then RaiseNTFSError(Temp, 'flush protected content map');
           finally
             Stream.Free;
           end;
         finally
           CloseHandle(Handle);
         end;
-        if not MoveFileExW(PWideChar(Temp), PWideChar(MapPath), MoveWriteThrough) then RaiseLastOSError;
+        if not MoveFileExW(PWideChar(Temp), PWideChar(MapPath), MoveWriteThrough) then RaiseNTFSError(MapPath, 'publish protected content map');
       except
         DeleteFileW(PWideChar(Temp));
         raise;
       end;
     end;
     Result := OpenStorageFile(MapPath, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-    Require(Result <> INVALID_HANDLE_VALUE, 'Protected Inno content map is missing or inaccessible');
+    if Result = INVALID_HANDLE_VALUE then RaiseNTFSError(MapPath, 'open protected content map');
     try
       Require(FileSHA256(Result) = Digest, 'Protected Inno content map differs from the approved attempt');
     except
@@ -1719,7 +1727,7 @@ begin
 end;
 
 procedure ReconcileInnoFiles(Plan: TJSONObject; const InventoryRaw: RawByteString;
-  const PlanDigest, Attempt: string; const ProofDir: UnicodeString; Rollback: Boolean; Entries: TJSONArray);
+  const PlanDigest, Attempt: string; const ProofDir: UnicodeString; Rollback: Boolean);
 var
   Routes: TJSONArray;
   Item: TJSONObject;
@@ -1737,19 +1745,19 @@ begin
       begin
         Item := Routes.Objects[I];
         Target := UTF8Decode(Item.Strings['target']);
-        if (Item.Strings['kind'] = 'replacement') and (Entries <> nil) then
+        if (Item.Strings['kind'] = 'replacement') and not Rollback then
         begin
           Pins := nil;
           try
             PinParents(Target, Pins);
             Image := CreateFileW(PWideChar(Target), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING,
               FILE_FLAG_OPEN_REPARSE_POINT, 0);
-            if Image = INVALID_HANDLE_VALUE then RaiseLastOSError;
+            if Image = INVALID_HANDLE_VALUE then RaiseNTFSError(Target, 'open historical replacement');
             try
               ObjectIdentity(Image);
               CheckStreams(Image);
               Require(MatchesDestination(Plan.Objects['replacement_sha256'], Target, FileSHA256(Image)),
-                'Installed historical replacement differs from inventory: ' + DiagnosticPath(Target));
+                'Installed historical replacement differs from inventory: ' + UTF8Encode(Target));
             finally
               CloseHandle(Image);
             end;
@@ -1761,8 +1769,6 @@ begin
         Hash := Item.Strings['sha256'];
         if Rollback then
           RollbackRestorePublication(Plan, PlanDigest, Attempt, Hash, ProofDir, Target)
-        else if Entries <> nil then
-          RecordUninstallFile(Plan, PlanDigest, Attempt, Hash, ProofDir, Target, Entries)
         else
         begin
           SealExtractedRestoreFile(Plan, PlanDigest, Attempt, Hash, ProofDir, Target, Item.Strings['name']);
@@ -1810,7 +1816,7 @@ begin
 end;
 
 procedure ReconcileInnoDirectories(Plan: TJSONObject; const PlanDigest, Attempt: string;
-  const ProofDir: UnicodeString; Rollback: Boolean; Entries: TJSONArray);
+  const ProofDir: UnicodeString; Rollback: Boolean);
 var
   Paths: TJSONArray;
   Tree: TSitePackagesPaths;
@@ -1850,9 +1856,6 @@ var
       PinParents(Context.Proof, Pins);
       CheckStorageTree(ProofDir);
       Proof := ReadPublicationProof(Context);
-      if Entries <> nil then
-        Require(not Rollback and (Proof <> nil) and (Attributes(Target) <> INVALID_FILE_ATTRIBUTES),
-          'Missing published directory proof for uninstall');
       StageName := '';
       if Proof <> nil then StageName := Proof.Strings['stage_name']
       else if not Rollback then
@@ -1868,7 +1871,7 @@ var
       if Attributes(Target) = INVALID_FILE_ATTRIBUTES then
       begin
         Require(not Rollback, 'Published directory disappeared during rollback');
-        SecureDirectory(StageRoot);
+        SecureDirectory(StageRoot, False, True);
         PinParents(Stage, Pins);
         Path := Stage;
         if Proof = nil then
@@ -1879,11 +1882,11 @@ var
       Require((Proof <> nil) or (Path = Stage), 'Foreign Inno directory was preserved');
       Handle := CreateFileW(PWideChar(Path), GENERIC_READ or FILE_WRITE_ATTRIBUTES or DeleteAccess,
         FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS or FILE_FLAG_OPEN_REPARSE_POINT, 0);
-      if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+      if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(Path, 'open publication directory');
       try
         Identity := TreeHandleIdentity(Handle, True, Hash);
         if Rollback or (Path = Stage) then RequireEmptyPublishedDirectory(Path);
-        Require(Copy(Identity, 1, 8) = IntToHex(Volume, 8), 'Directory publication crosses NTFS volumes');
+        Require(Copy(Identity, 1, 8) = IntToHex(Volume, 8), 'Directory publication crosses NTFS volumes: ' + UTF8Encode(Target));
         if Proof = nil then
         begin
           Context.Identity.Add('stage_name', StageName);
@@ -1893,11 +1896,6 @@ var
         else
           Require((Proof.Strings['stage_name'] = StageName) and (Proof.Strings['identity'] = Identity),
             'Substituted Inno directory was preserved');
-        if Entries <> nil then
-        begin
-          AddUninstallEntry(Entries, Target, True, Identity, '');
-          Exit;
-        end;
         if Rollback then
         begin
           Disposition := 1;
@@ -1906,12 +1904,12 @@ var
         end
         else if Path = Stage then
         begin
-          if not GetFileTime(Handle, @BeforeRename, nil, nil) then RaiseLastOSError;
+          if not GetFileTime(Handle, @BeforeRename, nil, nil) then RaiseNTFSError(Stage, 'read directory creation time before publication');
           RenamePublicationFile(Handle, Target);
-          if not GetFileTime(Handle, @AfterRename, nil, nil) then RaiseLastOSError;
+          if not GetFileTime(Handle, @AfterRename, nil, nil) then RaiseNTFSError(NTFSHandlePath(Handle), 'read creation time after publication');
           if (BeforeRename.dwHighDateTime <> AfterRename.dwHighDateTime) or
             (BeforeRename.dwLowDateTime <> AfterRename.dwLowDateTime) then
-            if not SetFileTime(Handle, @BeforeRename, nil, nil) then RaiseLastOSError;
+            if not SetFileTime(Handle, @BeforeRename, nil, nil) then RaiseNTFSError(NTFSHandlePath(Handle), 'restore creation time after publication');
           Require(TreeHandleIdentity(Handle, True, Hash) = Identity, 'Published directory identity changed');
         end;
       finally
@@ -1943,616 +1941,22 @@ begin
   end;
 end;
 
-procedure AddUninstallEntry(Entries: TJSONArray; const Path: UnicodeString; Directory: Boolean;
-  const Identity, Digest: string);
-var
-  Entry: TJSONObject;
-begin
-  Entry := TJSONObject.Create;
-  Entries.Add(Entry);
-  Entry.Add('path', UTF8Encode(Path));
-  Entry.Add('directory', Directory);
-  Entry.Add('identity', Identity);
-  Entry.Add('sha256', Digest);
-end;
-
-procedure RecordUninstallFile(Plan: TJSONObject; const PlanDigest, Attempt, ExpectedSHA256: string;
-  const ProofDir, Destination: UnicodeString; Entries: TJSONArray);
-var
-  Context: TPublicationContext;
-  Proof: TJSONObject;
-  Pins: TDirectoryPins;
-  Handle: THandle;
-begin
-  Context := PublicationContext(Plan, PlanDigest, Attempt, ExpectedSHA256, ProofDir, Destination);
-  Pins := nil;
-  Proof := nil;
-  try
-    PinParents(Destination, Pins);
-    PinParents(Context.Proof, Pins);
-    Proof := ReadPublicationProof(Context);
-    Require(Proof <> nil, 'Missing durable file publication proof for uninstall');
-    Handle := CreateFileW(PWideChar(Destination), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING,
-      FILE_FLAG_OPEN_REPARSE_POINT, 0);
-    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
-    try
-      VerifyPublicationFile(Handle, Proof, ExpectedSHA256);
-      AddUninstallEntry(Entries, Destination, False, Proof.Strings['identity'], ExpectedSHA256);
-    finally
-      CloseHandle(Handle);
-    end;
-  finally
-    Proof.Free;
-    Context.Identity.Free;
-    ReleasePins(Pins);
-  end;
-end;
-
-procedure StageProductUninstallEngine(const Store, Payload: UnicodeString; const ApprovedDigest: string);
-var
-  Locks: TPayloadLocks;
-  Pins: TDirectoryPins;
-  Policy: TTransitionSignerPolicy;
-  Source, Output: THandleStream;
-  Handle: THandle;
-  Destination, Temp: UnicodeString;
-  Digest: string;
-  ID: TGUID;
-begin
-  LockVerifiedPayload(Payload, ApprovedDigest, Locks);
-  Pins := nil;
-  try
-    Policy := LoadTransitionSignerPolicy(Payload);
-    Digest := FileSHA256(Locks[2]);
-    Destination := IncludeTrailingPathDelimiter(Store) + 'wapttransition.exe';
-    PinParents(Destination, Pins);
-    CheckStorageTree(Store);
-    if Attributes(Destination) = INVALID_FILE_ATTRIBUTES then
-    begin
-      Require(CreateGUID(ID) = 0, 'Cannot allocate product engine staging path');
-      Temp := Destination + UnicodeString(GUIDToString(ID)) + '.tmp';
-      Handle := OpenStorageFile(Temp, GENERIC_READ or GENERIC_WRITE, 0, CREATE_NEW);
-      if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
-      try
-        try
-          Source := THandleStream.Create(Locks[2]);
-          try
-            Output := THandleStream.Create(Handle);
-            try
-              Source.Position := 0;
-              Output.CopyFrom(Source, Source.Size);
-            finally
-              Output.Free;
-            end;
-          finally
-            Source.Free;
-          end;
-          Require(FlushFileBuffers(Handle) and (FileSHA256(Handle) = Digest), 'Product engine copy changed');
-        finally
-          CloseHandle(Handle);
-        end;
-        if not MoveFileExW(PWideChar(Temp), PWideChar(Destination), MoveWriteThrough) then RaiseLastOSError;
-      except
-        DeleteFileW(PWideChar(Temp));
-        raise;
-      end;
-    end;
-    Handle := OpenStorageFile(Destination, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
-    try
-      Require(FileSHA256(Handle) = Digest, 'Existing product engine differs from the authenticated engine');
-      CheckAuthenticode(Destination, Handle, Policy.EngineSignerSHA256);
-    finally
-      CloseHandle(Handle);
-    end;
-  finally
-    ReleasePins(Pins);
-    ReleasePayload(Locks);
-  end;
-end;
-
-function CompareUninstallEntries(A, B: Pointer): Integer;
-begin
-  Result := CompareInnoDirectoryPaths(TJSONObject(A).Find('path'), TJSONObject(B).Find('path'));
-end;
-
-
-function VerifyUninstallInventory(Data: TJSONObject; const InstallDir: UnicodeString): TJSONArray;
-var
-  PackageCA, Path: UnicodeString;
-  Entry: TJSONObject;
-  I: Integer;
-begin
-  ValidatePath(InstallDir, True);
-  Require((Data.Count = 5) and (Data.Get('schema_version', 0) = 1) and
-    UnicodeSameText(UTF8Decode(Data.Get('install_dir', '')), InstallDir),
-    'Uninstall inventory belongs to another installation or format');
-  PackageCA := UTF8Decode(Data.Get('package_ca', ''));
-  if PackageCA <> '' then
-  begin
-    ValidatePath(PackageCA, False);
-    Require(UnicodeSameText(ExtractFileName(PackageCA), 'padit-transition-packages.pem'),
-      'Unexpected external uninstall destination');
-  end;
-  Result := Data.Arrays['entries'];
-  Require((Result.Count <= 20000) and (BytesSHA256(Result.AsJSON) = Data.Get('entries_sha256', '')),
-    'Uninstall inventory digest mismatch');
-  for I := 0 to Result.Count - 1 do
-  begin
-    Entry := Result.Objects[I];
-    Require((Entry.Count = 4) and (Entry.Find('directory', jtBoolean) <> nil) and
-      (Length(Entry.Get('identity', '')) = 42), 'Incomplete product uninstall proof');
-    Path := UTF8Decode(Entry.Strings['path']);
-    Require((Below(Path, InstallDir) and not UnicodeSameText(Path, InstallDir)) or
-      ((PackageCA <> '') and UnicodeSameText(Path, PackageCA) and not Entry.Booleans['directory']),
-      'Uninstall destination outside the approved installation');
-    if Entry.Booleans['directory'] then
-      Require(Entry.Strings['sha256'] = '', 'Unexpected directory content digest')
-    else Require(IsSHA256(Entry.Strings['sha256']), 'Missing uninstall file digest');
-  end;
-end;
-
-function ProductInventoryPath(const Store, InstallDir: UnicodeString): UnicodeString;
-begin
-  Result := IncludeTrailingPathDelimiter(Store) +
-    UnicodeString(BytesSHA256(UTF8Encode(UnicodeLowerCase(InstallDir)))) + '.json';
-end;
-
-function ReadProductInventory(const Path: UnicodeString): TJSONData;
-var
-  Handle: THandle;
-  Stream: THandleStream;
-begin
-  Handle := OpenStorageFile(Path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-  if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
-  try
-    Stream := THandleStream.Create(Handle);
-    try
-      Require((Stream.Size > 0) and (Stream.Size <= 8 * 1024 * 1024), 'Invalid product uninstall inventory size');
-      Result := GetJSON(Stream, True);
-    finally
-      Stream.Free;
-    end;
-  finally
-    CloseHandle(Handle);
-  end;
-end;
-
-procedure PersistUninstallInventory(const Store, InstallDir, PackageCA: UnicodeString; Entries: TJSONArray);
-var
-  Data: TJSONObject;
-  Existing: TJSONData;
-  SortedEntries: TJSONArray;
-  I: Integer;
-  Pins: TDirectoryPins;
-  Path: UnicodeString;
-begin
-  Pins := nil;
-  Data := TJSONObject.Create;
-  try
-    Path := ProductInventoryPath(Store, InstallDir);
-    PinParents(Path, Pins);
-    CheckStorageTree(Store);
-    Data.Add('schema_version', 1);
-    Data.Add('install_dir', UTF8Encode(InstallDir));
-    Data.Add('package_ca', UTF8Encode(PackageCA));
-    SortedEntries := TJSONArray(Entries.Clone);
-    Data.Add('entries', SortedEntries);
-    SortedEntries.Sort(@CompareUninstallEntries);
-    for I := 1 to SortedEntries.Count - 1 do
-      Require(CompareUninstallEntries(SortedEntries.Items[I - 1], SortedEntries.Items[I]) <> 0,
-        'Duplicate destination in product uninstall inventory');
-    Data.Add('entries_sha256', BytesSHA256(SortedEntries.AsJSON));
-    VerifyUninstallInventory(Data, InstallDir);
-    if Attributes(Path) = INVALID_FILE_ATTRIBUTES then
-      SavePublicationProof(Path, Data)
-    else
-    begin
-      Existing := ReadProductInventory(Path);
-      try
-        Require(Existing.AsJSON = Data.AsJSON, 'Persisted product uninstall inventory differs');
-      finally
-        Existing.Free;
-      end;
-    end;
-  finally
-    Data.Free;
-    ReleasePins(Pins);
-  end;
-end;
-
-function CleanUninstallInventory(const Store, InstallDir: UnicodeString; Diagnostics: TStrings): Boolean;
-var
-  Data: TJSONData;
-  Entries: TJSONArray;
-  Pins: TDirectoryPins;
-  InventoryHandle: THandle;
-  Stream: THandleStream;
-  Path: UnicodeString;
-  I, Phase: Integer;
-
-  procedure RemoveEntry(Entry: TJSONObject);
-  var
-    Target: UnicodeString;
-    Identity, Digest: string;
-    Handles: TDirectoryPins;
-    FileHandle: THandle;
-    Disposition: Byte;
-    ShareMode: DWORD;
-    Directory: Boolean;
-  begin
-    Target := UTF8Decode(Entry.Strings['path']);
-    Directory := Entry.Booleans['directory'];
-    Handles := nil;
-    try
-      ValidatePath(Target, Directory);
-      if Attributes(Target) = INVALID_FILE_ATTRIBUTES then Exit;
-      PinParents(Target, Handles);
-      ShareMode := 0;
-      if Directory then ShareMode := FILE_SHARE_READ or FILE_SHARE_WRITE;
-      FileHandle := CreateFileW(PWideChar(Target), GENERIC_READ or DeleteAccess,
-        ShareMode, nil, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT or FILE_FLAG_BACKUP_SEMANTICS, 0);
-      if FileHandle = INVALID_HANDLE_VALUE then RaiseLastOSError;
-      try
-        Identity := TreeHandleIdentity(FileHandle, Directory, Digest);
-        Require((Identity = Entry.Strings['identity']) and (Digest = Entry.Strings['sha256']),
-          'Published object was modified or replaced; preserved');
-        if Directory then RequireEmptyPublishedDirectory(Target);
-        Disposition := 1;
-        if not SetFileInformation(FileHandle, DeleteFileDispositionInfo, @Disposition, SizeOf(Disposition)) then
-          RaiseLastOSError;
-      finally
-        CloseHandle(FileHandle);
-      end;
-    finally
-      ReleasePins(Handles);
-    end;
-  end;
-
-begin
-  Result := False;
-  Pins := nil;
-  Data := nil;
-  Path := ProductInventoryPath(Store, InstallDir);
-  try
-    PinParents(Path, Pins);
-    CheckStorageTree(Store);
-    InventoryHandle := OpenStorageFile(Path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-    Require(InventoryHandle <> INVALID_HANDLE_VALUE, 'Product uninstall inventory is missing or inaccessible');
-    try
-      Stream := THandleStream.Create(InventoryHandle);
-      try
-        Require((Stream.Size > 0) and (Stream.Size <= 8 * 1024 * 1024), 'Invalid product uninstall inventory size');
-        Data := GetJSON(Stream, True);
-      finally
-        Stream.Free;
-      end;
-      Require(Data is TJSONObject, 'Invalid product uninstall inventory');
-      Entries := VerifyUninstallInventory(TJSONObject(Data), InstallDir);
-      // Length sorting puts children ahead of their parents when read backwards.
-      Entries.Sort(@CompareUninstallEntries);
-      Result := True;
-      for Phase := 0 to 1 do
-        for I := Entries.Count - 1 downto 0 do
-          if Entries.Objects[I].Booleans['directory'] = (Phase = 1) then
-            try
-              RemoveEntry(Entries.Objects[I]);
-            except
-              on E: Exception do
-              begin
-                Result := False;
-                Diagnostics.Add(DiagnosticPath(UTF8Decode(Entries.Objects[I].Strings['path'])) + ': ' + E.Message);
-              end;
-            end;
-    finally
-      CloseHandle(InventoryHandle);
-    end;
-  finally
-    Data.Free;
-    ReleasePins(Pins);
-  end;
-end;
-
-
-const
-  ProductUninstallKey = 'SOFTWARE\PADIT.ProductUninstall';
-
-function SecureProductMarker(Create: Boolean): HKEY;
-var
-  Descriptor, Actual: PSECURITY_DESCRIPTOR;
-  Security: TSecurityAttributes;
-  Bytes: array of Byte;
-  Size, Revision: DWORD;
-  Code: LongInt;
-  Owner, ExpectedOwner: PSID;
-  Acl, ExpectedAcl: PACL;
-  Present, Defaulted: BOOL;
-  Control: SECURITY_DESCRIPTOR_CONTROL;
-begin
-  if not SddlToDescriptor('O:BAG:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)', 1, Descriptor, nil) then RaiseLastOSError;
-  try
-    if Create then
-    begin
-      Security.nLength := SizeOf(Security);
-      Security.lpSecurityDescriptor := Descriptor;
-      Security.bInheritHandle := False;
-      Code := RegCreateKeyExW(HKEY_LOCAL_MACHINE, PWideChar(UnicodeString(ProductUninstallKey)), 0,
-        nil, 0, KEY_READ or KEY_SET_VALUE or KEY_WOW64_32KEY, @Security, Result, nil);
-    end
-    else Code := RegOpenKeyExW(HKEY_LOCAL_MACHINE, PWideChar(UnicodeString(ProductUninstallKey)), 0,
-      KEY_READ or KEY_SET_VALUE or KEY_WOW64_32KEY, Result);
-    Require(Code = ERROR_SUCCESS, 'Cannot open protected product uninstall marker');
-    try
-      Size := 0;
-      Require(RegGetKeySecurity(Result, OWNER_SECURITY_INFORMATION or DACL_SECURITY_INFORMATION,
-        nil, @Size) = ERROR_INSUFFICIENT_BUFFER, 'Cannot size product marker ACL');
-      Require((Size > 0) and (Size <= 65536), 'Invalid product marker ACL size');
-      SetLength(Bytes, Size);
-      Actual := @Bytes[0];
-      Require((RegGetKeySecurity(Result, OWNER_SECURITY_INFORMATION or DACL_SECURITY_INFORMATION,
-          Actual, @Size) = ERROR_SUCCESS) and GetSecurityDescriptorOwner(Actual, Owner, @Defaulted) and
-        GetSecurityDescriptorOwner(Descriptor, ExpectedOwner, @Defaulted) and EqualSid(Owner, ExpectedOwner) and
-        GetSecurityDescriptorControl(Actual, @Control, @Revision) and ((Control and $1000) <> 0) and
-        GetSecurityDescriptorDacl(Actual, @Present, Acl, @Defaulted) and Present and (Acl <> nil) and
-        GetSecurityDescriptorDacl(Descriptor, @Present, ExpectedAcl, @Defaulted) and Present and
-        (Acl^.AclSize = ExpectedAcl^.AclSize) and CompareMem(Acl, ExpectedAcl, Acl^.AclSize),
-        'Unsafe product uninstall marker ACL');
-    except
-      RegCloseKey(Result);
-      raise;
-    end;
-  finally
-    LocalFree(HLOCAL(Descriptor));
-  end;
-end;
-
-function ProductMarkerValue(Registry: HKEY; const Name: UnicodeString): UnicodeString;
-var
-  Size, Kind: DWORD;
-  Code: LongInt;
-begin
-  Size := 0;
-  Code := RegQueryValueExW(Registry, PWideChar(Name), nil, @Kind, nil, @Size);
-  if Code = ERROR_FILE_NOT_FOUND then Exit('');
-  Require((Code = ERROR_SUCCESS) and (Kind = REG_SZ) and (Size >= 2) and (Size <= 65536) and
-    (Size mod 2 = 0), 'Invalid product uninstall marker value');
-  SetLength(Result, Size div 2);
-  Require((RegQueryValueExW(Registry, PWideChar(Name), nil, @Kind, PByte(PWideChar(Result)), @Size) =
-    ERROR_SUCCESS) and (Kind = REG_SZ) and (Size = DWORD(Length(Result) * 2)) and
-    (Result[Length(Result)] = #0), 'Product uninstall marker value changed');
-  SetLength(Result, Length(Result) - 1);
-  Require(Pos(#0, Result) = 0, 'Invalid product uninstall marker value');
-end;
-
-function ProductOwner(const Store, InstallDir: UnicodeString; const TransitionID, PlanDigest: string): UnicodeString;
-var
-  ID: TGUID;
-  Handle: THandle;
-begin
-  Require(TryStringToGUID(TransitionID, ID) and (GUIDToString(ID) = TransitionID) and IsSHA256(PlanDigest),
-    'Invalid product marker ownership binding');
-  Handle := OpenStorageFile(ProductInventoryPath(Store, InstallDir), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-  if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
-  try
-    Result := UnicodeString(TransitionID + '|' + PlanDigest + '|' + FileSHA256(Handle));
-  finally
-    CloseHandle(Handle);
-  end;
-end;
-
-procedure RegisterProductUninstall(const InstallDir, Payload: UnicodeString;
-  const ApprovedDigest, TransitionID, PlanDigest: string);
-var
-  Store, Path, Marker: UnicodeString;
-  Pins: TDirectoryPins;
-  Handle: THandle;
-  Registry: HKEY;
-  Inventory: TJSONData;
-  Previous, Owner: UnicodeString;
-begin
-  Pins := nil;
-  try
-    Store := SecureProductUninstallRoot(Pins);
-    Inventory := ReadProductInventory(ProductInventoryPath(Store, InstallDir));
-    try
-      Require(Inventory is TJSONObject, 'Invalid product uninstall inventory');
-      VerifyUninstallInventory(TJSONObject(Inventory), InstallDir);
-    finally
-      Inventory.Free;
-    end;
-    Owner := ProductOwner(Store, InstallDir, TransitionID, PlanDigest);
-    StageProductUninstallEngine(Store, Payload, ApprovedDigest);
-    Path := Store + 'wapttransition.exe';
-    Handle := OpenStorageFile(Path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-    if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
-    try
-      Marker := UnicodeString(FileSHA256(Handle)) + '|' + InstallDir;
-      Registry := SecureProductMarker(True);
-      try
-        Require(ProductMarkerValue(Registry, 'Retired') = '', 'Previous uninstall finalization must be resolved first');
-        Previous := ProductMarkerValue(Registry, 'Engine');
-        Require((Previous = '') or (Previous = Marker), 'Another product uninstall marker is already committed');
-        if Previous <> '' then
-        begin
-          Require(ProductMarkerValue(Registry, 'Owner') = Owner, 'Product marker belongs to another installation attempt');
-          Require(RegFlushKey(Registry) = ERROR_SUCCESS, 'Cannot synchronize the existing product uninstall marker');
-          Exit;
-        end;
-        Previous := ProductMarkerValue(Registry, 'Owner');
-        Require((Previous = '') or (Previous = Owner), 'Product registration intent belongs to another attempt');
-        Require(RegSetValueExW(Registry, 'Owner', 0, REG_SZ, PByte(PWideChar(Owner)),
-          (Length(Owner) + 1) * SizeOf(WideChar)) = ERROR_SUCCESS, 'Cannot write product marker ownership');
-        Require(RegFlushKey(Registry) = ERROR_SUCCESS, 'Cannot synchronize product marker ownership');
-        Require(RegSetValueExW(Registry, 'Engine', 0, REG_SZ, PByte(PWideChar(Marker)),
-          (Length(Marker) + 1) * SizeOf(WideChar)) = ERROR_SUCCESS, 'Cannot write product uninstall marker');
-        Require(RegFlushKey(Registry) = ERROR_SUCCESS, 'Cannot synchronize product uninstall marker');
-      finally
-        RegCloseKey(Registry);
-      end;
-    finally
-      CloseHandle(Handle);
-    end;
-  finally
-    ReleasePins(Pins);
-  end;
-end;
-
-function DeleteOwnedProductKey(Root: HKEY; Key: PWideChar; View, Reserved: DWORD): LongInt; stdcall;
-  external 'advapi32.dll' name 'RegDeleteKeyExW';
-
-procedure CompensateProductUninstall(const InstallDir, Payload: UnicodeString;
-  const ApprovedDigest, TransitionID, PlanDigest: string);
-var
-  Registry: HKEY;
-  Image: THandle;
-  EngineDigest: string;
-  Store, Marker, Owner, Expected, Name: UnicodeString;
-  Pins: TDirectoryPins;
-  Locks: TPayloadLocks;
-  Code: LongInt;
-  Index, Size: DWORD;
-  Buffer: array[0..255] of WideChar;
-begin
-  Code := RegOpenKeyExW(HKEY_LOCAL_MACHINE, PWideChar(UnicodeString(ProductUninstallKey)), 0,
-    KEY_READ or KEY_WOW64_32KEY, Registry);
-  if Code = ERROR_FILE_NOT_FOUND then Exit;
-  Require(Code = ERROR_SUCCESS, 'Cannot inspect product marker for compensation');
-  RegCloseKey(Registry);
-  Pins := nil;
-  LockVerifiedPayload(Payload, ApprovedDigest, Locks);
-  try
-    Store := SecureProductUninstallRoot(Pins);
-    Registry := SecureProductMarker(False);
-    try
-      Marker := ProductMarkerValue(Registry, 'Engine');
-      Owner := ProductMarkerValue(Registry, 'Owner');
-      Require(ProductMarkerValue(Registry, 'Retired') = '', 'Product uninstall finalization prevents rollback');
-      Require((Owner <> '') and (Owner = ProductOwner(Store, InstallDir, TransitionID, PlanDigest)),
-        'Product uninstall marker belongs to another attempt');
-      EngineDigest := FileSHA256(Locks[2]);
-      Image := OpenStorageFile(Store + 'wapttransition.exe', GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-      if Image = INVALID_HANDLE_VALUE then RaiseLastOSError;
-      try
-        Require(FileSHA256(Image) = EngineDigest, 'Product uninstall image changed; marker preserved');
-      finally
-        CloseHandle(Image);
-      end;
-      Expected := UnicodeString(EngineDigest) + '|' + InstallDir;
-      Require((Marker = '') or (Marker = Expected), 'Divergent product uninstall marker preserved');
-      Index := 0;
-      repeat
-        Size := Length(Buffer);
-        Code := RegEnumValueW(Registry, Index, @Buffer[0], @Size, nil, nil, nil, nil);
-        if Code = ERROR_NO_MORE_ITEMS then Break;
-        Require(Code = ERROR_SUCCESS, 'Cannot inspect all product marker values');
-        SetString(Name, PWideChar(@Buffer[0]), Size);
-        Require(UnicodeSameText(Name, 'Engine') or UnicodeSameText(Name, 'Owner'),
-          'Foreign product marker value preserved');
-        Inc(Index);
-      until False;
-      Require(DeleteOwnedProductKey(HKEY_LOCAL_MACHINE, PWideChar(UnicodeString(ProductUninstallKey)),
-        KEY_WOW64_32KEY, 0) = ERROR_SUCCESS, 'Cannot remove the attributed product marker');
-    finally
-      RegCloseKey(Registry);
-    end;
-  finally
-    ReleasePins(Pins);
-    ReleasePayload(Locks);
-  end;
-end;
-
-procedure RunProductUninstall(const InstallDir: UnicodeString; Finalize: Boolean);
-var
-  Pins: TDirectoryPins;
-  Store, Executable, Path: UnicodeString;
-  Diagnostics: TStringList;
-  Count, ServiceState: DWORD;
-  Image: THandle;
-  Registry: HKEY;
-  Receipt, Expected, FinalReceipt: UnicodeString;
-  I: Integer;
-  Report: TJSONObject;
-  ID: TGUID;
-begin
-  Pins := nil;
-  Diagnostics := TStringList.Create;
-  try
-    Store := SecureProductUninstallRoot(Pins);
-    SetLength(Executable, 32768);
-    Count := GetModuleFileNameW(0, PWideChar(Executable), Length(Executable));
-    Require((Count > 0) and (Count < DWORD(Length(Executable))), 'Cannot resolve product uninstall engine');
-    SetLength(Executable, Count);
-    Require(UnicodeSameText(Executable, Store + 'wapttransition.exe'), 'Product uninstall engine is outside its protected store');
-    Registry := SecureProductMarker(False);
-    try
-      Image := OpenStorageFile(Executable, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
-      if Image = INVALID_HANDLE_VALUE then RaiseLastOSError;
-      try
-        Expected := UnicodeString(FileSHA256(Image)) + '|' + InstallDir;
-        Path := ProductInventoryPath(Store, InstallDir);
-        FinalReceipt := Expected + '|' + ExtractFileName(Path);
-        Require(ProductMarkerValue(Registry, 'Engine') = Expected, 'Product uninstall marker does not bind this image and path');
-      finally
-        CloseHandle(Image);
-      end;
-      Receipt := ProductMarkerValue(Registry, 'Retired');
-      Require((Receipt = '') or (Receipt = FinalReceipt), 'Stale product uninstall finalization receipt');
-    finally
-      RegCloseKey(Registry);
-    end;
-    ServiceState := BackupServiceState('WAPTService', True);
-    if not Finalize and (ServiceState <> 0) and (ServiceState <> SERVICE_STOPPED) then
-      StopBackupService('WAPTService');
-    ServiceState := BackupServiceState('WAPTService', True);
-    Require((ServiceState = 0) or (ServiceState = SERVICE_STOPPED), 'WAPTService is still active');
-    RequireProductUninstallProcessesIdle;
-    Path := ProductInventoryPath(Store, InstallDir);
-    if Attributes(Path) = INVALID_FILE_ATTRIBUTES then
-    begin
-      Require(Receipt = FinalReceipt, 'Product uninstall inventory is missing without a finalization receipt');
-      Exit;
-    end;
-    if not CleanUninstallInventory(Store, InstallDir, Diagnostics) then
-    begin
-      for I := 0 to Diagnostics.Count - 1 do WriteLn(StdErr, Diagnostics[I]);
-      if CreateGUID(ID) = 0 then
-      begin
-        Report := TJSONObject.Create;
-        try
-          Report.Add('install_dir', UTF8Encode(InstallDir));
-          Report.Add('diagnostic', Diagnostics.Text);
-          SavePublicationProof(Store + 'cleanup-' + UnicodeString(GUIDToString(ID)) + '.json', Report);
-        finally
-          Report.Free;
-        end;
-      end;
-      raise ETransitionBackup.Create('Product uninstall cleanup is incomplete; inventory preserved');
-    end;
-    if Finalize then
-    begin
-      Registry := SecureProductMarker(False);
-      try
-        Require(ProductMarkerValue(Registry, 'Engine') = Expected, 'Product uninstall marker changed');
-        Require(RegSetValueExW(Registry, 'Retired', 0, REG_SZ, PByte(PWideChar(FinalReceipt)),
-          (Length(FinalReceipt) + 1) * SizeOf(WideChar)) = ERROR_SUCCESS, 'Cannot write uninstall finalization receipt');
-        Require(RegFlushKey(Registry) = ERROR_SUCCESS, 'Cannot synchronize uninstall finalization receipt');
-      finally
-        RegCloseKey(Registry);
-      end;
-      CheckStorageFile(Path);
-      if not DeleteFileW(PWideChar(Path)) then RaiseLastOSError;
-    end;
-  finally
-    Diagnostics.Free;
-    ReleasePins(Pins);
-  end;
-end;
-
 function Clock(Value: QWord): TFileTime;
 begin
   Result.dwLowDateTime := DWORD(Value);
   Result.dwHighDateTime := DWORD(Value shr 32);
+end;
+
+function ComparableNTFSPermissions(const Descriptor: UTF8String): UTF8String;
+var
+  Dacl, Finish, AutoInherited: SizeInt;
+begin
+  Result := Descriptor;
+  Dacl := Pos('D:', Result);
+  Finish := Pos('(', Result);
+  if Finish = 0 then Finish := Length(Result) + 1;
+  AutoInherited := Pos('AI', Copy(Result, Dacl + 2, Finish - Dacl - 2));
+  if (Dacl > 0) and (AutoInherited > 0) then Delete(Result, Dacl + AutoInherited + 1, 2);
 end;
 
 procedure ApplyMetadata(FileHandle: THandle; Entry: TJSONObject);
@@ -2567,30 +1971,32 @@ begin
   Created := Clock(Entry.QWords['created']);
   Accessed := Clock(Entry.QWords['accessed']);
   Written := Clock(Entry.QWords['written']);
-  Require(SetFileTime(FileHandle, @Created, @Accessed, @Written), 'Cannot restore file timestamps');
+  if not SetFileTime(FileHandle, @Created, @Accessed, @Written) then
+    RaiseNTFSError(Original(Entry), 'restore timestamps');
   Attr := DWORD(Entry.QWords['attributes']) and FileMetadata;
   if Attr = 0 then Attr := FILE_ATTRIBUTE_NORMAL;
   FillChar(Basic, SizeOf(Basic), 0);
   Basic.Attributes := Attr;
-  Require(SetFileInformation(FileHandle, 0, @Basic, SizeOf(Basic)), 'Cannot restore file attributes');
-  Require(GetFileInformationByHandle(FileHandle, Info) and
-    ((Info.dwFileAttributes and FileMetadata) = (Attr and FileMetadata)) and
+  if not SetFileInformation(FileHandle, 0, @Basic, SizeOf(Basic)) then RaiseNTFSError(Original(Entry), 'restore attributes');
+  if not GetFileInformationByHandle(FileHandle, Info) then RaiseNTFSError(Original(Entry), 'read restored attributes');
+  Require(((Info.dwFileAttributes and FileMetadata) = (Attr and FileMetadata)) and
     (CompareFileTime(@Info.ftCreationTime, @Created) = 0) and
     (CompareFileTime(@Info.ftLastAccessTime, @Accessed) = 0) and
-    (CompareFileTime(@Info.ftLastWriteTime, @Written) = 0), 'Restored Windows metadata differs from manifest');
+    (CompareFileTime(@Info.ftLastWriteTime, @Written) = 0), 'Verify restored NTFS metadata: timestamps or attributes differ at ' + Entry.Strings['source']);
   // Reapplying an identical DACL may clear the NTFS auto-inherited flag.
-  if SDDL(FileHandle) = Entry.Strings['sddl'] then Exit;
-  Require(SddlToDescriptor(PWideChar(UTF8Decode(Entry.Strings['sddl'])), 1, Descriptor, nil),
-    'Cannot decode original NTFS permissions');
+  if ComparableNTFSPermissions(SDDL(FileHandle)) = ComparableNTFSPermissions(Entry.Strings['sddl']) then Exit;
+  if not SddlToDescriptor(PWideChar(UTF8Decode(Entry.Strings['sddl'])), 1, Descriptor, nil) then
+    RaiseNTFSError(Original(Entry), 'decode saved NTFS permissions');
   try
-    Require(GetSecurityDescriptorControl(Descriptor, @Control, @Revision),
-      'Cannot read original NTFS protection flag');
+    if not GetSecurityDescriptorControl(Descriptor, @Control, @Revision) then
+      RaiseNTFSError(Original(Entry), 'read saved NTFS protection flag');
     Parts := OwnerGroupDacl;
     if (Control and $1000) <> 0 then Parts := Parts or DWORD($80000000) // protected DACL
     else Parts := Parts or DWORD($20000000); // unprotected DACL
-    Require(SetKernelObjectSecurity(FileHandle, Parts, Descriptor),
-      'Cannot restore original NTFS permissions');
-    Require(SDDL(FileHandle) = Entry.Strings['sddl'], 'Restored NTFS permissions differ from manifest');
+    if not SetKernelObjectSecurity(FileHandle, Parts, Descriptor) then
+      RaiseNTFSError(Original(Entry), 'restore original NTFS permissions');
+    if ComparableNTFSPermissions(SDDL(FileHandle)) <> ComparableNTFSPermissions(Entry.Strings['sddl']) then
+      RejectNTFS(Original(Entry), 'verify restored NTFS permissions', 'owner, group or DACL differs from manifest');
   finally
     LocalFree(HLOCAL(Descriptor));
   end;
@@ -2613,25 +2019,24 @@ begin
   // Attribute-only access can coexist with the exclusive content handle.
   Metadata := CreateFileW(PWideChar(Path), FILE_READ_ATTRIBUTES or FILE_WRITE_ATTRIBUTES,
     FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING, Flags, 0);
-  Require(Metadata <> INVALID_HANDLE_VALUE, 'Cannot open read-only restoration destination');
+  if Metadata = INVALID_HANDLE_VALUE then RaiseNTFSError(Path, 'open read-only restoration destination');
   RemovedReadOnly := False;
   Result := INVALID_HANDLE_VALUE;
   try
     Require(GetFileInformationByHandle(Metadata, Info) and (Info.nNumberOfLinks = 1) and
       ((Info.dwFileAttributes and (FILE_ATTRIBUTE_REPARSE_POINT or FILE_ATTRIBUTE_DIRECTORY or
-        FILE_ATTRIBUTE_ENCRYPTED)) = 0), 'Unsafe read-only restoration destination');
+        FILE_ATTRIBUTE_ENCRYPTED)) = 0), 'Verify read-only restoration destination: unsafe object at ' + UTF8Encode(Path));
     FillChar(Basic, SizeOf(Basic), 0);
     Basic.Attributes := (Info.dwFileAttributes and FileMetadata) and not FILE_ATTRIBUTE_READONLY;
     if Basic.Attributes = 0 then Basic.Attributes := FILE_ATTRIBUTE_NORMAL;
-    Require(SetFileInformation(Metadata, 0, @Basic, SizeOf(Basic)), 'Cannot clear read-only attribute');
+    if not SetFileInformation(Metadata, 0, @Basic, SizeOf(Basic)) then RaiseNTFSError(Path, 'clear read-only attribute');
     RemovedReadOnly := True;
     Result := CreateFileW(PWideChar(Path), Access, 0, nil, OPEN_EXISTING, Flags, 0);
   finally
     if RemovedReadOnly and (Result = INVALID_HANDLE_VALUE) then
     begin
       Basic.Attributes := Info.dwFileAttributes and FileMetadata;
-      Require(SetFileInformation(Metadata, 0, @Basic, SizeOf(Basic)),
-        'Cannot reinstate read-only attribute after a refused restoration');
+      if not SetFileInformation(Metadata, 0, @Basic, SizeOf(Basic)) then RaiseNTFSError(Path, 'reinstate read-only attribute');
     end;
     CloseHandle(Metadata);
   end;
@@ -2662,12 +2067,12 @@ begin
         FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING, Flags, 0)
     else
       Target := OpenFileForRestoration(Path, Attr, Flags);
-    Require(Target <> INVALID_HANDLE_VALUE, 'Cannot open historical restoration destination');
+    if Target = INVALID_HANDLE_VALUE then RaiseNTFSError(Path, 'open historical restoration destination');
     try
       Require(GetFileInformationByHandle(Target, Info) and
         ((Info.dwFileAttributes and (FILE_ATTRIBUTE_REPARSE_POINT or FILE_ATTRIBUTE_ENCRYPTED)) = 0) and
         (((Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) = IsDirectory) and
-        (IsDirectory or (Info.nNumberOfLinks = 1)), 'Unsafe historical restoration destination');
+        (IsDirectory or (Info.nNumberOfLinks = 1)), 'Verify restoration identity: unsafe object at ' + UTF8Encode(Path));
       if not IsDirectory then
       begin
         CheckStreams(Target);
@@ -2698,7 +2103,7 @@ begin
   end;
 end;
 
-procedure RemoveInstalledFile(const Path: UnicodeString);
+procedure RemoveInstalledFile(const Path: UnicodeString; const ExpectedDigest: string = '');
 var
   Pins: TDirectoryPins;
   Handle: THandle;
@@ -2709,7 +2114,7 @@ begin
   if Attributes(Path) = INVALID_FILE_ATTRIBUTES then Exit;
   try
     PinParents(Path, Pins);
-    Handle := CreateFileW(PWideChar(Path), $00010000 or FILE_READ_ATTRIBUTES, 0,
+    Handle := CreateFileW(PWideChar(Path), DeleteAccess or GENERIC_READ, 0,
       nil, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, 0);
     Require(Handle <> INVALID_HANDLE_VALUE, 'Cannot open a recorded installation addition for removal');
     try
@@ -2717,6 +2122,9 @@ begin
         ((Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) = 0),
         'Cannot remove an unsafe installation addition');
       CheckStreams(Handle);
+      if ExpectedDigest <> '' then
+        Require(FileSHA256(Handle) = ExpectedDigest,
+          'Unexpected content in new trust file, preserved: ' + UTF8Encode(Path));
       DeleteFileInfo := 1;
       Require(SetFileInformation(Handle, 4, @DeleteFileInfo, SizeOf(DeleteFileInfo)),
         'Cannot remove a recorded installation addition');
@@ -2726,6 +2134,24 @@ begin
   finally
     ReleasePins(Pins);
   end;
+end;
+
+procedure RollbackInnoTrustFiles(Plan: TJSONObject; const HTTPSCA, PackageCA: UnicodeString);
+
+  procedure RemoveNewTrustFile(const Path: UnicodeString);
+  var
+    Digests: TJSONData;
+  begin
+    Digests := Plan.Objects['candidate_sha256'].Find(UTF8Encode(Path), jtArray);
+    if Digests = nil then Exit; // Replacements are restored from the verified backup.
+    Require((TJSONArray(Digests).Count = 1) and IsSHA256(TJSONArray(Digests).Strings[0]),
+      'Invalid trust file digest in approved plan');
+    RemoveInstalledFile(Path, TJSONArray(Digests).Strings[0]);
+  end;
+
+begin
+  RemoveNewTrustFile(HTTPSCA);
+  RemoveNewTrustFile(PackageCA);
 end;
 
 procedure RestoreFiles(Manifest: TJSONObject; const BackupRoot: UnicodeString;

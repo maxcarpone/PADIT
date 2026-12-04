@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Preparation helpers for a future PADIT transition package activation."""
+"""Prepare a PADIT transition for the next Windows boot."""
 
 import ctypes
 import json
@@ -57,7 +57,8 @@ def _identity_parameter(value, ptype):
     return value.decode('utf-8') if isinstance(value, str) else value
 
 
-def _historical_database(database_path, preparation_row_id, preparation_package, check_integrity=False):
+def _historical_database(database_path, preparation_row_id, preparation_package, check_integrity=False,
+                         completed_version=None):
     """Query a single SQLite read transaction using the historical Python DLL."""
     import _sqlite3
 
@@ -134,7 +135,12 @@ def _historical_database(database_path, preparation_row_id, preparation_package,
                              "ORDER BY create_date DESC LIMIT 1" % name, 2)
                 if rows:
                     params[name] = _identity_parameter(*rows[0])
-            if preparation_row_id is not None:
+            if completed_version is not None:
+                own = query("SELECT package, version, install_status FROM wapt_localstatus WHERE id = ?",
+                            3, preparation_row_id)
+                if own != [(preparation_package, completed_version, u'OK')]:
+                    raise RuntimeError('Historical transition package did not finish with OK')
+            elif preparation_row_id is not None:
                 own = query("SELECT package, process_id FROM wapt_localstatus WHERE id = ? "
                             "AND install_status IN ('INIT','DOWNLOAD','RUNNING')", 2, preparation_row_id)
                 if own != [(preparation_package, unicode(os.getpid()))]:
@@ -168,11 +174,15 @@ def _preparation_process():
 
 def collect_historical_snapshot(config_path, install_dir, working_dir,
                                 preparation_row_id=None, preparation_package=None,
-                                preparation_task_id=None, check_integrity=False):
+                                preparation_task_id=None, check_integrity=False, local_preparation=False,
+                                preparation_version=None):
     """Return JSON bytes for native staging without modifying the historical installation."""
     from ConfigParser import RawConfigParser
     import setuphelpers
 
+    if local_preparation and any(value is not None for value in
+                                 (preparation_row_id, preparation_package, preparation_task_id)):
+        raise ValueError('Local preparation cannot be bound to a WAPT task')
     if preparation_row_id is not None and (
             type(preparation_row_id) not in (int, long) or
             not 0 < preparation_row_id <= 0x7fffffffffffffff or not preparation_package):
@@ -219,13 +229,15 @@ def collect_historical_snapshot(config_path, install_dir, working_dir,
             uuid in ('.', '..') or
             (registered_uuid and registered_uuid != uuid)):
         raise RuntimeError('Current and recorded WAPT identity do not agree')
-    created, image = _preparation_process() if preparation_row_id is not None else (None, None)
+    has_producer = local_preparation or preparation_row_id is not None
+    created, image = _preparation_process() if has_producer else (None, None)
     return json.dumps(dict(schema_version=1, config_path=config_path,
         database_path=database_path, hostname=hostname, uuid=uuid,
         registered_uuid=registered_uuid or None, identification_mode=mode,
-        preparation_pid=os.getpid() if preparation_row_id is not None else None,
+        preparation_pid=os.getpid() if has_producer else None,
         preparation_task_id=preparation_task_id, preparation_created=created,
-        preparation_image=image), ensure_ascii=True)
+        preparation_image=image, preparation_row_id=preparation_row_id,
+        preparation_package=preparation_package, preparation_version=preparation_version), ensure_ascii=True)
 
 
 def verify_installed_snapshot(config_path, install_dir, working_dir, expected_uuid, expected_mode):
@@ -317,8 +329,10 @@ def _windows_authenticode_signer(path, handle):
     data = TrustData(ctypes.sizeof(TrustData), None, None, 2, 1, 1, ctypes.pointer(image),
                      1, None, None, 0x80 | 0x1000 | 0x2000, 0)
     try:
-        if verify(w.HWND(-1), action, ctypes.byref(data)) != 0:
-            raise RuntimeError('Authenticode verification failed')
+        status = verify(w.HWND(-1), action, ctypes.byref(data))
+        if status != 0:
+            raise RuntimeError('Authenticode verification failed for %s (WinTrust 0x%08X)' %
+                               (os.path.basename(path), status & 0xFFFFFFFF))
         chain = provider(data.state)
         selected = signer(chain, 0, False, 0) if chain else None
         candidate = cert(selected, 0) if selected else None
@@ -383,7 +397,7 @@ def _approval_for_locked_package(wapt, entry, package_dir, signer_for, images, r
     metadata = json.loads(manifest, object_pairs_hook=_strict_policy_object)
     hashes = metadata.get('components_sha256')
     if (type(metadata.get('schema_version')) is not int or metadata['schema_version'] != 2 or
-            metadata.get('deployable') is not False or not isinstance(hashes, dict) or
+            metadata.get('deployable') is not True or not isinstance(hashes, dict) or
             hashes.get('signer-policy.json') != hashlib.sha256(policy_bytes).hexdigest()):
         raise RuntimeError('Transition manifest does not authenticate the signer policy')
     if 'agent-inventory.json' in hashes:
@@ -395,7 +409,13 @@ def _approval_for_locked_package(wapt, entry, package_dir, signer_for, images, r
     if not isinstance(policy, dict):
         raise RuntimeError('Invalid transition signer policy')
     isolated = set(policy) != set(roles)
-    if isolated and (set(policy) != set(roles).union(('schema_version', 'installer_trust', 'installer_certificate')) or
+    pinned_engine = 'engine_trust' in policy
+    isolated_fields = set(roles).union(('schema_version', 'installer_trust', 'installer_certificate'))
+    if pinned_engine:
+        isolated_fields.add('engine_trust')
+        if policy['engine_trust'] != 'wapt-pinned-signer':
+            raise RuntimeError('Unsupported engine signer policy')
+    if isolated and (set(policy) != isolated_fields or
             type(policy['schema_version']) is not int or policy['schema_version'] != 2 or
             policy['installer_trust'] != 'isolated-self-signed' or policy['installer_certificate'] != _INSTALLER_DER):
         raise RuntimeError('Unsupported isolated transition signer policy')
@@ -414,6 +434,11 @@ def _approval_for_locked_package(wapt, entry, package_dir, signer_for, images, r
                 digest.update(block)
         if hashes.get(name) != digest.hexdigest():
             raise RuntimeError('Transition image differs from the approved manifest')
+        if role == 'engine_sha256' and pinned_engine:
+            # The signed WAPT manifest authenticates the exact image already
+            # checked by WinTrust and the independent signer pin at generation.
+            # Native staging then checks its PE and CMS with that authenticated pin.
+            continue
         if role == 'installer_sha256' and isolated:
             certificate, cert_bytes = lock_staged_der()
             if hashlib.sha256(cert_bytes).hexdigest() != hashes[_INSTALLER_DER] or hashes[_INSTALLER_DER] != policy[role]:
@@ -488,7 +513,10 @@ def _with_verified_payload(wapt, entry, package_dir, protected_payload_dir, use_
         for name in (entry.get_manifest_filename('sha256'), entry.get_signature_filename('sha256')):
             handles.append(_locked_path(os.path.join(package_dir, *name.split('/'))))
         handles.append(_locked_path(os.path.join(image_dir, 'patchs'), directory=True))
-        for name in ('transition.json', 'signer-policy.json'):
+        manifest_documents = [('transition.json', 65536), ('signer-policy.json', 4096)]
+        if os.path.lexists(os.path.join(package_dir, 'agent-inventory.json')):
+            manifest_documents.append(('agent-inventory.json', 4 * 1024 * 1024))
+        for name, _ in manifest_documents:
             path = os.path.join(package_dir, name)
             handle = _locked_path(path)
             handles.append(handle)
@@ -500,6 +528,8 @@ def _with_verified_payload(wapt, entry, package_dir, protected_payload_dir, use_
             paths[name] = (path, handle)
 
         def read(name, maximum):
+            if name not in paths:
+                raise RuntimeError('Missing authenticated transition document: %s' % name)
             with open(paths[name][0], 'rb') as stream:
                 data = stream.read(maximum + 1)
             if not 0 < len(data) <= maximum:
@@ -510,7 +540,7 @@ def _with_verified_payload(wapt, entry, package_dir, protected_payload_dir, use_
             for path in (protected_payload_dir, os.path.join(image_dir, 'patchs'),
                          paths['waptagent.exe'][0], paths['patchs/wapttransition.exe'][0]):
                 _check_protected_payload(path)
-            for name, maximum in (('transition.json', 65536), ('signer-policy.json', 4096)):
+            for name, maximum in manifest_documents:
                 staged_path = os.path.join(protected_payload_dir, name)
                 handles.append(_locked_path(staged_path))
                 _check_protected_payload(staged_path)
@@ -565,6 +595,15 @@ def prepare_authenticated_transition(wapt, entry, package_dir, config_path, inst
     import subprocess
 
     def invoke(engine, source, digest, snapshot):
+        if snapshot_options.get('preparation_version'):
+            from hashlib import sha256
+            with open(os.path.join(source, 'transition.json'), 'rb') as stream:
+                raw = stream.read(65537)
+            if sha256(raw).hexdigest() != digest:
+                raise RuntimeError('Transition manifest changed after authentication')
+            configured = wapt.waptserver.server_url if wapt.waptserver else ''
+            if configured.rstrip('/').lower() != json.loads(raw)['source_server_url'].rstrip('/').lower():
+                raise RuntimeError('The active historical server does not match the transition package')
         paths = []
         for path in (engine, source):
             path = unicode(path)
@@ -619,4 +658,35 @@ def install_fixture(wapt, entry, package_dir, fixture, config_path, install_dir,
 
 
 def install():
-    raise RuntimeError('PADIT transition package: not deployable')
+    """Stage a verified transition and arm it for the next Windows boot."""
+    import subprocess
+
+    rows = WAPT.waptdb.query(
+        "SELECT id FROM wapt_localstatus WHERE package = ? AND version = ? "
+        "AND process_id = ? AND install_status = 'RUNNING'",
+        (control.package, control.version, os.getpid()))
+    if len(rows) != 1:
+        raise RuntimeError('Cannot identify the running transition package installation')
+    install_dir = os.path.abspath(WAPT.wapt_base_dir)
+    transition_id = prepare_authenticated_transition(WAPT, control, basedir,
+        WAPT.config_filename, install_dir, install_dir,
+        preparation_row_id=rows[0]['id'], preparation_package=control.package,
+        preparation_version=control.version)
+    engine = os.path.join(basedir, 'patchs', 'wapttransition.exe')
+    subprocess.check_call([engine.encode('mbcs'), '--program-historical-relay', transition_id],
+                          cwd=basedir, shell=False)
+
+
+if __name__ == '__main__':
+    import sys
+
+    if len(sys.argv) != 3 or sys.argv[1] != '--verify-package-ok':
+        sys.exit(2)
+    with open(sys.argv[2], 'rb') as stream:
+        snapshot = json.load(stream)
+    row = snapshot.get('preparation_row_id')
+    package = snapshot.get('preparation_package')
+    version = snapshot.get('preparation_version')
+    if type(row) not in (int, long) or row <= 0 or not package or not version:
+        raise RuntimeError('Missing historical transition package identity')
+    _historical_database(snapshot['database_path'], row, package, completed_version=version)

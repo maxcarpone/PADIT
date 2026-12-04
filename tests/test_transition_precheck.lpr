@@ -3,7 +3,7 @@ program test_transition_precheck;
 {$mode objfpc}{$H+}
 
 uses
-  Classes, SysUtils, Windows, fpjson, transitionstate, transitionstorage, transitionprecheck;
+  Classes, SysUtils, Windows, fpjson, jsonparser, transitionstate, transitionstorage, transitionprecheck;
 
 const
   Enough = QWord(8) * 1024 * 1024 * 1024;
@@ -13,15 +13,17 @@ begin
   if not Value then raise Exception.Create(Reason);
 end;
 
-procedure TestPrecheck(const Root: UnicodeString);
+procedure TestPrecheck(const Root: UnicodeString; PayloadOnly: Boolean = False;
+  const SnapshotFile: UnicodeString = '');
 var
   Metadata: TLocalMetadata;
-  Config, Agent, PackageDir, Identity, StorePath: UnicodeString;
+  Config, Agent, PackageDir, Identity, StorePath, Engine: UnicodeString;
   Store: TTransitionStore;
   ActualState: UTF8String;
   Stream: THandleStream;
   Handle: THandle;
   Snapshot: TJSONObject;
+  OriginalCodePage: TSystemCodePage;
 
   function Inspect(const Ini: UnicodeString; Free: QWord): TLocalMetadata;
   begin
@@ -45,8 +47,44 @@ begin
   PackageDir := Root + '\payload';
   Config := Root + '\custom ' + UnicodeString(#$6F22) + '.ini';
   Identity := Root + '\identity ' + UnicodeString(#$6F22) + '\fixture-id.crt';
-  Snapshot := TJSONObject.Create;
+  OriginalCodePage := DefaultSystemCodePage;
+  if SnapshotFile <> '' then
+  begin
+    SetMultiByteConversionCodePage(CP_UTF8);
+    try
+      Snapshot := TJSONObject(GetJSON(ReadDocument(SnapshotFile), True));
+    finally
+      SetMultiByteConversionCodePage(OriginalCodePage);
+    end;
+  end
+  else
+    Snapshot := TJSONObject.Create;
   try
+    if SnapshotFile <> '' then
+    begin
+      Check(Snapshot.Find('preparation_created', jtNumber) <> nil, 'Missing Python producer timestamp');
+      Check(Snapshot.Find('preparation_image', jtString) <> nil, 'Missing Python producer image');
+      Metadata := InspectLocalAgent(Agent, Config, Agent, PackageDir,
+        SERVICE_STOPPED, Enough, Enough, True, ReadDocument(SnapshotFile),
+        'WAPT Community 1.8.3');
+      Check((Metadata.UUID = 'fixture-id') and (Metadata.IdentificationMode = 'configured'),
+        'Python snapshot identity was not preserved');
+      Snapshot.Add('fixture_extension', True);
+      Inspect(Config, Enough);
+      Snapshot.Integers['schema_version'] := 2;
+      ExpectFailure(Config, Enough, 'Unsupported historical snapshot format');
+      Snapshot.Integers['schema_version'] := 1;
+      Snapshot.Delete('config_path');
+      ExpectFailure(Config, Enough, 'Invalid historical snapshot field: config_path');
+      Snapshot.Add('config_path', 123);
+      ExpectFailure(Config, Enough, 'Invalid historical snapshot field: config_path');
+      Snapshot.Delete('preparation_pid');
+      Snapshot.Add('preparation_pid', 'invalid');
+      Snapshot.Delete('config_path');
+      Snapshot.Add('config_path', UTF8Encode(Config));
+      ExpectFailure(Config, Enough, 'Invalid historical snapshot identifier: preparation_pid');
+      Exit;
+    end;
     Snapshot.Add('schema_version', 1);
     Snapshot.Add('config_path', UTF8Encode(Config));
     Snapshot.Add('database_path', UTF8Encode(Root + '\data ' + UnicodeString(#$6F22) + '\custom.sqlite'));
@@ -57,6 +95,18 @@ begin
     Snapshot.Add('preparation_pid');
     Snapshot.Add('preparation_task_id');
     Metadata := Inspect(Config, Enough);
+    if PayloadOnly then
+    begin
+      Engine := PackageDir + '\patchs\wapttransition.exe';
+      Check(not FileExists(PackageDir + '\patchs\waptdeploy.exe'), 'Legacy deployer in transition fixture');
+      Check(MoveFileW(PWideChar(Engine), PWideChar(Engine + '.absent')), 'Cannot hide fixture engine');
+      try
+        ExpectFailure(Config, Enough, 'Missing transition payload file: ' + UTF8Encode(Engine));
+      finally
+        Check(MoveFileW(PWideChar(Engine + '.absent'), PWideChar(Engine)), 'Cannot restore fixture engine');
+      end;
+      Exit;
+    end;
     Check(Metadata.UUID = 'fixture-id', 'Wrong configured UUID');
     Check(Metadata.ConfigPath = UTF8Encode(Config), 'Wrong Unicode configuration path');
     Check(Metadata.CertificatePath = UTF8Encode(Identity), 'Wrong Unicode identity path');
@@ -213,6 +263,18 @@ begin
     begin
       TestHistoricalCommunity(UnicodeString(ParamStr(2)), UTF8String(ParamStr(3)));
       WriteLn('PASS historical Community edition');
+      Halt(0);
+    end;
+    if (ParamCount = 3) and (ParamStr(1) = 'snapshot-contract') then
+    begin
+      TestPrecheck(UnicodeString(ParamStr(2)), False, UnicodeString(ParamStr(3)));
+      WriteLn('PASS Python snapshot v1, extension and invalid fields');
+      Halt(0);
+    end;
+    if (ParamCount = 2) and (ParamStr(1) = 'payload') then
+    begin
+      TestPrecheck(UnicodeString(ParamStr(2)), True);
+      WriteLn('PASS current payload and exact missing engine path');
       Halt(0);
     end;
     Check(ParamCount = 1, 'Expected the isolated fixture directory');

@@ -335,8 +335,7 @@ Assert-Directory (Join-Path $SourceRoot 'waptupgrade')
 Assert-Directory (Join-Path $SourceRoot 'waptsetup')
 
 $RequiredTransitionTemplates = @(
-    'templates\padit_transition_setup.py',
-    'templates\padit_transition_confirmation.py'
+    'templates\padit_transition_setup.py'
 )
 foreach ($template in $RequiredTransitionTemplates) {
     Assert-File (Join-Path $SourceRoot $template)

@@ -1316,19 +1316,7 @@ def update_known_ssl_certificates(data,server_conf):
 
     return True
 
-def _transition_identity_rows(uuid):
-    from waptserver.transition import identity_key
-    kind, normalized = identity_key(uuid)
-    key = Hosts.uuid
-    if kind == 'guid':
-        key = fn.Lower(fn.BTrim(key, '{}'))
-    elif kind == 'dns':
-        key = fn.Lower(fn.RTrim(key, '.'))
-    return [host for host in Hosts.select(Hosts.uuid, Hosts.host_certificate, Hosts.padit_transition)
-            .where(key == normalized) if identity_key(host.uuid) == (kind, normalized)]
-
-
-def update_host_data(data,server_conf=None, confirmation_nonce=None, enrollment=None, signed_request=None):
+def update_host_data(data, server_conf=None, signed_request=None, record_migration=False):
     """Helper function to insert or update host data in db
 
     Args :
@@ -1343,7 +1331,7 @@ def update_host_data(data,server_conf=None, confirmation_nonce=None, enrollment=
     Returns:
         dict : with uuid,computer_fqdn,host_info from db after update
     """
-    from waptserver.transition import advisory_key, guard_identity, inventory_readback, enrollment_receipt
+    from waptserver.transition import advisory_key, transition_id
 
     data = dict(data)
     data.pop('padit_transition', None)
@@ -1372,13 +1360,19 @@ def update_host_data(data,server_conf=None, confirmation_nonce=None, enrollment=
         try:
             # Serialize every writer, including classic registration and first insert.
             wapt_db.execute_sql('SELECT pg_advisory_xact_lock(%s)', (advisory_key(uuid),))
-            signed_uuid = uuid
-            uuid, trace, already_enrolled = guard_identity(_transition_identity_rows(uuid), uuid, data,
-                enrollment, confirmation_nonce, signed_request, SSLCertificate)
-            if already_enrolled:
-                return enrollment_receipt(signed_uuid, trace)
-            data['uuid'] = uuid
-            transition_request = enrollment is not None or confirmation_nonce is not None
+            migration = (data.get('wapt_status') or {}).get('padit_migration_id')
+            if migration:
+                migration = transition_id(migration)
+                known = Hosts.select(Hosts.host_certificate).where(Hosts.uuid == uuid).first()
+                certificate = known.host_certificate if known else data.get('host_certificate')
+                if not certificate or not signed_request or not signed_request[1]:
+                    raise ValueError('Migration inventory requires the host signature')
+                identity = SSLCertificate(crt_string=certificate)
+                if identity.cn.lower() != uuid.lower():
+                    raise ValueError('Migration certificate does not match the host UUID')
+                identity.verify_content(hashlib.sha256(signed_request[0]).hexdigest(), signed_request[1])
+                if known:
+                    data.pop('host_certificate', None)
 
             applied_status_hashes = {}
             existing = Hosts.select(Hosts.uuid, Hosts.computer_fqdn,Hosts.status_hashes).where(Hosts.uuid == uuid).first()
@@ -1395,8 +1389,6 @@ def update_host_data(data,server_conf=None, confirmation_nonce=None, enrollment=
                         if k in supplied_hashes:
                             applied_status_hashes[k] = supplied_hashes[k]
                 updhost.status_hashes = applied_status_hashes
-                if enrollment is not None:
-                    updhost.padit_transition = trace
                 updhost.save(force_insert=True)
             else:
                 logger.debug('Updating %s for fields %s' % (uuid, list(data.keys())))
@@ -1415,8 +1407,6 @@ def update_host_data(data,server_conf=None, confirmation_nonce=None, enrollment=
                             if k in supplied_hashes:
                                 # logger.info('set data: %s , size: %s' % (target_key,len(jsondump(data[k]))))
                                 applied_status_hashes[k] = supplied_hashes[k]
-                if transition_request:
-                    updhost.padit_transition = trace
                 # merge already known data with new set
                 updhost.status_hashes.update(applied_status_hashes)
                 updhost.save()
@@ -1458,26 +1448,20 @@ def update_host_data(data,server_conf=None, confirmation_nonce=None, enrollment=
 
             # merge new known hashes for properly applied data, for next round
             updhost.status_hashes.update(applied_status_hashes)
+            required = ('host_info', 'wapt_status', 'installed_softwares', 'installed_packages')
+            if record_migration and migration and all(name in applied_status_hashes for name in required):
+                trace = updhost.padit_transition or {}
+                target_uuid = server_conf.get('server_uuid')
+                if target_uuid and (trace.get('state') != 'confirmed' or
+                        trace.get('transition_id') != migration or trace.get('target_server_uuid') != target_uuid):
+                    updhost.padit_transition = dict(state='confirmed', transition_id=migration,
+                        target_server_uuid=target_uuid,
+                        confirmed_at=datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'))
             updhost.save()
             logger.info('Applied data for host %s: %s' % (uuid,list(applied_status_hashes.keys())))
             # returns actual registered fqdn and status hashes so that host can omit to send some data next time if they have not changed
             result_query = Hosts.select(Hosts.uuid, Hosts.computer_fqdn,Hosts.status_hashes)
             result = result_query.where(Hosts.uuid == uuid).dicts().first()
-            if confirmation_nonce is not None:
-                stored = (Hosts.select(Hosts.uuid, Hosts.host_info, Hosts.wapt_status)
-                          .where(Hosts.uuid == uuid).dicts().first())
-                signed = dict(data, uuid=signed_uuid)
-                result['transition_confirmation'] = inventory_readback(signed, stored, confirmation_nonce)
-                result['transition_confirmation']['transition_id'] = trace['transition_id']
-                result['transition_confirmation']['confirmed_at'] = trace['confirmed_at']
-                evidence = result['transition_confirmation']
-                if trace.get('confirmation_evidence') is None:
-                    updhost.padit_transition = dict(trace, confirmation_evidence=evidence)
-                    updhost.save(only=[Hosts.padit_transition])
-                result['uuid'] = signed_uuid
-            if enrollment is not None:
-                result['uuid'] = signed_uuid
-                result.update(enrollment_receipt(signed_uuid, trace))
             return result
 
         except Exception as e:

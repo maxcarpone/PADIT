@@ -8,7 +8,7 @@ const
   EnginePin = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   InstallerPin = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
   Components: array[0..6] of string = ('waptagent.exe', 'patchs/wapttransition.exe',
-    'padit_transition_confirmation.py', 'certificates/https.pem', 'certificates/packages.pem',
+    'certificates/https.pem', 'certificates/packages.pem',
     'waptagent.sha256', 'signer-policy.json');
 
 procedure Check(Value: Boolean; const Diagnostic: string);
@@ -114,7 +114,7 @@ begin
   Manifest := TJSONObject.Create;
   try
     Manifest.Add('schema_version', 2);
-    Manifest.Add('deployable', False);
+    Manifest.Add('deployable', True);
     for I := 1 to 7 do Manifest.Add('fixture' + IntToStr(I), I);
     Hashes := TJSONObject.Create;
     Manifest.Add('components_sha256', Hashes);
@@ -132,7 +132,7 @@ begin
     Put(Payload + 'transition.json', Original + ' ');
     ExpectBadPayload(Payload, OriginalDigest, 'approved digest');
     Put(Payload + 'transition.json', Original);
-    Put(Payload + 'padit_transition_confirmation.py', 'changed after preparation');
+    Put(Payload + 'changed after preparation');
     ExpectBadPayload(Payload, OriginalDigest, 'component SHA256 mismatch');
     Manifest.Integers['schema_version'] := 1;
     Put(Payload + 'transition.json', Manifest.AsJSON);

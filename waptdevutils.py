@@ -103,7 +103,7 @@ def get_private_key_encrypted(certificate_path,password=None):
 _AGENT_INVENTORY = 'agent-inventory.json'
 _INVENTORY_MARKER = 'PI1-'
 _INVENTORY_LIMIT = 4 * 1024 * 1024
-_INVENTORY_CODE_SHA256 = '34ec5f402fc5209f900a7aea984168a6641a1a0753658dde55e16c2f6383bede'
+_INVENTORY_CODE_SHA256 = 'dd7f6bffb06697cb9c1902e535fc2ed8ec3b5c369ddf6679282d2b582281768c'
 
 
 def _inventory_json(data):
@@ -288,6 +288,16 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
                                     fields.get('statusmsg') or fields.get('name', '')))
                 continue
             if section == 'files':
+                if check == 'TransitionMode()' and 'external' in flags:
+                    route = (fields.get('source'), fields.get('destdir'), fields.get('destname'))
+                    if (route not in (('{param:verify_cert}', '{app}', 'padit-transition-https.cabundle'),
+                                      ('{param:CopyPackagesTrustedCA}', '{param:TRANSITION_PACKAGES_DIR}',
+                                       'padit-transition-packages.pem')) or
+                            set(fields) != set(('source', 'destdir', 'destname', 'flags', 'check')) or
+                            sorted(flags) != ['external', 'ignoreversion']):
+                        raise ValueError('Uncovered Inno transition trust file')
+                    # The restore plan binds both sources to the authenticated payload.
+                    continue
                 allowed_fields = set('source destdir destname flags excludes tasks check beforeinstall'.split())
                 allowed_flags = set('createallsubdirs recursesubdirs ignoreversion skipifsourcedoesntexist restartreplace external dontcopy'.split())
                 if (set(fields) - allowed_fields or set(flags) - allowed_flags or
@@ -365,6 +375,12 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
                             entry['destname'] = rename
                         if effective_flags:
                             entry['flags'] = ' '.join(effective_flags)
+                        if mode == 'both' and 'ignoreversion' not in effective_flags:
+                            classic_entry = dict(entry, check='ClassicInstall()')
+                            explicit.append(_explicit_inno_entry(classic_entry))
+                            entry['check'] = 'TransitionMode()'
+                        if mode != 'classic' and 'ignoreversion' not in effective_flags:
+                            entry['flags'] = ' '.join(effective_flags + ['ignoreversion'])
                         explicit.append(_explicit_inno_entry(entry))
                     for directory in effect['directories']:
                         entry = dict((key, common[key]) for key in ('check', 'tasks') if key in common)
@@ -372,6 +388,8 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
                         if check == 'TransitionMode()':
                             raise ValueError('Uncovered transition-only automatic directory')
                         directory_entries.append(_explicit_inno_entry(dict(entry, name=directory)))
+                    if effect['mode'] != 'classic' and 'ignoreversion' not in flags:
+                        effect['flags'] = flags + ['ignoreversion']
                     replacements[file_lines[index]] = explicit
                 effects.append(effect)
             else:
@@ -415,8 +433,8 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
             frozen.extend(['[Dirs]'] + directory_entries)
     return dict(schema_version=3, effects=effects, dynamic=[
         'ApplyTransitionConfig: write wapt_server, repo_url and verify_cert in {param:TRANSITION_INI}',
-        r'Native publication: create {app}\padit-transition-https.cabundle',
-        r'Native publication: create {param:TRANSITION_PACKAGES_DIR}\padit-transition-packages.pem',
+        r'Inno transition trust: install {app}\padit-transition-https.cabundle',
+        r'Inno transition trust: install {param:TRANSITION_PACKAGES_DIR}\padit-transition-packages.pem',
         'Inno uninstall: resolve uninstall executable and data file under {app} and WAPT_is1 registry metadata',
         'Inno ChangesEnvironment: environment-change notification',
         'Classic only: import public Authenticode root and stop WAPT processes',
@@ -1024,7 +1042,7 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
         target_directory=None, key_password=None, sign_digests=None,
         publish=False, wapt_server_user=None, wapt_server_passwd=None,
         installer_trust='windows', approved_installer_der_path=None):
-    """Build a signed, non-deployable PADIT transition package.
+    """Build a signed PADIT transition package for the next Windows boot.
 
     The installer must already exist. The certificate inputs are PEM bundles
     (or single DER certificates) for HTTPS and package trust, respectively.
@@ -1041,9 +1059,9 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
     from urlparse import urlsplit
     from zipfile import ZipFile
 
-    transition = {'schema_version': 2, 'deployable': False}
-    if publish and not transition['deployable']:
-        raise RuntimeError('Cannot publish a non-deployable PADIT transition package')
+    if publish:
+        raise RuntimeError('Export the transition package for import on the historical server')
+    transition = {'schema_version': 2, 'deployable': True}
 
     if installer_trust not in ('windows', 'isolated'):
         raise ValueError('Unknown installer Authenticode policy')
@@ -1138,6 +1156,7 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
                     _verify_isolated_transition_installer(engine_copy, agent_copy, cert_copy,
                         agent_sha256, installer_pin)
                 policy = dict(schema_version=2, installer_trust='isolated-self-signed',
+                              engine_trust='wapt-pinned-signer',
                               engine_sha256=approved_engine_pin, installer_sha256=installer_pin,
                               installer_certificate=cert_name)
                 trust_components[cert_name] = installer_pin
@@ -1168,13 +1187,11 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
                         output.write(cert.as_pem())
                 transition[field] = filename
 
-            helper = 'padit_transition_confirmation.py'
-            shutil.copyfile(os.path.join(os.path.dirname(__file__), 'templates', helper),
-                            os.path.join(sources, helper))
+
             shutil.copyfile(os.path.join(os.path.dirname(__file__), 'templates',
                 'padit_transition_setup.py'), os.path.join(sources, 'setup.py'))
             transition['components_sha256'] = dict((name, sha256_for_file(os.path.join(sources, *name.split('/'))))
-                for name in ('waptagent.exe', 'patchs/wapttransition.exe', helper,
+                for name in ('waptagent.exe', 'patchs/wapttransition.exe',
                              'certificates/https.pem', 'certificates/packages.pem', 'waptagent.sha256', 'signer-policy.json', 'setup.py', _AGENT_INVENTORY))
             for name, expected in trust_components.items():
                 actual = sha256_for_file(os.path.join(sources, *name.split('/')))
@@ -1192,7 +1209,7 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
             entry = PackageEntry(package='%s-padit-transition' % prefix,
                                  architecture='all', section='base', target_os='windows',
                                  min_wapt_version='1.8.2', impacted_process='waptconsole,waptself',
-                                 description='PADIT transition package - NOT DEPLOYABLE')
+                                 description='PADIT transition package - Prepared migration at the next Windows boot')
             entry.sourcespath = sources
             mainrepo.update()
             existing = mainrepo.packages_matching(PackageRequest(entry.package))

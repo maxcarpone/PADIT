@@ -149,8 +149,17 @@ class HistoricalSnapshotTest(unittest.TestCase):
         finally:
             db.close()
 
-    def test_install_remains_disabled(self):
-        self.assertRaises(RuntimeError, collector.install)
+    def test_boot_requires_the_exact_successful_installation(self):
+        self.sql('ALTER TABLE wapt_localstatus ADD COLUMN version')
+        self.sql("INSERT INTO wapt_localstatus VALUES (17,'fixture-padit-transition',1,'RUNNING','1-2')")
+        verify = collector._historical_database
+        with self.assertRaisesRegexp(RuntimeError, 'did not finish with OK'):
+            verify(self.db, 17, 'fixture-padit-transition', completed_version='1-2')
+        self.sql("UPDATE wapt_localstatus SET install_status='OK' WHERE id=17")
+        self.assertEqual(verify(self.db, 17, 'fixture-padit-transition', completed_version='1-2')['uuid'],
+                         'fixture-id')
+        with self.assertRaisesRegexp(RuntimeError, 'did not finish with OK'):
+            verify(self.db, 17, 'fixture-padit-transition', completed_version='1-1')
 
 
 if __name__ == '__main__':

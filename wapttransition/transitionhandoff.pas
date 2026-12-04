@@ -7,9 +7,9 @@ interface
 uses Windows, SysUtils, transitionsecurity;
 
 const
-  PayloadSetupLock = 8;
-  PayloadInstallerDERLock = 9;
-  PayloadInventoryLock = 10;
+  PayloadSetupLock = 7;
+  PayloadInstallerDERLock = 8;
+  PayloadInventoryLock = 9;
 
 type
   EHandoff = class(Exception);
@@ -17,6 +17,8 @@ type
 
 procedure StagePayload(const SourceDir, Destination: UnicodeString; const ManifestDigest: string);
 procedure ReleasePayload(var Locks: TPayloadLocks);
+procedure CheckStagedRunningEngine(const Root, ImagePath: UnicodeString; Image: THandle;
+  const Policy: TTransitionSignerPolicy; const ApprovedDigest: string);
 procedure LockVerifiedPayload(const Directory: UnicodeString; const ApprovedDigest: string;
   out Locks: TPayloadLocks);
 procedure CheckStagedInstallerAuthenticode(const Root: UnicodeString; Installer: THandle;
@@ -31,8 +33,8 @@ implementation
 uses Classes, base64, fpjson, jsonparser, jsonscanner, transitionstorage, transitionauthenticode;
 
 const
-  Components: array[0..7] of UnicodeString = ('waptagent.exe', 'patchs/wapttransition.exe',
-    'padit_transition_confirmation.py', 'certificates/https.pem', 'certificates/packages.pem',
+  Components: array[0..6] of UnicodeString = ('waptagent.exe', 'patchs/wapttransition.exe',
+    'certificates/https.pem', 'certificates/packages.pem',
     'waptagent.sha256', 'signer-policy.json', 'setup.py');
   QueryLimited = $1000;
 
@@ -89,7 +91,7 @@ function ComponentHashes(Data: TJSONObject): TJSONObject;
 begin
   Require((Data.Count = 10) and (Data.Find('schema_version', jtNumber) <> nil) and
     (Data.Find('schema_version').AsJSON = '2') and (Data.Find('deployable', jtBoolean) <> nil) and
-    not Data.Booleans['deployable'], 'Unsupported transition contract');
+    Data.Booleans['deployable'], 'Unsupported transition contract');
   Result := TJSONObject(Data.Find('components_sha256', jtObject));
   Require(Result <> nil, 'Missing transition component list');
   Require(Result.Count = Length(Components) - Ord(Result.Find('setup.py') = nil) +
@@ -192,10 +194,48 @@ begin
   try
     Authenticated := LoadTransitionSignerPolicy(Root);
     Require((Policy.IsolatedInstaller = Authenticated.IsolatedInstaller) and
+      (Policy.PinnedEngine = Authenticated.PinnedEngine) and
       (Policy.InstallerSignerSHA256 = Authenticated.InstallerSignerSHA256) and
       (Policy.EngineSignerSHA256 = Authenticated.EngineSignerSHA256),
       'Installer policy differs from authenticated staging');
     CheckInstallerWithLocks(Root, Installer, Authenticated, Locks);
+  finally
+    ReleasePayload(Locks);
+  end;
+end;
+
+procedure CheckTransitionEngine(const Path: UnicodeString; Image: THandle;
+  const Policy: TTransitionSignerPolicy);
+begin
+  if Policy.PinnedEngine then
+  begin
+    try
+      CheckPinnedEngine(Image, Policy.EngineSignerSHA256);
+    except
+      on E: Exception do raise ESecurityPrecheck.Create(UTF8Encode(ExtractFileName(Path)) + ': ' + E.Message);
+    end;
+  end
+  else CheckAuthenticode(Path, Image, Policy.EngineSignerSHA256);
+end;
+
+procedure CheckStagedRunningEngine(const Root, ImagePath: UnicodeString; Image: THandle;
+  const Policy: TTransitionSignerPolicy; const ApprovedDigest: string);
+var
+  Locks: TPayloadLocks;
+  Authenticated: TTransitionSignerPolicy;
+begin
+  if not Policy.PinnedEngine then
+  begin
+    CheckAuthenticode(ImagePath, Image, Policy.EngineSignerSHA256);
+    Exit;
+  end;
+  LockPayload(Root, ApprovedDigest, Locks);
+  try
+    Authenticated := LoadTransitionSignerPolicy(Root);
+    Require(Authenticated.PinnedEngine and (Authenticated.EngineSignerSHA256 = Policy.EngineSignerSHA256),
+      'Running engine policy differs from authenticated staging');
+    Require(FileSHA256(Image) = FileSHA256(Locks[2]), 'Running engine differs from approved content');
+    CheckTransitionEngine(ImagePath, Image, Authenticated);
   finally
     ReleasePayload(Locks);
   end;
@@ -212,7 +252,7 @@ begin
   LockPayload(Directory, ApprovedDigest, Locks);
   try
     Policy := LoadTransitionSignerPolicy(Root);
-    CheckAuthenticode(Root + 'patchs\wapttransition.exe', Locks[2], Policy.EngineSignerSHA256);
+    CheckTransitionEngine(Root + 'patchs\wapttransition.exe', Locks[2], Policy);
     CheckInstallerWithLocks(Root, Locks[1], Policy, Locks);
   except
     ReleasePayload(Locks);
@@ -221,8 +261,14 @@ begin
 end;
 
 procedure ReadInstallerInventoryReference(const Path: UnicodeString; out Version, Reference: string);
+const
+  ReferenceLength = 47;
 var
   Buffer: array of Byte;
+  Text: PWideChar;
+  Offset: PtrUInt;
+  I: DWORD;
+  Marker: UnicodeString;
   Handle, Size, ValueSize: DWORD;
   Value: Pointer;
   FixedInfo: PVSFixedFileInfo;
@@ -244,17 +290,26 @@ begin
     (ValueSize >= 2 * SizeOf(Word)), 'Missing installer PE inventory translation');
   Language := PWord(Value);
   Query := UnicodeString(Format('\StringFileInfo\%.4x%.4x\OriginalFilename', [Language[0], Language[1]]));
-  Require(VerQueryValueW(@Buffer[0], PWideChar(Query), Value, ValueSize) and (ValueSize = 48),
-    'Missing installer PE inventory reference');
-  Reference := UTF8Encode(UnicodeString(PWideChar(Value)));
+  Require(VerQueryValueW(@Buffer[0], PWideChar(Query), Value, ValueSize) and
+    (Value <> nil) and (ValueSize > ReferenceLength), 'Missing installer PE inventory reference');
+  Require(PtrUInt(Value) >= PtrUInt(@Buffer[0]), 'Invalid installer PE inventory reference bounds');
+  Offset := PtrUInt(Value) - PtrUInt(@Buffer[0]);
+  Require((Offset <= Size) and (ValueSize <= (Size - Offset) div SizeOf(WideChar)),
+    'Invalid installer PE inventory reference bounds');
+  Text := PWideChar(Value);
+  Require(Text[ValueSize - 1] = #0, 'Unterminated installer PE inventory reference');
+  for I := ReferenceLength to ValueSize - 2 do
+    Require(Text[I] = ' ', 'Invalid installer PE inventory reference padding');
+  SetString(Marker, Text, ReferenceLength);
+  Reference := UTF8Encode(Marker);
 end;
 
 procedure CheckInventoryCoverage(const Body: RawByteString);
 const
   ExpectedDynamic: array[0..6] of string = (
     'ApplyTransitionConfig: write wapt_server, repo_url and verify_cert in {param:TRANSITION_INI}',
-    'Native publication: create {app}\padit-transition-https.cabundle',
-    'Native publication: create {param:TRANSITION_PACKAGES_DIR}\padit-transition-packages.pem',
+    'Inno transition trust: install {app}\padit-transition-https.cabundle',
+    'Inno transition trust: install {param:TRANSITION_PACKAGES_DIR}\padit-transition-packages.pem',
     'Inno uninstall: resolve uninstall executable and data file under {app} and WAPT_is1 registry metadata',
     'Inno ChangesEnvironment: environment-change notification',
     'Classic only: import public Authenticode root and stop WAPT processes',

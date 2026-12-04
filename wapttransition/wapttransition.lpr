@@ -4,28 +4,13 @@ program wapttransition;
 {$apptype console}
 
 uses
-  SysUtils, Windows, ShellApi, transitionrestore, transitionstate, transitionprecheck, transitionauthenticode, transitionrelay;
+  SysUtils, Windows, transitionstate, transitionprecheck, transitionauthenticode, transitionrelay;
 
 {$R *.res}
 
 const
   ExitUsage = 2;
   MaxExecutablePath = 32768;
-
-procedure ProductUninstallCommand(Finalize: Boolean);
-var
-  Args: PPWideChar;
-  Count: Integer;
-begin
-  Args := CommandLineToArgvW(GetCommandLineW, @Count);
-  if Args = nil then RaiseLastOSError;
-  try
-    if Count <> 3 then raise Exception.Create('Invalid product uninstall command');
-    RunProductUninstall(UnicodeString(Args[2]), Finalize);
-  finally
-    LocalFree(HLOCAL(Args));
-  end;
-end;
 
 function FileVersion: string;
 var
@@ -142,7 +127,8 @@ var
 begin
   Store := TTransitionStore.Create;
   try
-    Store.ResumeClaimedOrchestration(ParamStr(2), 15 * 60 * 1000,
+    if ParamStr(1) = '--finalize-local-transition' then Store.FinalizeTransition(ParamStr(2))
+    else Store.ResumeClaimedOrchestration(ParamStr(2), 15 * 60 * 1000,
       ParamStr(1) = '--rollback-local-transition');
   finally
     Store.Free;
@@ -164,9 +150,6 @@ begin
       PrintHelp
     else if (ParamCount = 1) and (ParamStr(1) = '--version') then
       WriteLn('wapttransition ', FileVersion)
-    else if (ParamCount = 2) and ((ParamStr(1) = '--clean-product-uninstall') or
-      (ParamStr(1) = '--finish-product-uninstall')) then
-      ProductUninstallCommand(ParamStr(1) = '--finish-product-uninstall')
     else if (ParamCount = 5) and (ParamStr(1) = '--verify-isolated-installer') then
     begin
       CheckIsolatedInstallerFiles(UnicodeString(ParamStr(2)), UnicodeString(ParamStr(3)),
@@ -181,7 +164,8 @@ begin
       (ParamStr(1) = '--resume-historical-relay')) then
       HandlePreparationRecovery
     else if (ParamCount = 2) and ((ParamStr(1) = '--resume-local-transition') or
-      (ParamStr(1) = '--rollback-local-transition')) then
+      (ParamStr(1) = '--rollback-local-transition') or
+      (ParamStr(1) = '--finalize-local-transition')) then
       HandleOrchestrationResume
     else if (ParamCount = 2) and ((ParamStr(1) = '--historical-relay') or
       (ParamStr(1) = '--record-authenticated-payload')) then
@@ -198,11 +182,13 @@ begin
   except
     on E: ETransitionLockTimeout do
     begin
+      LogTransitionException(E.Message);
       WriteLn(StdErr, 'wapttransition: ', E.Message);
       ExitCode := 4;
     end;
     on E: Exception do
     begin
+      LogTransitionException(E.Message);
       WriteLn(StdErr, 'wapttransition: ', E.Message);
       ExitCode := 1;
     end;

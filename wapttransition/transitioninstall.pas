@@ -15,7 +15,7 @@ const
   TransitionRestartCode = 3010;
 
 function TransitionSetupArguments(const InstallDir, ConfigPath, PackagesDir, HTTPSCA, PackageCA,
-  ServerURL, RepositoryURL: UnicodeString; const ContentMap: UnicodeString = '';
+  ServerURL, RepositoryURL, LogPath: UnicodeString; const ContentMap: UnicodeString = '';
   const ContentDigest: string = ''): UnicodeString;
 procedure CheckSetupExit(Code: DWORD);
 
@@ -44,7 +44,7 @@ function QueryJob(Job: THandle; InfoClass: Integer; Info: Pointer; Size: DWORD;
   external 'kernel32.dll' name 'QueryInformationJobObject';
 
 function TransitionSetupArguments(const InstallDir, ConfigPath, PackagesDir, HTTPSCA, PackageCA,
-  ServerURL, RepositoryURL: UnicodeString; const ContentMap: UnicodeString;
+  ServerURL, RepositoryURL, LogPath: UnicodeString; const ContentMap: UnicodeString;
   const ContentDigest: string): UnicodeString;
 
 var
@@ -83,7 +83,7 @@ var
 
 begin
   Result := '/TRANSITION=1 /VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /NOCLOSEAPPLICATIONS' +
-    ' /RESTARTEXITCODE=' + UnicodeString(IntToStr(TransitionRestartCode)) +
+    ' /LOG=' + LocalPath(LogPath) + ' /RESTARTEXITCODE=' + UnicodeString(IntToStr(TransitionRestartCode)) +
     ' /DIR=' + LocalPath(InstallDir) + ' /TRANSITION_INI=' + LocalPath(ConfigPath) +
     ' /TRANSITION_PACKAGES_DIR=' + LocalPath(PackagesDir) +
     ' /verify_cert=' + LocalPath(HTTPSCA) + ' /CopyPackagesTrustedCA=' + LocalPath(PackageCA) +

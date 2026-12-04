@@ -609,23 +609,23 @@ var
   Code: DWORD;
 begin
   Arg := TransitionSetupArguments('C:\Program Files\Agent', 'D:\Settings\custom.ini', 'D:\Trust',
-    'D:\Stage\server.pem', 'D:\Stage\packages.pem', 'https://target.example', 'https://repo.example/wapt');
+    'D:\Stage\server.pem', 'D:\Stage\packages.pem', 'https://target.example', 'https://repo.example/wapt', 'D:\Stage\inno.log', '', '');
   Check(Pos('/TRANSITION=1', Arg) > 0, 'Missing transition switch');
-  Check(Pos('/NORESTART /NOCLOSEAPPLICATIONS /RESTARTEXITCODE=3010', Arg) > 0,
+  Check(Pos('/NORESTART /NOCLOSEAPPLICATIONS /LOG="D:\Stage\inno.log" /RESTARTEXITCODE=3010', Arg) > 0,
     'Missing no-restart/no-close switches');
   Check(Pos('/DIR="C:\Program Files\Agent" /TRANSITION_INI="D:\Settings\custom.ini"', Arg) > 0,
     'Historical paths not preserved as distinct quoted arguments');
   Check(Pos('/verify_cert="D:\Stage\server.pem"', Arg) > 0, 'TLS trust argument missing');
   try
     TransitionSetupArguments('C:\Agent', 'C:\custom.ini', 'C:\Trust', '0', 'C:\packages.pem',
-      'https://target.example', 'https://repo.example');
+      'https://target.example', 'https://repo.example', 'D:\Stage\inno.log', '', '');
     raise Exception.Create('TLS validation could be disabled');
   except
     on E: ETransitionInstall do Check(Pos('local path', E.Message) > 0, E.Message);
   end;
   try
     TransitionSetupArguments('C:\Agent', 'C:\custom.ini', 'C:\Trust', 'C:\server.pem', 'C:\packages.pem',
-      'https://target.example', 'http://repo.example');
+      'https://target.example', 'http://repo.example', 'D:\Stage\inno.log', '', '');
     raise Exception.Create('HTTP repository accepted');
   except
     on E: ETransitionInstall do Check(Pos('HTTPS URL', E.Message) > 0, E.Message);
@@ -901,7 +901,7 @@ begin
           Store.Advance(tsCompleted);
           raise Exception.Create('L2 accepted completion without server confirmation');
         except
-          on E: ETransitionState do Check(Pos('confirmation', E.Message) > 0, E.Message);
+          on E: ETransitionState do Check(Pos('activation', E.Message) > 0, E.Message);
         end;
       end;
       if Expected = tsInstalling then
@@ -938,7 +938,7 @@ begin
         Store.Advance(tsCompleted);
         raise Exception.Create('Premature completion accepted');
       except
-        on E: ETransitionState do Check(Pos('confirmation', E.Message) > 0, E.Message);
+        on E: ETransitionState do Check(Pos('activation', E.Message) > 0, E.Message);
       end;
       try
         Store.ConfirmFixture(Service, 'https://fixture.example', 'fixture-id', '1.8.3.7766',
@@ -968,9 +968,7 @@ begin
         StringOfChar('a', 64), StringOfChar('a', 64)), 'Cannot commit fixture confirmation');
       FreeAndNil(Store);
       Store := TTransitionStore.Create(Root + '\transition');
-      Check(Store.ReadState = tsCompleted, 'Fixture confirmation did not persist');
-      Check(Pos('inventory_sha256', ReadText(Store.RootDirectory + 'state.json')) > 0,
-        'Persisted confirmation evidence is missing');
+      Check(Store.ReadState = tsCompleted, 'Fixture activation did not persist');
     end
     else if Expected = tsInstalling then
     begin
@@ -1136,7 +1134,7 @@ begin
   Check(ClassifyLocalResume(tsBackupInProgress, False, False) = lraAbandonBackup, 'Interrupted backup routing');
   Check(ClassifyLocalResume(tsBackupVerified, False, False) = lraInstall, 'BACKUP_VERIFIED routing');
   Check(ClassifyLocalResume(tsInstalling, False, False) = lraRecovery, 'Unproven installer outcome accepted');
-  Check(ClassifyLocalResume(tsVerifying, False, False) = lraAwaitConfirmation, 'VERIFYING routing');
+  Check(ClassifyLocalResume(tsVerifying, False, False) = lraActivate, 'VERIFYING routing');
   Check(ClassifyLocalResume(tsVerifying, False, True) = lraRollback, 'Explicit restore routing');
   Check(ClassifyLocalResume(tsRollingBack, False, False) = lraRollback, 'Interrupted restore routing');
   for State := tsPrecheck to tsRollingBack do
@@ -1302,139 +1300,6 @@ begin
   finally
     if FixtureProcess <> 0 then CloseHandle(FixtureProcess);
     if Handle <> INVALID_HANDLE_VALUE then CloseHandle(Handle);
-    Store.Free;
-  end;
-end;
-
-procedure TestM3AFinalization(const Root, Service: UnicodeString; FailStart: Boolean);
-var
-  Store: TTransitionStore;
-  Data: TJSONObject;
-  Receipt, Intent, Manifest, Nonce, Hashes, ID, Key, DB: UTF8String;
-  Path: UnicodeString;
-  Port: Integer;
-  H: THandle;
-
-  procedure PutProtected(const FileName: UnicodeString; const Value: UTF8String);
-  begin
-    H := OpenStorageFile(FileName, GENERIC_WRITE, 0, CREATE_ALWAYS);
-    Check(H <> INVALID_HANDLE_VALUE, 'Cannot open protected fixture output');
-    try
-      if Value <> '' then Check(FileWrite(H, Value[1], Length(Value)) = Length(Value), 'Cannot write fixture output');
-      Check(FlushFileBuffers(H), 'Cannot flush fixture output');
-    finally
-      CloseHandle(H);
-    end;
-  end;
-
-  procedure ExpectPrecomplete;
-  begin
-    try
-      Store.Advance(tsCompleted);
-      raise Exception.Create('Premature completion was accepted');
-    except
-      on E: ETransitionState do Check(Pos('confirmation', E.Message) > 0, E.Message);
-    end;
-  end;
-
-begin
-  Store := TTransitionStore.Create(Root + '\transition');
-  try
-    SeedPrepared(Store, Root);
-    Check(Store.RunBackup(Service), 'Cannot prepare M3A backup');
-    Check(Store.Advance(tsInstalling) and Store.Advance(tsVerifying), 'Cannot reach fixture VERIFYING');
-    ExpectPrecomplete;
-    Manifest := ReadText(Store.RootDirectory + 'backup\manifest.json');
-    Key := ReadText(Root + '\agent\private\machine.pem');
-    DB := ReadText(Root + '\custom-' + UnicodeString(#$6F22) + '\waptdb.sqlite');
-    Path := Store.RootDirectory + 'staging\remote_confirmation.receipt';
-    Data := TJSONObject(GetJSON(ReadText(Store.RootDirectory + 'state.json')));
-    try
-      ID := LowerCase(Copy(Data.Strings['transition_id'],2,36));
-      Data.Add('enrollment', GetJSON('{"status":"provisional","expires_at":2000000000}'));
-      Data.Add('remote_confirmation', GetJSON('{"status":"pending"}'));
-      WriteText(Store.RootDirectory + 'state.json', Data.FormatJSON);
-    finally
-      Data.Free;
-    end;
-    Nonce := StringOfChar('a', 32);
-    Hashes := '{"host_info":"' + StringOfChar('b', 64) + '","wapt_status":"' + StringOfChar('c', 64) + '"}';
-    Intent := '{"nonce":"' + Nonce + '","inventory_sha256":' + Hashes + '}';
-    PutProtected(Path + '.intent', Intent);
-    PutProtected(Path, '');
-    FreeAndNil(Store);
-    Store := TTransitionStore.Create(Root + '\transition');
-    CheckStorageFile(Path + '.intent');
-    Check(ReadText(Path + '.intent') = Intent, 'Pre-send fixture intent did not survive reopening');
-    Check(not Store.ConsumeFixtureRemoteReceipt, 'Missing receipt was accepted');
-    PutProtected(Path, '{"nonce":');
-    Check(not Store.ConsumeFixtureRemoteReceipt, 'Incomplete receipt was accepted');
-    Receipt := '{"uuid":"fixture-id","transition_id":"' + ID + '","confirmed_at":"2026-11-30T00:00:00Z",'+
-      '"nonce":"' + Nonce + '","inventory_sha256":' + Hashes + '}';
-    PutProtected(Path, StringReplace(Receipt, 'fixture-id', 'different-id', []));
-    try
-      Store.ConsumeFixtureRemoteReceipt;
-      raise Exception.Create('Incoherent receipt was accepted');
-    except
-      on E: ETransitionState do Check(Pos('identity differs', E.Message) > 0, E.Message);
-    end;
-    Check(Store.ReadState = tsVerifying, 'Invalid receipt advanced state');
-    PutProtected(Path, Receipt);
-    FreeAndNil(Store);
-    Store := TTransitionStore.Create(Root + '\transition');
-    PutProtected(Path, StringReplace(Receipt, '2026-11-30T00:00:00Z', '2026-02-30T00:00:00Z', []));
-    try
-      Store.ConsumeFixtureRemoteReceipt;
-      raise Exception.Create('Invalid calendar date was accepted');
-    except
-      on E: ETransitionState do Check(Pos('Invalid signed inventory', E.Message) > 0, E.Message);
-    end;
-    if FailStart then
-      PutProtected(Path, StringReplace(Receipt, '2026-11-30T00:00:00Z', '2026-11-30T00:00:00.123Z', []))
-    else PutProtected(Path, Receipt);
-    Check(Store.ConsumeFixtureRemoteReceipt, 'Valid receipt was not recovered');
-    FreeAndNil(Store);
-    Store := TTransitionStore.Create(Root + '\transition');
-    Check(Store.ReadState = tsVerifying, 'Persisted confirmation could not be reopened');
-    ExpectPrecomplete;
-    try
-      Store.Advance(tsRollingBack);
-      raise Exception.Create('Inconsistent transition to ROLLING_BACK allowed');
-    except
-      on E: ETransitionState do Check(Pos('pending or verified', E.Message) > 0, E.Message);
-    end;
-    try
-      Store.RunRollback(nil, nil, Service);
-      raise Exception.Create('Inconsistent restoration allowed');
-    except
-      on E: ETransitionState do Check(Pos('pending or verified', E.Message) > 0, E.Message);
-    end;
-    Check(TryStrToInt(ParamStr(4), Port) and (Port > 0) and (Port <= 65535), 'Invalid fixture port');
-    WriteText(ExtractFileDir(Root) + '\busy-queue', '1');
-    PutProtected(Store.RootDirectory + 'staging\fixture-task', 'simulated relay');
-    if FailStart then
-    begin
-      try
-        Store.FinishFixtureActivation(Service + '_missing', Port);
-        raise Exception.Create('Missing service activation accepted');
-      except
-        on E: ETransitionBackup do Check(Pos('service is unavailable', E.Message) > 0, E.Message);
-      end;
-      Check(Store.ReadState = tsVerifying, 'Failed activation advanced state');
-      Check(FileExists(Store.RootDirectory + 'staging\fixture-task'), 'Failed activation removed simulated task');
-    end
-    else
-    begin
-      Check(Store.FinishFixtureActivation(Service, Port), 'Fixture activation failed');
-      Check(Store.ReadState = tsCompleted, 'Activation did not complete');
-      Check(Windows.DeleteFileW(PWideChar(Store.RootDirectory + 'staging\fixture-task')), 'Cannot simulate terminal task cleanup');
-      Check(BackupServiceState(Service) = SERVICE_RUNNING, 'Completed fixture service stopped');
-    end;
-    Check(ReadText(Store.RootDirectory + 'backup\manifest.json') = Manifest, 'Backup manifest changed');
-    Check(ReadText(Root + '\agent\private\machine.pem') = Key, 'Fixture identity changed');
-    Check(ReadText(Root + '\custom-' + UnicodeString(#$6F22) + '\waptdb.sqlite') = DB, 'Fixture SQLite changed');
-  finally
-    if FileExists(ExtractFileDir(Root) + '\busy-queue') then Windows.DeleteFileW(PWideChar(ExtractFileDir(Root) + '\busy-queue'));
     Store.Free;
   end;
 end;
@@ -1754,7 +1619,7 @@ begin
   end;
 end;
 
-procedure TestSitePackagesTree(const Root: UnicodeString; UnicodeCoverage: Boolean = False);
+procedure TestSitePackagesTree(const Root: UnicodeString; UnicodeCoverage: Boolean = False; UnsealedOnly: Boolean = False);
 const
   Attempt = '{E866DE23-DD77-4738-A217-248016DD04C1}';
   StageName = '{F866DE23-DD77-4738-A217-248016DD04C1}';
@@ -1763,7 +1628,6 @@ var
   Plan, Backup, Inventory, DirEntry, FileEntry, Effect, Candidates: TJSONObject;
   Entries, Effects, Files, Hashes: TJSONArray;
   Agent, Target, PrivateRoot, Incoming, Retained, ProofDir, Foreign, Destination, Stage, First, Second: UnicodeString;
-  Captured: TJSONArray;
   Digest: string;
   Excluded: TBackupPaths;
 begin
@@ -1828,21 +1692,53 @@ begin
     if UnicodeCoverage then Hashes.Add(BytesSHA256('different candidate'));
     Effect.Add('sha256', Hashes);
     Effect.Add('directories', TJSONArray.Create);
+    if UnsealedOnly then
+    begin
+      Effect.Add('routes', TJSONArray.Create);
+      Effect.Arrays['routes'].Add('1');
+      Hashes := TJSONArray.Create;
+      Hashes.Add(BytesSHA256('candidate'));
+      Candidates.Add(UTF8Encode(Target + First), Hashes);
+      Plan.Add('replacement_sha256', TJSONObject.Create);
+      Plan.Add('historical_uninstall', TJSONArray.Create);
+      Plan.Add('new_directories', TJSONArray.Create);
+      Plan.Add('installed_candidates', TJSONArray.Create);
+      Plan.Arrays['installed_candidates'].Add(UTF8Encode(Target + First));
+      Plan.Add('inventory_body_sha256', BytesSHA256(Inventory.AsJSON));
+      Digest := BytesSHA256(Plan.AsJSON);
+      RequireInstallPublicationCoverage(Plan, Backup, Inventory.AsJSON, Digest, Attempt, ProofDir,
+        '', '', '');
+      Plan.Arrays['installed_candidates'].Add(UTF8Encode(Destination));
+      try
+        RequireInstallPublicationCoverage(Plan, Backup, Inventory.AsJSON, BytesSHA256(Plan.AsJSON),
+          Attempt, ProofDir, '', '', '');
+        Check(False, 'Expected missing route refusal');
+      except
+        on E: ETransitionBackup do Check(Pos('No authenticated publication route', E.Message) > 0, E.Message);
+      end;
+      Plan.Arrays['installed_candidates'].Delete(1);
+      VerifyUnsealedSitePackagesRollback(Plan, Backup, Digest, Attempt, ProofDir);
+      ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, True);
+      Check(ReadText(Incoming + First) = 'candidate', 'Unsealed incoming file was changed');
+      Check(ReadText(Target + '\old.pyd') = 'historical', 'Historical tree was changed');
+      WriteText(Target + '\foreign.pyd', 'foreign');
+      try
+        VerifyUnsealedSitePackagesRollback(Plan, Backup, Digest, Attempt, ProofDir);
+        Check(False, 'Expected historical coverage refusal');
+      except
+        on E: ETransitionBackup do Check(Pos('coverage', E.Message) > 0, E.Message);
+      end;
+      Check(ReadText(Target + '\foreign.pyd') = 'foreign', 'Foreign file was changed');
+      Exit;
+    end;
     SetLength(Excluded, 1);
     if UnicodeCoverage then
     begin
       Excluded[0] := Root + '\cache';
       SealSitePackagesTree(Plan, Backup, Inventory, Digest, Attempt, ProofDir, Excluded);
       ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, False);
-      Captured := TJSONArray.Create;
-      try
-        ReconcileSitePackagesTree(Plan, Digest, Attempt, ProofDir, False, Captured);
-        Check((Captured.Count = 3) and (ReadText(Target + First) = 'candidate') and
-          (ReadText(Target + Second) = 'different candidate'), 'Unicode tree entries collided');
-        WriteLn('PASS U+6F22 and U+5B57 remained distinct; tree SHA256 verified after rename');
-      finally
-        Captured.Free;
-      end;
+      Check((ReadText(Target + First) = 'candidate') and
+        (ReadText(Target + Second) = 'different candidate'), 'Unicode tree entries collided');
       Exit;
     end;
     Excluded[0] := Target + '\custom';
@@ -1901,7 +1797,6 @@ var
   ObservedWin32, Attr: DWORD;
   I: Integer;
   RoundTrip: TJSONObject;
-  Captured: TJSONArray;
   ParentFound, ChildFound: Boolean;
   First, Second: UnicodeString;
 
@@ -2164,30 +2059,21 @@ begin
     ReconcileInnoDirectories(Plan, PlanDigest, Attempt, ProofDir, False);
     Step('publish and replay staged file', Stage);
     WriteText(Stage, 'fixture bytes');
+    WriteText(Existing, 'fixture bytes');
     ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False);
     ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False);
     Check(ReadText(Candidate) = 'fixture bytes', 'Routed file was not published from the private slot');
     if VerifyPublications then
     begin
-      Step('capture final attributed files under the approved map', Candidate);
-      Captured := TJSONArray.Create;
+      WriteText(Existing, 'changed replacement');
       try
-        WriteText(Existing, 'fixture bytes');
-        ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False, Captured);
-        Check((Captured.Count = 1) and (UTF8Decode(Captured.Objects[0].Strings['path']) = Candidate),
-          'Durable inventory contains an unexpected route');
-        WriteText(Existing, 'changed replacement');
-        try
-          ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False, Captured);
-          Check(False, 'Changed replacement reached durable inventory');
-        except
-          on E: ETransitionBackup do
-            if Pos('replacement differs from inventory', E.Message) = 0 then raise;
-        end;
-        WriteText(Existing, 'historical');
-      finally
-        Captured.Free;
+        ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, False);
+        Check(False, 'Changed replacement reached local verification');
+      except
+        on E: ETransitionBackup do
+          if Pos('replacement differs from inventory', E.Message) = 0 then raise;
       end;
+      WriteText(Existing, 'historical');
     end;
     ReconcileInnoFiles(Plan, Raw, PlanDigest, Attempt, ProofDir, True);
     Step('reject nonempty directory', Nested);
@@ -2285,95 +2171,36 @@ end;
 
 
 
-procedure TestProductUninstallInventory(const Root: UnicodeString);
-const
-  TransitionID = '{8DBCABF8-45AF-408F-B7E7-3B576987B6AC}';
-  Attempt = '{E866DE23-DD77-4738-A217-248016DD04C1}';
+procedure TestTrustRollback(const Root: UnicodeString);
 var
-  Store, ProofDir, Agent, Target, Absent, SourcePath, Foreign, InventoryPath: UnicodeString;
-  Digest, PlanDigest: string;
   Plan, Candidates: TJSONObject;
-  Hashes, Entries: TJSONArray;
-  Diagnostics: TStringList;
-  Source: THandle;
-  InventoryBytes: UTF8String;
-  ByteIndex: Integer;
-
-  procedure Publish(const Path: UnicodeString);
-  begin
-    PrepareRestorePublication(Plan, PlanDigest, Attempt, Digest, ProofDir, Path, Source);
-    PublishPreparedRestoreFile(Plan, PlanDigest, Attempt, Digest, ProofDir, Path);
-    RecordUninstallFile(Plan, PlanDigest, Attempt, Digest, ProofDir, Path, Entries);
-  end;
-
+  Digests: TJSONArray;
+  HTTPSCA, PackageCA: UnicodeString;
 begin
-  SecureDirectory(Root);
-  Store := Root + '\product';
-  ProofDir := Root + '\proof';
-  Agent := Root + '\custom-' + UnicodeString(#$6F22);
-  SecureDirectory(Store);
-  SecureDirectory(ProofDir);
-  SecureDirectory(Agent);
-  Target := Agent + '\published.dll';
-  Absent := Agent + '\removed-by-update.dll';
-  Foreign := Agent + '\foreign.dll';
-  SourcePath := Root + '\source';
-  WriteText(SourcePath, 'published');
-  Digest := BytesSHA256('published');
-  Source := CreateFileW(PWideChar(SourcePath), GENERIC_READ, FILE_SHARE_READ, nil, OPEN_EXISTING, 0, 0);
-  if Source = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  Check(ForceDirectories(Root), 'Cannot create trust fixture directory');
+  HTTPSCA := Root + '\padit-transition-https.cabundle';
+  PackageCA := Root + '\padit-transition-packages.pem';
   Plan := TJSONObject.Create;
-  Entries := TJSONArray.Create;
-  Diagnostics := TStringList.Create;
   try
-    Plan.Add('transition_id', TransitionID);
-    Plan.Add('install_dir', UTF8Encode(Agent));
-    Plan.Add('installer_sha256', BytesSHA256('fixture installer'));
     Candidates := TJSONObject.Create;
     Plan.Add('candidate_sha256', Candidates);
-    Hashes := TJSONArray.Create;
-    Hashes.Add(Digest);
-    Candidates.Add(UTF8Encode(Target), Hashes);
-    Candidates.Add(UTF8Encode(Absent), Hashes.Clone);
-    PlanDigest := BytesSHA256(Plan.AsJSON);
-    Publish(Target);
-    Publish(Absent);
+    Digests := TJSONArray.Create;
+    Candidates.Add(UTF8Encode(HTTPSCA), Digests);
+    Digests.Add(BytesSHA256('new trust'));
+    WriteText(HTTPSCA, 'unexpected trust');
+    WriteText(PackageCA, 'replacement covered by backup');
     try
-      CleanUninstallInventory(Store, Agent, Diagnostics);
-      Check(False, 'Missing inventory was accepted');
+      RollbackInnoTrustFiles(Plan, HTTPSCA, PackageCA);
+      Check(False, 'Unexpected new trust bytes were removed');
     except
       on E: ETransitionBackup do
-        if Pos('missing or inaccessible', E.Message) = 0 then raise;
+        if Pos('Unexpected content', E.Message) = 0 then raise;
     end;
-    PersistUninstallInventory(Store, Agent, '', Entries);
-    Check(MoveFileExW(PWideChar(ProofDir), PWideChar(Root + '\offline-transition-proof'), 0),
-      'Could not isolate transition proofs');
-    Check(DeleteFileW(PWideChar(Absent)), 'Could not simulate removal by classic update');
-    WriteText(Foreign, 'foreign');
-    Check(CleanUninstallInventory(Store, Agent, Diagnostics), 'Product uninstall failed: ' + Diagnostics.Text);
-    Check(not FileExists(Target) and (ReadText(Foreign) = 'foreign'), 'Product uninstall touched foreign data');
-    Check(CleanUninstallInventory(Store, Agent, Diagnostics), 'Product uninstall resume failed');
-    WriteText(Target, 'replacement');
-    Check(not CleanUninstallInventory(Store, Agent, Diagnostics), 'Substitute was accepted');
-    Check(ReadText(Target) = 'replacement', 'Product uninstall touched replacement');
-    InventoryPath := Store + '\' + UnicodeString(BytesSHA256(UTF8Encode(UnicodeLowerCase(Agent)))) + '.json';
-    InventoryBytes := ReadText(InventoryPath);
-    ByteIndex := Pos('published.dll', InventoryBytes);
-    Check(ByteIndex > 0, 'Fixture inventory has no published path');
-    InventoryBytes[ByteIndex] := 'x';
-    WriteText(InventoryPath, InventoryBytes);
-    try
-      CleanUninstallInventory(Store, Agent, Diagnostics);
-      Check(False, 'Altered inventory was accepted');
-    except
-      on E: ETransitionBackup do
-        if Pos('digest mismatch', E.Message) = 0 then raise;
-    end;
-    Check(ReadText(Foreign) = 'foreign', 'Altered inventory touched foreign data');
+    WriteText(HTTPSCA, 'new trust');
+    RollbackInnoTrustFiles(Plan, HTTPSCA, PackageCA);
+    RollbackInnoTrustFiles(Plan, HTTPSCA, PackageCA);
+    Check(not FileExists(HTTPSCA) and FileExists(PackageCA), 'Trust rollback removed the wrong file');
   finally
-    CloseHandle(Source);
-    Diagnostics.Free;
-    Entries.Free;
     Plan.Free;
   end;
 end;
@@ -2393,12 +2220,13 @@ begin
       Root := UnicodeString(ParamStr(2));
       Service := UnicodeString(ParamStr(3));
       if Mode = 'n6c2d3-publication' then TestPublication(Root, Service)
-      else if Mode = 'n6c2d5b-inventory' then TestProductUninstallInventory(Root)
+      else if Mode = 'inno-trust-rollback' then TestTrustRollback(Root)
       else if Mode = 'n6c2d5-uninstall' then TestInnoUninstallSlot(Root)
       else if Mode = 'n6c2d4d-paths' then TestInnoContentRoutes(Root, True)
       else if Mode = 'n6c2d4b-routes' then TestInnoContentRoutes(Root)
       else if Mode = 'n6c2d6a-plan' then TestInnoContentRoutes(Root, True, True)
       else if Mode = 'n6c2d6a-unicode' then TestSitePackagesTree(Root, True)
+      else if Mode = 'n6c4b-unsealed' then TestSitePackagesTree(Root, False, True)
       else if Mode = 'n6c2d4-tree' then TestSitePackagesTree(Root)
       else if Mode = 'n6c2d-plan' then TestLocalRestorePlan(Root)
 {$IFDEF N6C3B_FIXTURE}
@@ -2416,7 +2244,6 @@ begin
       else if Mode = 'n6c3b-publications' then TestInnoContentRoutes(Root, False, False, True)
       else if Mode = 'n6c3b-route-contract' then TestOrchestratorRouteContract
       else if Mode = 'setup-arguments' then TestSetupArguments
-      else if (Mode = 'm3a-ok') or (Mode = 'm3a-start-fail') then TestM3AFinalization(Root, Service, Mode = 'm3a-start-fail')
       else if Mode = 'l4-guards' then TestL4Guards
       else if Mode = 'l3-routing' then TestL3Routing
       else if (Mode = 'l3-backup-interrupted') or (Mode = 'l3-pending') or

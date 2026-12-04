@@ -1,4 +1,4 @@
-﻿unit uwaptconsole;
+unit uwaptconsole;
 
 {$mode objfpc}{$H+}
 {$modeswitch ADVANCEDRECORDS}
@@ -317,6 +317,7 @@ type
     CBIncludeSubOU: TCheckBox;
     CBInverseSelect: TCheckBox;
     cbNeedUpgrade: TCheckBox;
+    cbMigrated: TCheckBox;
     cbReachable: TCheckBox;
     cbSearchAll: TCheckBox;
     cbSearchDMI: TCheckBox;
@@ -4437,6 +4438,9 @@ begin
 
     if cbNeedUpgrade.Checked then
       urlParams.AsArray.Add('need_upgrade=1');
+
+    if cbMigrated.Checked then
+      urlParams.AsArray.Add('migrated=1');
 
     if (cbGroups.Text<>rsFilterAll) and (cbGroups.Text<>'*') and (cbGroups.Text<>'') then
       urlParams.AsArray.Add(UTF8Decode(Format('groups=%s',[EncodeURIComponent(cbGroups.Text)])));

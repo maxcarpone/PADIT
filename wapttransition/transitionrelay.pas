@@ -784,7 +784,7 @@ begin
     try
       Scheduler := TWindowsRelayScheduler.Create;
       try
-        ProgramManagedRelay(Scheduler, ProtectedRoot, TransitionID, not Resume and WaptExitIsActive, Resume);
+        ProgramManagedRelay(Scheduler, ProtectedRoot, TransitionID, True, Resume);
       finally
         Scheduler.Free;
       end;

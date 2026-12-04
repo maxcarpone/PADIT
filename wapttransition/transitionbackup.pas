@@ -90,9 +90,9 @@ function RawAttributes(const Path: UnicodeString): DWORD;
 begin
   Result := GetFileAttributesW(PWideChar(Path));
   if Result = INVALID_FILE_ATTRIBUTES then
-    raise ETransitionBackup.Create('Backup source is missing or inaccessible');
-  Require((Result and FILE_ATTRIBUTE_REPARSE_POINT) = 0, 'Reparse point in backup source');
-  Require((Result and FILE_ATTRIBUTE_ENCRYPTED) = 0, 'EFS backup source is unsupported');
+    RaiseNTFSError(Path, 'read backup source attributes');
+  Require((Result and FILE_ATTRIBUTE_REPARSE_POINT) = 0, 'Check backup source: reparse point at ' + UTF8Encode(Path));
+  Require((Result and FILE_ATTRIBUTE_ENCRYPTED) = 0, 'Check backup source: unsupported EFS at ' + UTF8Encode(Path));
 end;
 
 function FileOpenForCopy(const Path: UnicodeString; Directory: Boolean): THandle;
@@ -105,7 +105,7 @@ begin
   Result := CreateFileW(PWideChar(Path), Access, FILE_SHARE_READ, nil,
     OPEN_EXISTING, Flags, 0);
   if Result = INVALID_HANDLE_VALUE then
-    raise ETransitionBackup.Create('Backup source is inaccessible or still open for writing');
+    RaiseNTFSError(Path, 'Backup source is inaccessible or still open for writing');
 end;
 
 function SDDL(Handle: THandle): UTF8String;
@@ -116,12 +116,12 @@ var
 begin
   Needed := 0;
   GetKernelObjectSecurity(Handle, SourceSecurity, nil, 0, @Needed);
-  Require(Needed > 0, 'Cannot read backup source NTFS security');
+  if Needed = 0 then RaiseNTFSError(NTFSHandlePath(Handle), 'size NTFS security descriptor');
   SetLength(Descriptor, Needed);
-  Require(GetKernelObjectSecurity(Handle, SourceSecurity, @Descriptor[0], Length(Descriptor), @Needed),
-    'Cannot read backup source NTFS security');
-  Require(SecurityToSDDL(@Descriptor[0], 1, SourceSecurity, Text, nil),
-    'Cannot encode backup source NTFS security');
+  if not GetKernelObjectSecurity(Handle, SourceSecurity, @Descriptor[0], Length(Descriptor), @Needed) then
+    RaiseNTFSError(NTFSHandlePath(Handle), 'read NTFS security descriptor');
+  if not SecurityToSDDL(@Descriptor[0], 1, SourceSecurity, Text, nil) then
+    RaiseNTFSError(NTFSHandlePath(Handle), 'encode NTFS security descriptor');
   try
     Result := UTF8Encode(UnicodeString(Text));
   finally
@@ -139,12 +139,12 @@ begin
   begin
     Code := GetLastError;
     if Code = ERROR_HANDLE_EOF then Exit;
-    raise ETransitionBackup.Create('Cannot verify NTFS streams of backup source');
+    RaiseNTFSError(NTFSHandlePath(Handle), 'enumerate NTFS streams');
   end;
   NameLength := PDWORD(@Data[4])^;
-  Require((PDWORD(@Data[0])^ = 0) and (NameLength = 14) and
-    CompareMem(@Data[24], PWideChar(UnicodeString('::$DATA')), NameLength),
-    'Alternate NTFS data streams are unsupported');
+  if (PDWORD(@Data[0])^ <> 0) or (NameLength <> 14) or
+     not CompareMem(@Data[24], PWideChar(UnicodeString('::$DATA')), NameLength) then
+    RejectNTFS(NTFSHandlePath(Handle), 'check NTFS streams', 'unexpected alternate data stream');
 end;
 
 function FileClock(const Value: TFileTime): QWord;
@@ -161,12 +161,12 @@ var
   Digest: string;
   Total: QWord;
 begin
-  Require(Info.nNumberOfLinks = 1, 'NTFS hard links in backup source are unsupported');
+  if Info.nNumberOfLinks <> 1 then RejectNTFS(NTFSHandlePath(Source), 'check backup source', 'multiple hard links');
   CheckStreams(Source);
   Digest := FileSHA256(Source);
   Require(SetFilePointer(Source, 0, nil, FILE_BEGIN) = 0, 'Cannot rewind backup source');
   Destination := OpenStorageFile(Path, GENERIC_READ or GENERIC_WRITE, 0, CREATE_NEW);
-  Require(Destination <> INVALID_HANDLE_VALUE, 'Cannot create protected backup file');
+  if Destination = INVALID_HANDLE_VALUE then RaiseNTFSError(Path, 'create protected backup file');
   try
     Total := 0;
     repeat
@@ -178,7 +178,7 @@ begin
     until False;
     Require(Total = ((QWord(Info.nFileSizeHigh) shl 32) or Info.nFileSizeLow),
       'Backup source size changed while copying');
-    Require(FlushFileBuffers(Destination), 'Cannot flush backup file');
+    if not FlushFileBuffers(Destination) then RaiseNTFSError(Path, 'flush backup file');
     Require(FileSHA256(Destination) = Digest, 'Backup copy SHA256 differs from source');
     Entry.Add('size', Total);
     Entry.Add('sha256', Digest);
@@ -217,7 +217,7 @@ begin
       Require(GetFileInformationByHandle(SourceHandle, FileInfo) and
         ((FileInfo.dwFileAttributes and (FILE_ATTRIBUTE_REPARSE_POINT or FILE_ATTRIBUTE_ENCRYPTED)) = 0) and
         (((FileInfo.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) = Directory),
-        'Backup source changed or is unsafe');
+        'Check backup source identity: unexpected attributes at ' + UTF8Encode(Source));
       Entry := TJSONObject.Create;
       FEntries.Add(Entry);
       Entry.Add('source', UTF8Encode(Source));
@@ -235,8 +235,8 @@ begin
     begin
       if FEntries = nil then
       begin
-        Require(GetFileAttributesExW(PWideChar(Source), GetFileExInfoStandard, @SizeInfo),
-          'Cannot determine backup source size');
+        if not GetFileAttributesExW(PWideChar(Source), GetFileExInfoStandard, @SizeInfo) then
+          RaiseNTFSError(Source, 'determine backup source size');
         Inc(FBytes, (QWord(SizeInfo.nFileSizeHigh) shl 32) or SizeInfo.nFileSizeLow);
         Inc(FBytes, 8192); // allocation and manifest overhead
       end;
@@ -248,7 +248,7 @@ begin
     begin
       Code := GetLastError;
       if Code = ERROR_FILE_NOT_FOUND then Exit;
-      raise ETransitionBackup.Create('Cannot enumerate backup source directory');
+      RaiseNTFSError(Source, 'enumerate backup source directory');
     end;
     try
       repeat
@@ -348,7 +348,7 @@ function ProtectedStream(const Path: UnicodeString; Access, Disposition: DWORD;
   out Handle: THandle): THandleStream;
 begin
   Handle := OpenStorageFile(Path, Access, FILE_SHARE_READ, Disposition);
-  Require(Handle <> INVALID_HANDLE_VALUE, 'Cannot open protected backup data');
+  if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(Path, 'open protected backup data');
   try
     Result := THandleStream.Create(Handle);
   except

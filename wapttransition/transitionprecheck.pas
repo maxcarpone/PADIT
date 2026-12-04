@@ -57,8 +57,8 @@ function InspectLocalAgent(const InstallDir, ConfigPath, WorkingDir,
 // preparation task exits, and obtain a fresh database check with no exemption.
 function FileSizeRequired(const Path: UnicodeString; const Diagnostic: string): QWord;
 function WaptExitIsActive: Boolean;
-procedure RequireRollbackProcessesIdle;
-procedure RequireProductUninstallProcessesIdle;
+procedure StopInstallationTray(const InstallDir: UnicodeString);
+procedure RequireRollbackProcessesIdle(const InstallDir: UnicodeString);
 procedure WaitForOperationalWapt(const Service: UnicodeString; Port: Integer);
 procedure RequireWaptIdle(Port: Integer; ServiceState: DWORD);
 function RunLocalPrecheck(Store: TTransitionStore; const PackageDir: UnicodeString;
@@ -417,6 +417,21 @@ begin
   end;
 end;
 
+function ParseHistoricalSnapshot(const Snapshot: UTF8String): TJSONObject;
+var
+  PreviousCodePage: TSystemCodePage;
+begin
+  // Python escapes Unicode; the FPC scanner concatenates these escapes into
+  // an ordinary AnsiString. Keep that conversion UTF-8 for this parse only.
+  PreviousCodePage := DefaultSystemCodePage;
+  SetMultiByteConversionCodePage(CP_UTF8);
+  try
+    Result := ParseObject(Snapshot, 'Invalid historical WAPT snapshot');
+  finally
+    SetMultiByteConversionCodePage(PreviousCodePage);
+  end;
+end;
+
 function RequiredString(Data: TJSONObject; const Name: string): UTF8String;
 var
   Value: TJSONData;
@@ -447,7 +462,7 @@ begin
     (Result > 0) and (IntToStr(Result) = Value.AsJSON), 'Invalid historical snapshot identifier: ' + Name);
 end;
 
-procedure CheckCommandLineAgent(PreparationPID: Integer; ForRollback: Boolean = False; AfterStop: Boolean = False); forward;
+procedure CheckCommandLineAgent(PreparationPID: Integer; ForRollback: Boolean = False; AfterStop: Boolean = False; CheckTray: Boolean = True); forward;
 
 function HistoricalCommunityVersion(const AgentPath, RegisteredEdition: UnicodeString): UTF8String;
 var
@@ -470,7 +485,7 @@ function InspectLocalAgent(const InstallDir, ConfigPath, WorkingDir,
   const Snapshot: UTF8String; const RegisteredEdition: UnicodeString): TLocalMetadata;
 const
   PayloadFiles: array[0..4] of UnicodeString = ('waptagent.exe', 'waptagent.sha256',
-    'patchs\waptdeploy.exe', 'certificates\https.pem', 'certificates\packages.pem');
+    'patchs\wapttransition.exe', 'certificates\https.pem', 'certificates\packages.pem');
 var
   Ini: TMemIniFile;
   Config: TStringList;
@@ -501,7 +516,7 @@ begin
   Manifest := ParseObject(ReadDocument(Package + 'transition.json'), 'Invalid transition manifest');
   try
     Require((Manifest.Find('schema_version', jtNumber) <> nil) and
-      (Manifest.Find('schema_version').AsJSON = '1'), 'Unsupported transition manifest schema');
+      ((Manifest.Find('schema_version').AsJSON = '1') or (Manifest.Find('schema_version').AsJSON = '2')), 'Unsupported transition manifest schema');
     Source := NormalURL(Manifest.Get('source_server_url', ''));
     Target := NormalURL(Manifest.Get('target_server_url', ''));
     Require((Source <> Target) and (Pos('https://', Target) = 1),
@@ -509,7 +524,8 @@ begin
     PayloadSize := 0;
     for Child in PayloadFiles do
     begin
-      InstallSize := FileSizeRequired(Package + Child, 'Missing transition payload file');
+      InstallSize := FileSizeRequired(Package + Child,
+        'Missing transition payload file: ' + UTF8Encode(Package + Child));
       Require(InstallSize > 0, 'Empty transition payload file');
       Inc(PayloadSize, InstallSize);
     end;
@@ -550,10 +566,9 @@ begin
     Config.Free;
   end;
   FileSizeRequired(DbPath, 'Missing WAPT SQLite database');
-  Historical := ParseObject(Snapshot, 'Invalid historical WAPT snapshot');
+  Historical := ParseHistoricalSnapshot(Snapshot);
   try
-    Require((Historical.Count = 9) and
-      (Historical.Find('schema_version', jtNumber) <> nil) and
+    Require((Historical.Find('schema_version', jtNumber) <> nil) and
       (Historical.Find('schema_version').AsJSON = '1'), 'Unsupported historical snapshot format');
     Require(UnicodeSameText(UTF8Decode(RequiredString(Historical, 'config_path')), ConfigPath) and
       UnicodeSameText(UTF8Decode(RequiredString(Historical, 'database_path')), DbPath),
@@ -631,7 +646,7 @@ begin
   Result.TargetVersion := TargetVersion;
 end;
 
-procedure CheckCommandLineAgent(PreparationPID: Integer; ForRollback, AfterStop: Boolean);
+procedure CheckCommandLineAgent(PreparationPID: Integer; ForRollback, AfterStop: Boolean; CheckTray: Boolean = True);
 var
   Snapshot: THandle;
   Entry: TProcessEntry;
@@ -650,7 +665,7 @@ begin
         Require((Name <> 'waptpython.exe') and (Name <> 'waptservice.exe') and (Name <> 'waptexit.exe'),
           'A historical WAPT process remains active after service shutdown');
       if ForRollback then
-        Require((Name <> 'waptpython.exe') and (Name <> 'wapttray.exe') and
+        Require((Name <> 'waptpython.exe') and (not CheckTray or (Name <> 'wapttray.exe')) and
           (Name <> 'waptself.exe') and (Name <> 'waptmessage.exe') and (Name <> 'waptconsole.exe'),
           'A PADIT or WAPT process remains active after service shutdown');
     until not Process32Next(Snapshot, Entry);
@@ -681,14 +696,67 @@ begin
   end;
 end;
 
-procedure RequireRollbackProcessesIdle;
+function QueryTrayImage(Process: THandle; Flags: DWORD; Path: PWideChar; var Size: DWORD): BOOL; stdcall;
+  external 'kernel32.dll' name 'QueryFullProcessImageNameW';
+
+procedure CheckInstallationTray(const InstallDir: UnicodeString; Stop: Boolean);
+const
+  QueryLimited = $1000;
+var
+  Snapshot, Process: THandle;
+  Entry: TProcessEntry;
+  Image, Expected: UnicodeString;
+  Size, Access: DWORD;
 begin
-  CheckCommandLineAgent(0, True);
+  Expected := IncludeTrailingPathDelimiter(InstallDir) + 'wapttray.exe';
+  Access := QueryLimited or SYNCHRONIZE;
+  if Stop then Access := Access or PROCESS_TERMINATE;
+  Snapshot := CreateToolhelp32Snapshot($00000002, 0);
+  if Snapshot = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  try
+    Entry.Size := SizeOf(Entry);
+    if not Process32First(Snapshot, Entry) then RaiseLastOSError;
+    repeat
+      if not UnicodeSameText(UnicodeString(PWideChar(@Entry.ExeFile[0])), 'wapttray.exe') then Continue;
+      Process := OpenProcess(Access, False, Entry.ProcessId);
+      if (Process = 0) and (GetLastError = ERROR_INVALID_PARAMETER) then Continue;
+      Require(Process <> 0, 'Cannot inspect tray process');
+      try
+        if WaitForSingleObject(Process, 0) = WAIT_OBJECT_0 then Continue;
+        SetLength(Image, 32768);
+        Size := Length(Image);
+        if not QueryTrayImage(Process, 0, PWideChar(Image), Size) then
+        begin
+          if WaitForSingleObject(Process, 0) = WAIT_OBJECT_0 then Continue;
+          raise ELocalPrecheck.Create('Cannot identify tray process image');
+        end;
+        SetLength(Image, Size);
+        if not UnicodeSameText(ExpandFileName(Image), Expected) then Continue;
+        Require(Stop, 'The installation tray is still running');
+        if not TerminateProcess(Process, 0) then
+          Require(WaitForSingleObject(Process, 0) = WAIT_OBJECT_0, 'Cannot stop the installation tray');
+        Require(WaitForSingleObject(Process, 5000) = WAIT_OBJECT_0,
+          'The installation tray did not stop');
+      finally
+        CloseHandle(Process);
+      end;
+    until not Process32Next(Snapshot, Entry);
+    if GetLastError <> ERROR_NO_MORE_FILES then RaiseLastOSError;
+  finally
+    CloseHandle(Snapshot);
+  end;
 end;
 
-procedure RequireProductUninstallProcessesIdle;
+procedure StopInstallationTray(const InstallDir: UnicodeString);
 begin
-  CheckCommandLineAgent(0, True, True);
+  CheckInstallationTray(InstallDir, True);
+  CheckInstallationTray(InstallDir, False);
+end;
+
+procedure RequireRollbackProcessesIdle(const InstallDir: UnicodeString);
+begin
+  CheckCommandLineAgent(0, True, False, False);
+  CheckInstallationTray(InstallDir, False);
 end;
 
 procedure WaitForOperationalWapt(const Service: UnicodeString; Port: Integer);
@@ -729,6 +797,11 @@ begin
   repeat
     Require(GetTickCount64 < Deadline, 'Timed out waiting for historical WAPT tasks');
     Result := Service.State;
+    if Result in [SERVICE_START_PENDING, SERVICE_STOP_PENDING] then
+    begin
+      Sleep(250);
+      Continue;
+    end;
     Require(Result in [SERVICE_RUNNING, SERVICE_STOPPED], 'Historical WAPT service is not stable');
     if Result = SERVICE_STOPPED then Exit;
     try
@@ -765,7 +838,7 @@ begin
     if Service = 0 then RaiseLastOSError;
     try
       if not QueryServiceProcessStatus(Service, 0, @Status, SizeOf(Status), @Needed) then RaiseLastOSError;
-      Require(Status.Basic.dwCurrentState in [SERVICE_RUNNING, SERVICE_STOPPED],
+      Require(Status.Basic.dwCurrentState in [SERVICE_RUNNING, SERVICE_STOPPED, SERVICE_START_PENDING, SERVICE_STOP_PENDING],
         'Historical WAPT service is not stable');
       Result := Status.PID;
     finally
@@ -784,10 +857,7 @@ begin
   Producer := OpenProducer(PID, Created, Image, True);
   if Producer = 0 then Exit;
   try
-    if PID = ServicePID then
-      Require(TaskID > 0, 'Historical service producer lacks a bound preparation task')
-    else
-      WaitForProducer(Producer, Timeout);
+    if PID <> ServicePID then WaitForProducer(Producer, Timeout);
   finally
     CloseHandle(Producer);
   end;
@@ -816,7 +886,7 @@ begin
   Require((Timeout > 0) and (Timeout <> INFINITE), 'Historical WAPT wait must be bounded');
   Deadline := GetTickCount64 + Timeout;
   Require(not WaptExitIsActive, 'Historical waptexit is still active');
-  Data := ParseObject(Snapshot, 'Invalid protected historical snapshot');
+  Data := ParseHistoricalSnapshot(Snapshot);
   try
     PID := OptionalIdentifier(Data, 'preparation_pid');
     TaskID := OptionalIdentifier(Data, 'preparation_task_id');
@@ -1027,7 +1097,7 @@ begin
   else
   begin
     Require(ServiceStatus('WAPTService') = SERVICE_STOPPED, 'WAPTService must remain stopped before local verification');
-    RequireRollbackProcessesIdle;
+    RequireRollbackProcessesIdle(UTF8Decode(Metadata.InstallDir));
   end;
   Require(AgentVersion(IncludeTrailingPathDelimiter(UTF8Decode(Metadata.InstallDir)) + 'wapt-get.exe',
     Community) = Metadata.TargetVersion, 'Unexpected installed PADIT version');
@@ -1065,7 +1135,7 @@ begin
   try
     Deployable := Manifest.Find('deployable', jtBoolean);
     Require((Manifest.Find('schema_version', jtNumber) <> nil) and (Deployable <> nil) and
-      not Deployable.AsBoolean, 'Unsupported or deployable transition manifest');
+      Deployable.AsBoolean, 'Unsupported transition manifest');
     if (ApprovedDigest <> '') or (Manifest.Find('schema_version').AsJSON = '2') then CheckStagedPayload(PackagePath, ApprovedDigest)
     else Require((Manifest.Count = 9) and (Manifest.Find('schema_version').AsJSON = '1'),
       'Unsupported transition manifest version');
@@ -1131,7 +1201,7 @@ begin
   Require(Engine <> INVALID_HANDLE_VALUE, 'Cannot lock transition executable for verification');
   try
     try
-      CheckAuthenticode(EnginePath, Engine, Policy.EngineSignerSHA256);
+      CheckStagedRunningEngine(PackageDir, EnginePath, Engine, Policy, ApprovedDigest);
     except
       on E: ESecurityPrecheck do raise ESecurityPrecheck.Create('Transition executable: ' + E.Message);
     end;

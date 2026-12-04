@@ -508,73 +508,6 @@ def register_host():
         return make_response_from_exception(e)
 
 
-@app.route('/transition/enroll', methods=['POST'])
-@require_wapt_db
-def enroll_transition():
-    from waptserver.transition import enrollment_trace
-    try:
-        if not app.conf['allow_unauthenticated_registration']:
-            raise ValueError('Transition enrollment requires the RC1 registration policy')
-        if request.content_length is None or not 0 < request.content_length <= 65536:
-            raise ValueError('Invalid transition enrollment size')
-        raw_data = request.data
-        data = ujson.loads(raw_data)
-        if not isinstance(data, dict) or set(data) != set(('uuid', 'host_info', 'host_certificate', 'transition')):
-            raise ValueError('Invalid transition enrollment request')
-        if (not isinstance(data['uuid'], basestring) or
-                not re.match(r'\A[a-zA-Z0-9_.{}-]{1,255}\Z', data['uuid']) or
-                data['uuid'] in ('.', '..')):
-            raise ValueError('Invalid transition host UUID')
-        host_info = data['host_info']
-        if (not isinstance(host_info, dict) or set(host_info) != set(('computer_fqdn',)) or
-                not isinstance(host_info['computer_fqdn'], basestring) or
-                not 0 < len(host_info['computer_fqdn']) <= 255):
-            raise ValueError('Invalid transition host name')
-        if not isinstance(data['host_certificate'], basestring) or not data['host_certificate']:
-            raise ValueError('Missing transition host certificate')
-        signature = request.headers.get('X-Signature', '').decode('base64')
-        trace = enrollment_trace(data.pop('transition'))
-        data['last_seen_on'] = datetime2isodate()
-        result = update_host_data(data, app.conf, enrollment=trace, signed_request=(raw_data, signature))
-        return make_response(result=result, msg='enroll_transition')
-    except Exception as e:
-        logger.warning('Transition enrollment rejected (%s)', type(e).__name__)
-        return make_response(success=False, error_code='transition_enrollment_rejected')
-
-
-@app.route('/transition/status', methods=['POST'])
-@require_wapt_db
-def read_transition_status():
-    # Signed, challenge-bound lookup. It performs no writes.
-    from waptserver.model import _transition_identity_rows
-    from waptserver.transition import advisory_key, transition_status, verify_proof
-    try:
-        if request.content_length is None or not 0 < request.content_length <= 4096:
-            raise ValueError('Invalid transition status request size')
-        raw_data = request.data
-        data = ujson.loads(raw_data)
-        if not isinstance(data, dict) or set(data) != set(('uuid', 'transition_id', 'challenge')):
-            raise ValueError('Invalid transition status request')
-        if (not isinstance(data['uuid'], basestring) or
-                not re.match(r'\A[a-zA-Z0-9_.{}-]{1,255}\Z', data['uuid']) or
-                data['uuid'] in ('.', '..') or not isinstance(data['challenge'], basestring) or
-                not re.match(r'\A[a-f0-9]{32}\Z', data['challenge'])):
-            raise ValueError('Invalid transition status identity or challenge')
-        signature = request.headers.get('X-Signature', '').decode('base64')
-        with wapt_db.atomic():
-            wapt_db.execute_sql('SELECT pg_advisory_xact_lock(%s)', (advisory_key(data['uuid']),))
-            candidates = _transition_identity_rows(data['uuid'])
-            if len(candidates) != 1 or not candidates[0].host_certificate:
-                raise ValueError('No unique enrolled identity for transition status')
-            host = candidates[0]
-            verify_proof(SSLCertificate(crt_string=host.host_certificate), data['uuid'], (raw_data, signature))
-            return make_response(result=transition_status(host.padit_transition, data['uuid'],
-                data['transition_id'], data['challenge']), msg='transition_status')
-    except Exception as e:
-        logger.warning('Transition status rejected (%s)', type(e).__name__)
-        return make_response(success=False, error_code='transition_status_rejected')
-
-
 @app.route('/update_host',methods=['HEAD','POST'])
 @require_wapt_db
 def update_host():
@@ -603,11 +536,6 @@ def update_host():
         if not data:
             raise Exception('register_host: No data supplied')
 
-        from waptserver.transition import transition_nonce
-        confirmation_nonce = transition_nonce(data)
-        if confirmation_nonce is not None and app.conf['allow_unsigned_status_data']:
-            raise ValueError('Transition confirmation requires signed inventory policy')
-
         uuid = data['uuid']
         if not uuid:
             raise Exception('register_host: No uuid supplied')
@@ -627,14 +555,6 @@ def update_host():
         if not signature and not app.conf['allow_unsigned_status_data']:
             raise Exception('register_host: Missing signature')
         signer = request.headers.get('X-Signer', None)
-
-        if confirmation_nonce is not None:
-            # The protected certificate is selected and checked after acquiring the UUID lock.
-            data.pop('host_certificate', None)
-            data['last_seen_on'] = datetime2isodate()
-            result = update_host_data(data, app.conf, confirmation_nonce=confirmation_nonce,
-                                      signed_request=(raw_data, signature))
-            return make_response(result=result, msg='update_host', request_time=time.time() - starttime)
 
         # check if data is for the registered host
         existing_host = Hosts.select(Hosts.uuid, Hosts.host_certificate, Hosts.computer_fqdn).where(Hosts.uuid == uuid).first()
@@ -669,7 +589,7 @@ def update_host():
             del data['host_certificate']
 
         data['last_seen_on'] = datetime2isodate()
-        db_data = update_host_data(data, app.conf, signed_request=(raw_data, signature))
+        db_data = update_host_data(data, app.conf, signed_request=(raw_data, signature), record_migration=True)
 
         result = db_data
         message = 'update_host'
@@ -1956,6 +1876,13 @@ def build_fields_list(model, columns):
     for fname in columns:
         if fname in model._meta.fields:
             result.append(model._meta.fields[fname])
+        elif fname == 'transition_status':
+            result.append(SQL("CASE WHEN padit_transition->>'state' = 'confirmed' "
+                "AND padit_transition->>'target_server_uuid' = %s THEN 'Migré' "
+                "WHEN padit_transition->>'state' = 'provisional' THEN 'En cours' "
+                "WHEN padit_transition->>'state' = 'confirmed' AND "
+                "padit_transition->>'target_server_uuid' IS NULL THEN 'Historique' "
+                "ELSE 'Natif' END", (get_server_uuid(),)).alias('transition_status'))
         elif fname == 'depends':
             # subquery with result aggregation.
             result.append(HostGroups.select(fn.STRING_AGG(HostGroups.group_name,',')).where(
@@ -2138,6 +2065,9 @@ def get_hosts():
                 query = and_query(Hosts.host_status.in_(['ERROR', 'TO-UPGRADE']))
             if 'reachable' in request.args and (request.args['reachable'] == '1'):
                 query = and_query(Hosts.reachable == 'OK')
+            if request.args.get('migrated') == '1':
+                query = and_query(SQL("padit_transition->>'state' = 'confirmed' "
+                    "AND padit_transition->>'target_server_uuid' = %s", (get_server_uuid(),)))
 
             limit = int(request.args.get('limit', 1000))
 

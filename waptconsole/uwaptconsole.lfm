@@ -3170,7 +3170,7 @@ object VisWaptGUI: TVisWaptGUI
               Text = 'Status'
               Width = 49
               PropertyName = 'host_status'
-            end          
+            end
             item
               MaxWidth = 400
               Options = [coAllowClick, coEnabled, coParentBidiMode, coParentColor, coResizable, coShowDropMark, coVisible, coFixed, coAllowFocus]
@@ -3395,6 +3395,12 @@ object VisWaptGUI: TVisWaptGUI
               Position = 28
               Text = 'Repositories'
               PropertyName = 'repositories'
+            end
+            item
+              Position = 29
+              Text = 'Transition'
+              Width = 90
+              PropertyName = 'transition_status'
             end>
           Header.DefaultHeight = 18
           Header.Height = 18
@@ -3785,20 +3791,11 @@ object VisWaptGUI: TVisWaptGUI
           Left = 780
           Height = 82
           Top = 0
-          Width = 195
+          Width = 260
           Align = alLeft
-          AutoSize = True
           BevelOuter = bvNone
-          ChildSizing.LeftRightSpacing = 12
-          ChildSizing.TopBottomSpacing = 4
-          ChildSizing.HorizontalSpacing = 6
-          ChildSizing.VerticalSpacing = 2
-          ChildSizing.EnlargeHorizontal = crsHomogenousSpaceResize
-          ChildSizing.EnlargeVertical = crsHomogenousSpaceResize
-          ChildSizing.Layout = cclLeftToRightThenTopToBottom
-          ChildSizing.ControlsPerLine = 2
           ClientHeight = 82
-          ClientWidth = 195
+          ClientWidth = 260
           TabOrder = 2
           object Image2: TImage
             Left = 12
@@ -3973,6 +3970,15 @@ object VisWaptGUI: TVisWaptGUI
             Caption = 'Connected only'
             OnClick = cbNeedUpgradeClick
             TabOrder = 2
+          end
+          object cbMigrated: TCheckBox
+            Left = 178
+            Height = 17
+            Top = 42
+            Width = 75
+            Caption = 'Migrés'
+            OnClick = cbNeedUpgradeClick
+            TabOrder = 4
           end
           object Label22: TLabel
             Left = 12
