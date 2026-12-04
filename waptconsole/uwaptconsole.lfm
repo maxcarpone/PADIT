@@ -3525,13 +3525,13 @@ object VisWaptGUI: TVisWaptGUI
       end
       object PanHostsFilters: TPanel
         Left = 0
-        Height = 100
+        Height = 138
         Top = 45
         Width = 1380
         Align = alTop
         AutoSize = True
         BevelOuter = bvNone
-        ClientHeight = 100
+        ClientHeight = 138
         ClientWidth = 1380
         TabOrder = 2
         object PanFilterGroups: TPanel
@@ -3789,12 +3789,12 @@ object VisWaptGUI: TVisWaptGUI
         end
         object panFilterStatus: TPanel
           Left = 780
-          Height = 100
+          Height = 138
           Top = 0
           Width = 260
           Align = alLeft
           BevelOuter = bvNone
-          ClientHeight = 100
+          ClientHeight = 138
           ClientWidth = 260
           TabOrder = 2
           object Image2: TImage
@@ -3990,14 +3990,32 @@ object VisWaptGUI: TVisWaptGUI
             OnClick = cbNeedUpgradeClick
             TabOrder = 3
           end
-          object cbMigrated: TCheckBox
+          object cbNotMigrated: TCheckBox
             Left = 34
             Height = 17
             Top = 80
             Width = 149
-            Caption = 'Migrés'
+            Caption = 'Non migrés'
             OnClick = cbNeedUpgradeClick
             TabOrder = 4
+          end
+          object cbMigrated: TCheckBox
+            Left = 34
+            Height = 17
+            Top = 99
+            Width = 149
+            Caption = 'Migrés'
+            OnClick = cbNeedUpgradeClick
+            TabOrder = 5
+          end
+          object cbNative: TCheckBox
+            Left = 34
+            Height = 17
+            Top = 118
+            Width = 149
+            Caption = 'Natifs'
+            OnClick = cbNeedUpgradeClick
+            TabOrder = 6
           end
         end
       end

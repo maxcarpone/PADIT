@@ -319,7 +319,9 @@ type
     CBIncludeSubOU: TCheckBox;
     CBInverseSelect: TCheckBox;
     cbNeedUpgrade: TCheckBox;
+    cbNotMigrated: TCheckBox;
     cbMigrated: TCheckBox;
+    cbNative: TCheckBox;
     cbReachable: TCheckBox;
     cbSearchAll: TCheckBox;
     cbSearchDMI: TCheckBox;
@@ -4501,8 +4503,12 @@ begin
     if cbNeedUpgrade.Checked then
       urlParams.AsArray.Add('need_upgrade=1');
 
+    if cbNotMigrated.Checked then
+      urlParams.AsArray.Add('transition_status=not_migrated');
     if cbMigrated.Checked then
-      urlParams.AsArray.Add('migrated=1');
+      urlParams.AsArray.Add('transition_status=migrated');
+    if cbNative.Checked then
+      urlParams.AsArray.Add('transition_status=native');
 
     if (cbGroups.Text<>rsFilterAll) and (cbGroups.Text<>'*') and (cbGroups.Text<>'') then
       urlParams.AsArray.Add(UTF8Decode(Format('groups=%s',[EncodeURIComponent(cbGroups.Text)])));

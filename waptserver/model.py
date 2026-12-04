@@ -1454,9 +1454,10 @@ def update_host_data(data, server_conf=None, signed_request=None, record_migrati
                 target_uuid = server_conf.get('server_uuid')
                 if target_uuid and (trace.get('state') != 'confirmed' or
                         trace.get('transition_id') != migration or trace.get('target_server_uuid') != target_uuid):
-                    updhost.padit_transition = dict(state='confirmed', transition_id=migration,
+                    trace.update(state='confirmed', transition_id=migration,
                         target_server_uuid=target_uuid,
                         confirmed_at=datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'))
+                    updhost.padit_transition = trace
             updhost.save()
             logger.info('Applied data for host %s: %s' % (uuid,list(applied_status_hashes.keys())))
             # returns actual registered fqdn and status hashes so that host can omit to send some data next time if they have not changed

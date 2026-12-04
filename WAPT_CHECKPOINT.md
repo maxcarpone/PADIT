@@ -4843,3 +4843,65 @@ Validation locale : compilation console Win32 PASS dans une copie temporaire. V�
 Corrections validées pour intégration locale sur release/1.8.3 depuis 8abf7d7464ca229bdc95baa462c416fbb8062e1a. Diff W109-157.diff et bundle W109-157-incremental.bundle destinés à Maintenance dans PADIT-transfer. SOGrid et les artefacts compilés sont exclus. Les validations précédentes sont reprises sans nouvelle compilation. Aucun push ni intervention sur les VM de qualification.
 
 Règle d'édition Inno : lire et réécrire waptsetup/common.iss en Windows-1252 explicite, sans BOM. Conserver l'encodage Windows-1252 des autres sources Inno concernées. Éviter les scripts qui lisent ces fichiers comme UTF-8 ou remplacent les caractères invalides. Lors d'une modification qui touche ces sources, préserver les octets et les textes des messages localisés hors du périmètre de la modification.
+
+
+## RC1 — Proposition pour les filtres Non migrés, Migrés et Natifs
+
+Le champ Hosts.server_uuid identifie le serveur de la session Socket.IO et peut changer à chaque reconnexion. La joignabilité, les dates de contact, l'identité machine et le certificat ne permettent pas de distinguer de façon fiable une fiche restaurée d'une installation native. created_on peut servir de contrôle de cohérence mais ne prouve pas l'appartenance au dump. L'absence de marque dans padit_transition est commune aux fiches historiques non migrées et aux agents natifs. Le filtre actuel migrated=1 et le libellé Migré disposent en revanche déjà de la preuve confirmed liée à l'UUID du serveur cible.
+
+Proposition sans migration de schéma : dans le seul scénario de coexistence, utiliser les UUID machines du dump de restauration comme population historique de référence et marquer ces fiches dans le JSON padit_transition existant avec historical_on_server_uuid égal à l'UUID distinct de NewServ. Effectuer ce marquage lors de la mise en service de la cible, avant ses premières inscriptions normales. Sur une cible déjà en service, partir des UUID du dump effectivement utilisé et ne marquer que les fiches correspondantes. Conserver la trace existante lors de ce marquage et lors des mises à jour confirmed afin de ne pas perdre l'origine. Une reprise après sinistre à l'identique conserve les données telles quelles. Sans dump de référence ou liste d'UUID attestée, la distinction historique/natif ne peut pas être garantie par l'état courant seul.
+
+Utiliser côté serveur une classification unique et ordonnée pour l'affichage et les filtres. Migrés si confirmed cible l'UUID actuel. Non migrés si la fiche appartient à la population historique de ce serveur sans confirmation correspondante, y compris si la transition échoue, reste en cours ou portait sur un autre serveur. Natifs pour les autres fiches dans une cible dont la population historique a été marquée. Une réinstallation qui conserve un UUID historique conserve la provenance de cet UUID. Le marquage ne dépend d'aucune donnée de connexion. Il permet de classer une migration en échec sans envoyer de statut d'échec à la cible.
+
+La console présentera verticalement Non migrés, Migrés, Natifs et cumulera les sélections par OU avant la limite des résultats. Aucune sélection équivaut aux trois catégories. Le filtre Connectés garde sa clause et son fonctionnement actuels. Conserver la compatibilité avec migrated=1 pour les consoles existantes. Vérifier les fiches restaurées hors ligne, reconnectées, en échec et confirmées, les fiches natives et les confirmations copiées d'un autre serveur. Vérifier aussi les combinaisons de sélection, indépendamment de Connectés.
+
+Proposition soumise à validation avant modification du serveur ou des données. Aucun changement de code pendant cette revue.
+
+
+## RC1 — Classement implémenté et marquage Maintenance
+
+La colonne et le filtre utilisent la même expression SQL. Une confirmation pour le serveur courant donne « Migré », même si la fiche est marquée historique. En l'absence de cette confirmation, le marqueur historique de ce serveur donne « Non migré ». Les autres fiches sont « Natif ». La console transmet les cases cochées séparément. Le serveur applique leur union avant la limite des résultats et conserve migrated=1 pour les consoles précédentes. Aucune case cochée affiche toutes les catégories. Connectés conserve sa condition indépendante.
+
+La confirmation met à jour le JSON padit_transition existant en préservant la provenance. L'inventaire ordinaire ne remplace pas ce champ serveur. Une mise à jour normale via waptupgrade conserve ainsi le classement de la fiche en gardant son UUID. Le moteur, le schéma PostgreSQL, le script de restauration à l'identique et les sources Inno restent inchangés.
+
+### Préparer NewServ après restauration avec coexistence
+
+1. Vérifier que la restauration est complète et relever l'UUID distinct effectif de NewServ dans la section [options] de waptserver.ini. Faire le marquage dans la base restaurée de NewServ après disponibilité du champ padit_transition et avant de laisser des clients écrire sur la cible. Pour une réexécution, effectuer le marquage pendant une fenêtre Maintenance sans écritures WAPT concurrentes.
+2. Constituer une seule fois la liste de référence des fiches du dump restauré. Si la cible n'a encore reçu aucune inscription, exporter les UUID de la base restaurée. Exécuter avec le compte PostgreSQL de Maintenance et les mêmes paramètres de connexion que pour la restauration. Utiliser un dossier protégé adapté à l'installation. La commande refuse d'écraser une liste déjà créée.
+
+```sh
+umask 077
+(
+  set -C
+  psql -X -v ON_ERROR_STOP=1 -d wapt -Atc 'COPY (SELECT uuid FROM hosts ORDER BY uuid) TO STDOUT' \
+    > /chemin/prive/newserv-hosts-restaures.txt
+)
+```
+
+Si NewServ a déjà reçu des inscriptions, constituer la liste depuis la table hosts du dump d'origine dans une restauration isolée ou depuis un relevé attesté de ce dump. Ne pas exporter la table hosts courante dans ce cas. Réutiliser le même fichier pour tous les rejouages sur NewServ.
+
+3. Ouvrir psql sur NewServ avec `psql -X -v ON_ERROR_STOP=1 -v target_uuid='UUID_EFFECTIF_DE_NEWSERV' -d wapt`. Remplacer le chemin de la liste dans la commande copy et exécuter le bloc suivant.
+
+```sql
+BEGIN;
+CREATE TEMP TABLE historical_hosts (uuid text PRIMARY KEY) ON COMMIT DROP;
+\copy historical_hosts (uuid) FROM '/chemin/prive/newserv-hosts-restaures.txt' WITH (FORMAT text)
+UPDATE hosts AS h
+SET padit_transition =
+    CASE WHEN jsonb_typeof(h.padit_transition) = 'object'
+         THEN h.padit_transition ELSE '{}'::jsonb END
+    || jsonb_build_object('historical_on_server_uuid', :'target_uuid'::text)
+FROM historical_hosts AS source
+WHERE h.uuid = source.uuid
+  AND h.padit_transition->>'historical_on_server_uuid' IS DISTINCT FROM :'target_uuid';
+COMMIT;
+```
+
+La commande ne crée aucune fiche et ne touche que les UUID présents dans la liste. Une confirmation existante conserve son état, sa cible et sa date. Avec la même liste et le même UUID cible, les fiches déjà marquées ne sont plus modifiées. Consigner le nombre de fiches traitées avant de rouvrir NewServ aux clients.
+
+Validation ciblée : compilation console Win32 PASS dans une copie temporaire. Vérification statique PASS de l'ordre vertical des cases et des paramètres transmis. Les 16 combinaisons de sélection, avec et sans Connectés, ont passé le contrôle local du SQL généré par Peewee et évalué sur un jeu de données isolé sous SQLite avec extraction JSON adaptée. La syntaxe Python 2.7 et la fusion de la provenance lors d'une confirmation sont vérifiées. La procédure de marquage n'a pas été exécutée sur PostgreSQL. Aucun commit, push ni déploiement.
+
+
+## W109-157B — Intégration locale des filtres RC1
+
+W109-157B validé pour intégration locale sur release/1.8.3 après W109-157. Diff W109-157B-cumulative.diff et bundle W109-157B-incremental.bundle cumulant W109-157 et W109-157B depuis 8abf7d7464ca229bdc95baa462c416fbb8062e1a, dans PADIT-transfer. Les modifications locales SOGrid et les artefacts compilés sont exclus. Les validations acquises sont reprises sans nouvelle exécution. Aucun push, aucune reconstruction ni intervention sur les VM de qualification.

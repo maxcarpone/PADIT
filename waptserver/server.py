@@ -1869,6 +1869,24 @@ def hosts_delete():
 
 
 
+TRANSITION_STATUS_LABELS = {
+    'not_migrated': u'Non migré',
+    'migrated': u'Migré',
+    'native': u'Natif',
+}
+
+
+def host_transition_status():
+    server_uuid = get_server_uuid()
+    return SQL("CASE WHEN padit_transition->>'state' = 'confirmed' "
+               "AND padit_transition->>'target_server_uuid' = %s THEN %s "
+               "WHEN padit_transition->>'historical_on_server_uuid' = %s THEN %s "
+               "ELSE %s END",
+               (server_uuid, TRANSITION_STATUS_LABELS['migrated'],
+                server_uuid, TRANSITION_STATUS_LABELS['not_migrated'],
+                TRANSITION_STATUS_LABELS['native']))
+
+
 def build_fields_list(model, columns):
     """Returns a list of peewee fields
     """
@@ -1877,12 +1895,7 @@ def build_fields_list(model, columns):
         if fname in model._meta.fields:
             result.append(model._meta.fields[fname])
         elif fname == 'transition_status':
-            result.append(SQL("CASE WHEN padit_transition->>'state' = 'confirmed' "
-                "AND padit_transition->>'target_server_uuid' = %s THEN 'Migré' "
-                "WHEN padit_transition->>'state' = 'provisional' THEN 'En cours' "
-                "WHEN padit_transition->>'state' = 'confirmed' AND "
-                "padit_transition->>'target_server_uuid' IS NULL THEN 'Historique' "
-                "ELSE 'Natif' END", (get_server_uuid(),)).alias('transition_status'))
+            result.append(host_transition_status().alias('transition_status'))
         elif fname == 'depends':
             # subquery with result aggregation.
             result.append(HostGroups.select(fn.STRING_AGG(HostGroups.group_name,',')).where(
@@ -2065,9 +2078,12 @@ def get_hosts():
                 query = and_query(Hosts.host_status.in_(['ERROR', 'TO-UPGRADE']))
             if 'reachable' in request.args and (request.args['reachable'] == '1'):
                 query = and_query(Hosts.reachable == 'OK')
+            statuses = set(request.args.getlist('transition_status'))
             if request.args.get('migrated') == '1':
-                query = and_query(SQL("padit_transition->>'state' = 'confirmed' "
-                    "AND padit_transition->>'target_server_uuid' = %s", (get_server_uuid(),)))
+                statuses.add('migrated')
+            labels = [label for status, label in TRANSITION_STATUS_LABELS.items() if status in statuses]
+            if labels:
+                query = and_query(host_transition_status().in_(labels))
 
             limit = int(request.args.get('limit', 1000))
 
