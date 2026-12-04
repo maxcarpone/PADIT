@@ -2561,41 +2561,39 @@ const
 var
   URLs: array[0..2] of string;
   OutputDirectory: string;
-  BuildResult, KeyPassword: Variant;
-  Cancelled: Boolean;
+  WaptContext, TargetRepository, SourceURLArg, TargetServerURLArg, TargetRepoURLArg,
+    OutputDirectoryArg, KeyPassword, BuildResult: Variant;
 begin
-  Cancelled := False;
   try
+    WaptContext := DMPython.WAPT;
+    TargetRepository := DMPython.MainWaptRepo;
     URLs[0] := '';
-    URLs[1] := UTF8Encode(VarPythonAsString(DMPython.WAPT.waptserver.server_url));
-    URLs[2] := UTF8Encode(VarPythonAsString(DMPython.MainWaptRepo.repo_url));
+    URLs[1] := UTF8Encode(VarPythonAsString(WaptContext.waptserver.server_url));
+    URLs[2] := UTF8Encode(VarPythonAsString(TargetRepository.repo_url));
     if not InputQuery(DialogTitle,
       ['URL du serveur historique', 'URL du serveur cible', 'URL du dépôt cible'], URLs) then Exit;
     if not SelectDirectory('Dossier export du paquet', '', OutputDirectory) then Exit;
+    SourceURLArg := PyUTF8Decode(Trim(URLs[0]));
+    TargetServerURLArg := PyUTF8Decode(Trim(URLs[1]));
+    TargetRepoURLArg := PyUTF8Decode(Trim(URLs[2]));
+    OutputDirectoryArg := PyUTF8Decode(OutputDirectory);
     KeyPassword := PyUTF8Decode(DMPython.privateKeyPassword);
-    with CurrentVisLoading do
-    begin
-      StopRequired := False;
-      ProgressTitle('Génération du paquet de transition en cours...');
-      Start(100);
-      try
-        BuildResult := DMPython.waptdevutils.build_transition_package_from_repository(
-          wapt := DMPython.WAPT, mainrepo := DMPython.MainWaptRepo,
-          source_server_url := PyUTF8Decode(Trim(URLs[0])),
-          target_server_url := PyUTF8Decode(Trim(URLs[1])),
-          target_repo_url := PyUTF8Decode(Trim(URLs[2])),
-          target_directory := PyUTF8Decode(OutputDirectory), key_password := KeyPassword);
-      finally
-        Cancelled := StopRequired;
-        Finish;
-        StopRequired := False;
-      end;
+
+    ShowLoadWait('Génération du paquet de transition en cours...', 0, 100);
+    try
+      BuildResult := DMPython.waptdevutils.build_transition_package_from_repository(
+        wapt := WaptContext, mainrepo := TargetRepository, source_server_url := SourceURLArg,
+        target_server_url := TargetServerURLArg, target_repo_url := TargetRepoURLArg,
+        target_directory := OutputDirectoryArg, key_password := KeyPassword);
+    finally
+      VisLoading.StopRequired := False;
+      HideLoadWait(False);
     end;
     ShowMessageFmt('Paquet de transition exporté : %s',
       [UTF8Encode(VarPythonAsString(BuildResult.get('localpath')))]);
   except
     on E: Exception do
-      if Cancelled then
+      if (E is EPythonError) and (EPythonError(E).EName = 'EWaptCancelled') then
         ShowMessage('Génération du paquet de transition interrompue.')
       else
         ShowMessageFmt('Génération du paquet de transition impossible : %s', [E.Message]);

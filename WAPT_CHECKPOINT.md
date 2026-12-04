@@ -4921,3 +4921,12 @@ Validation ciblée : quatre tests Python 2.7 PASS hors réseau pour récupérati
 ## W109-163C — Intégration locale
 
 Corrections d'ergonomie et libellés validés pour intégration locale sur release/1.8.3. Les exports W109-163C.diff et W109-163C-incremental.bundle sont destinés à Maintenance dans PADIT-transfer et partent de d406a388d8caf47a1fd8e90267076e067e2778e2. SOGrid et les artefacts compilés sont exclus. Validations acquises reprises sans nouvelle exécution. Aucun push, aucune reconstruction ni intervention sur les VM de qualification.
+
+
+## W109-169A — Pont Pascal/Python, progression et icône de transition
+
+Le build 7782 sur VM107 échouait après le choix du dossier, sur le Bureau comme dans C:\temp. La reproduction Win32 de l'appel exact avec le runtime 7782 a situé EVariantBadVarTypeError dans la conversion des paramètres nommés de Python4Delphi. L'instrumentation temporaire a montré un type Variant invalide pour mainrepo, traité après les expressions Unicode en ligne. Le générateur Python ne démarrait pas. L'action prépare désormais ses sept arguments dans des variables Variant locales avant l'appel. Les chaînes résultent du même décodage UTF-8. Aucune modification de Python4Delphi.
+
+L'action ouvre la fenêtre partagée avec ShowLoadWait, déjà utilisée par le callback Python pour mettre à jour la barre et lire l'état d'Interrompre. La fenêtre est refermée dans le finally. Seule l'exception Python EWaptCancelled donne le message d'interruption. Les autres erreurs gardent leur type et leur message Python, et le pont continue de journaliser le traceback. L'icône du menu reprend le disque jaune de Vérification des mises à jour et affiche deux flèches horizontales blanches opposées.
+
+Vérifications ciblées PASS : compilation Win32 de la console, transfert des sept arguments nommés avec chemin accentué dans une sonde Win32, mise à jour de la fenêtre affichée via le callback réel, clic sur Interrompre, remontée distincte de EWaptCancelled et de ValueError avec traceback. L'icône a été inspectée visuellement et les images existantes de la liste sont conservées. La reprise réelle de la génération sur VM107 reste à qualifier. Le moteur, le protocole et le générateur Python restent inchangés. Diff W109-169A.diff exporté dans PADIT-transfer pour validation avant commit. Aucun commit, push ni déploiement.
