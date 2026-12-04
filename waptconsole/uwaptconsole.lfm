@@ -3190,7 +3190,7 @@ object VisWaptGUI: TVisWaptGUI
             end          
             item
               Options = [coAllowClick, coDraggable, coEnabled, coParentBidiMode, coParentColor, coResizable, coShowDropMark, coVisible, coFixed, coAllowFocus]
-              Position = 3
+              Position = 29
               Tag = 3
               Text = 'WUA'
               Width = 68
@@ -3397,7 +3397,7 @@ object VisWaptGUI: TVisWaptGUI
               PropertyName = 'repositories'
             end
             item
-              Position = 29
+              Position = 3
               Text = 'Transition'
               Width = 90
               PropertyName = 'transition_status'
@@ -3525,13 +3525,13 @@ object VisWaptGUI: TVisWaptGUI
       end
       object PanHostsFilters: TPanel
         Left = 0
-        Height = 82
+        Height = 100
         Top = 45
         Width = 1380
         Align = alTop
         AutoSize = True
         BevelOuter = bvNone
-        ClientHeight = 82
+        ClientHeight = 100
         ClientWidth = 1380
         TabOrder = 2
         object PanFilterGroups: TPanel
@@ -3789,12 +3789,12 @@ object VisWaptGUI: TVisWaptGUI
         end
         object panFilterStatus: TPanel
           Left = 780
-          Height = 82
+          Height = 100
           Top = 0
           Width = 260
           Align = alLeft
           BevelOuter = bvNone
-          ClientHeight = 82
+          ClientHeight = 100
           ClientWidth = 260
           TabOrder = 2
           object Image2: TImage
@@ -3971,15 +3971,6 @@ object VisWaptGUI: TVisWaptGUI
             OnClick = cbNeedUpgradeClick
             TabOrder = 2
           end
-          object cbMigrated: TCheckBox
-            Left = 178
-            Height = 17
-            Top = 42
-            Width = 75
-            Caption = 'Migrés'
-            OnClick = cbNeedUpgradeClick
-            TabOrder = 4
-          end
           object Label22: TLabel
             Left = 12
             Height = 17
@@ -3998,6 +3989,15 @@ object VisWaptGUI: TVisWaptGUI
             Caption = 'Only authorized computers'
             OnClick = cbNeedUpgradeClick
             TabOrder = 3
+          end
+          object cbMigrated: TCheckBox
+            Left = 34
+            Height = 17
+            Top = 80
+            Width = 149
+            Caption = 'Migrés'
+            OnClick = cbNeedUpgradeClick
+            TabOrder = 4
           end
         end
       end
@@ -9619,6 +9619,11 @@ object VisWaptGUI: TVisWaptGUI
       ImageIndex = 2
       OnExecute = ActImportFromFileExecute
     end
+    object ActCreateTransitionPackage: TAction
+      Caption = 'Générer un paquet de transition…'
+      OnExecute = ActCreateTransitionPackageExecute
+      OnUpdate = ActCreateWaptSetupUpdate
+    end
     object ActCreateWaptSetup: TAction
       Category = 'Tools'
       Caption = 'Build PADIT Agent'
@@ -10142,6 +10147,9 @@ object VisWaptGUI: TVisWaptGUI
       end
       object MenuItem49: TMenuItem
         Action = ActCreateWaptSetup
+      end
+      object MenuCreateTransitionPackage: TMenuItem
+        Action = ActCreateTransitionPackage
       end
       object MenuItem79: TMenuItem
         Caption = '-'

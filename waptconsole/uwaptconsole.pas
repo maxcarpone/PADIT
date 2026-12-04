@@ -277,6 +277,8 @@ type
     ActImportFromRepo: TAction;
     ActImportFromFile: TAction;
     ActCreateWaptSetup: TAction;
+    ActCreateTransitionPackage: TAction;
+    MenuCreateTransitionPackage: TMenuItem;
     ActFrench: TAction;
     ActEnglish: TAction;
     ActCleanCache: TAction;
@@ -691,6 +693,7 @@ type
     procedure ActCreateCertificateExecute(Sender: TObject);
     procedure ActCreateCertificateUpdate(Sender: TObject);
     procedure ActCreateWaptSetupExecute(Sender: TObject);
+    procedure ActCreateTransitionPackageExecute(Sender: TObject);
     procedure ActCreateWaptSetupUpdate(Sender: TObject);
     procedure ActDeleteGroupExecute(Sender: TObject);
     procedure ActDeleteGroupUpdate(Sender: TObject);
@@ -1696,6 +1699,7 @@ begin
     {$include ..\waptenterprise\includes\uwaptconsole.formclose.inc};
     {$endif}
 
+    ini.WriteBool(Self.Name, 'TransitionColumnPositioned', True);
     ini.WriteString(self.name,'waptconsole.version',GetApplicationVersion);
     ini.WriteString(self.name,'lastappinifilename',AppIniFilename);
     ini.WriteString(self.name,'lastwaptserveruser',WaptServerUser);
@@ -2549,10 +2553,68 @@ begin
   end;
 end;
 
+procedure TVisWaptGUI.ActCreateTransitionPackageExecute(Sender: TObject);
+const
+  DialogTitle = 'Générer un paquet de transition';
+  CertificateFilter = 'Certificats (*.pem;*.crt;*.cer;*.der)|*.pem;*.crt;*.cer;*.der|Tous les fichiers|*.*';
+var
+  URLs: array[0..2] of string;
+  AgentPath, HTTPSCertificate, PackageCertificate, OutputDirectory: string;
+  BuildResult, KeyPassword: Variant;
+
+  function ChooseFile(const Prompt, FileFilter: string; out Path: string): Boolean;
+  var
+    Picker: TOpenDialog;
+  begin
+    Picker := TOpenDialog.Create(Self);
+    try
+      Picker.Title := Prompt;
+      Picker.Filter := FileFilter;
+      Picker.Options := Picker.Options + [ofFileMustExist];
+      Result := Picker.Execute;
+      if Result then Path := Picker.FileName;
+    finally
+      Picker.Free;
+    end;
+  end;
+
+begin
+  try
+    URLs[0] := '';
+    URLs[1] := UTF8Encode(VarPythonAsString(DMPython.WAPT.waptserver.server_url));
+    URLs[2] := UTF8Encode(VarPythonAsString(DMPython.MainWaptRepo.repo_url));
+    if not InputQuery(DialogTitle,
+      ['URL du serveur historique', 'URL du serveur cible', 'URL du dépôt cible'], URLs) then Exit;
+    if not ChooseFile('Installateur PADIT signé et associé à son inventaire', 'Installateurs (*.exe)|*.exe', AgentPath) then Exit;
+    if not ChooseFile('Certificat HTTPS du serveur cible', CertificateFilter, HTTPSCertificate) then Exit;
+    if not ChooseFile('Certificat de confiance des paquets', CertificateFilter, PackageCertificate) then Exit;
+    if not SelectDirectory('Dossier export du paquet', ExtractFileDir(AgentPath), OutputDirectory) then Exit;
+    KeyPassword := PyUTF8Decode(DMPython.privateKeyPassword);
+    CurrentVisLoading.Start;
+    try
+      BuildResult := DMPython.waptdevutils.build_transition_package(
+        wapt := DMPython.WAPT, mainrepo := DMPython.MainWaptRepo,
+        agent_path := PyUTF8Decode(AgentPath),
+        source_server_url := PyUTF8Decode(Trim(URLs[0])),
+        target_server_url := PyUTF8Decode(Trim(URLs[1])),
+        target_repo_url := PyUTF8Decode(Trim(URLs[2])),
+        https_certificate_path := PyUTF8Decode(HTTPSCertificate),
+        package_certificate_path := PyUTF8Decode(PackageCertificate),
+        target_directory := PyUTF8Decode(OutputDirectory),
+        key_password := KeyPassword, publish := False);
+    finally
+      CurrentVisLoading.Finish;
+    end;
+    ShowMessageFmt('Paquet de transition exporté : %s',
+      [UTF8Encode(VarPythonAsString(BuildResult.get('localpath')))]);
+  except
+    on E: Exception do ShowMessageFmt('Génération du paquet de transition impossible : %s', [E.Message]);
+  end;
+end;
+
 procedure TVisWaptGUI.ActCreateWaptSetupUpdate(Sender: TObject);
 begin
-  ActCreateWaptSetup.Enabled:= dmpython.PersonalCertificateIsCodeSigning and EnableManagementFeatures;
-      //    CertificateIsCodeSigning(WaptPersonalCertificatePath)
+  (Sender as TAction).Enabled := DMPython.PersonalCertificateIsCodeSigning and EnableManagementFeatures;
 end;
 
 procedure TVisWaptGUI.ActAddConflictsExecute(Sender: TObject);
@@ -5178,6 +5240,7 @@ var
   ini:TIniFile;
   WaptAgentCurrentVersion,WaptAgentExpectedVersion,
   WaptConsoleVersion:String;
+  TransitionColumn, HostColumn: TSOGridColumn;
 begin
   {$ifdef ENTERPRISE}
   IsEnterpriseEdition:=True;
@@ -5225,6 +5288,16 @@ begin
       GridHostSoftwares.LoadSettingsFromIni(Appuserinipath);
       ini := TIniFile.Create(Appuserinipath);
       try
+        if not ini.ReadBool(Self.Name, 'TransitionColumnPositioned', False) then
+        begin
+          TransitionColumn := GridHosts.FindColumnByPropertyName('transition_status');
+          HostColumn := GridHosts.FindColumnByPropertyName('computer_fqdn');
+          if (TransitionColumn <> nil) and (HostColumn <> nil) then
+            if TransitionColumn.Position < HostColumn.Position then
+              TransitionColumn.Position := HostColumn.Position - 1
+            else
+              TransitionColumn.Position := HostColumn.Position;
+        end;
         for CB in VarArrayOf([cbAdvancedSearch,cbSearchAll,cbSearchDMI,cbSearchHost,cbSearchPackages,cbSearchSoftwares,cbReachable]) do
           TCheckBox(CB).Checked := ini.ReadBool(self.Name,CB.Name,TCheckBox(CB).Checked);
 

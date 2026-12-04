@@ -4827,3 +4827,19 @@ Reprise du 4 décembre : la compilation du banc natif échouait sur trois appels
 Le premier fichier source introuvable lors du contrôle de la recette complète était ..\libeay32.dll vers {app}. Cette demande provenait du prétraitement d'une copie temporaire contenant les recettes seules. Sans libcrypto-3.dll et libssl-3.dll à la racine attendue par le préprocesseur, wapt.iss sélectionnait le repli OpenSSL 1.x. Le produit 7778 dispose des deux DLL OpenSSL 3. En les recopiant dans la seule arborescence temporaire du contrôle, le prétraitement a sélectionné OpenSSL 3 et la génération complète de l'inventaire a réussi avec les sources produit 7778 existantes. Une construction complète copie le runtime vers le produit avant de lancer Inno. Aucune DLL OpenSSL 1.x à réintroduire. Aucun produit reconstruit.
 
 Intégration cumulative depuis e3086f648408b1f7e68a98a96d1ce5b478545ba8 sur release/1.8.3. Les modifications locales de SOGrid et les artefacts compilés sont exclus. Bundle incrémental W109-149-incremental.bundle destiné à Maintenance dans PADIT-transfer. Le bundle exige ce commit de base. Aucune intervention sur VM103 ou waptworm, aucun push.
+
+
+## VM107 — Corrections ciblées après qualification de PADIT 1.8.3.7779
+
+- Menu Outils : le générateur Python build_transition_package était livré sans action de console. L'entrée « Générer un paquet de transition… » est ajoutée juste sous l'action de génération de l'agent. L'action collecte les URL, l'installateur signé avec son inventaire, les deux certificats et le dossier de destination. Elle utilise la clé de signature de la console et appelle le générateur existant avec publish=False.
+- Grille des machines : Transition occupe la position précédemment assignée à WUA dans la disposition par défaut. Les paramètres utilisateur restent chargés par propriété. Pour une ancienne disposition, seule Transition est replacée juste avant Machine au premier chargement, puis la disposition est sauvegardée avec un indicateur de migration. Les positions relatives des autres colonnes, leurs largeurs et leurs visibilités sont conservées. Migrés est aligné dans le bloc des filtres d'état sur sa propre ligne.
+- Inno : la copie de common.iss du produit 7778 encode Avancé avec l'octet E9 de Windows-1252. En 7779 et dans la source de départ, le texte contient EF BF BD, l'encodage UTF-8 du caractère de remplacement. Les 15 messages touchés, dont les messages allemands atteints par la même conversion, ont été repris à l'identique depuis 7778 et common.iss retrouve l'encodage Windows-1252 historique.
+
+Validation locale : compilation console Win32 PASS dans une copie temporaire. Vérifications statiques PASS sur le raccordement du menu, l'export, le positionnement et le chargement de la disposition. Prétraitement ISCC de PADITSetup et de l'agent PASS, avec 15 messages identiques à 7778 pour chaque recette. Le clic de génération et le rendu sur VM107 restent à valider avec les nouveaux binaires. Architecture du moteur inchangée. Aucun commit, push ni déploiement.
+
+
+## W109-157 — Intégration locale des corrections VM107
+
+Corrections validées pour intégration locale sur release/1.8.3 depuis 8abf7d7464ca229bdc95baa462c416fbb8062e1a. Diff W109-157.diff et bundle W109-157-incremental.bundle destinés à Maintenance dans PADIT-transfer. SOGrid et les artefacts compilés sont exclus. Les validations précédentes sont reprises sans nouvelle compilation. Aucun push ni intervention sur les VM de qualification.
+
+Règle d'édition Inno : lire et réécrire waptsetup/common.iss en Windows-1252 explicite, sans BOM. Conserver l'encodage Windows-1252 des autres sources Inno concernées. Éviter les scripts qui lisent ces fichiers comme UTF-8 ou remplacent les caractères invalides. Lors d'une modification qui touche ces sources, préserver les octets et les textes des messages localisés hors du périmètre de la modification.
