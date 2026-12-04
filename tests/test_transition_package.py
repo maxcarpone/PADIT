@@ -153,6 +153,107 @@ class TransitionPackageTest(unittest.TestCase):
         arguments = dict(self.arguments, **options)
         return waptdevutils.build_transition_package(**arguments)
 
+    def build_from_repository(self, cancel_at=None, missing_inventory=False):
+        import waptutils
+
+        self.inventory['dynamic'] = list(waptdevutils._INVENTORY_DYNAMIC_EFFECTS)
+        self.write('fixture.exe.inventory.json', waptdevutils._inventory_json(self.inventory_envelope))
+        target = self.arguments['target_server_url']
+        self.repo.repo_url = self.arguments['target_repo_url']
+        self.repo.verify_cert = self.arguments['https_certificate_path']
+        self.repo.timeout = 10
+        downloads = []
+        steps = []
+
+        class Session(object):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+            def head(self, url, **kwargs):
+                assert url == target and kwargs['verify']
+                return self
+
+            def close(self):
+                pass
+
+        self.repo.get_requests_session = Session
+        self.console.waptserver = Session()
+        self.console.waptserver.server_url = target
+        self.console.waptserver.verify_cert = self.repo.verify_cert
+        self.console.waptserver.timeout = 10
+        self.console.waptserver.get_requests_session = lambda **kwargs: Session()
+        self.console.authorized_certificates = lambda: [self.cert]
+
+        def progress(show, step, maximum, message):
+            self.assertIsNone(message)
+            self.assertEqual(maximum, 100)
+            steps.append(step)
+            return cancel_at is not None and step >= cancel_at
+
+        def download(url, path, printhook, **kwargs):
+            filename = os.path.basename(path)
+            downloads.append((url, path))
+            self.assertEqual(kwargs['requests_session'].verify, self.repo.verify_cert)
+            if filename.endswith('.json') and missing_inventory:
+                response = waptdevutils.requests.Response()
+                response.status_code = 404
+                raise waptdevutils.requests.HTTPError(response=response)
+            shutil.copyfile(self.agent if filename == 'waptagent.exe' else self.inventory_file, path)
+            printhook(1, 1, 0, url)
+
+        self.console.progress_hook = progress
+        self.addCleanup(setattr, waptutils, 'wget', waptutils.wget)
+        waptutils.wget = download
+        arguments = dict(wapt=self.console, mainrepo=self.repo,
+                         source_server_url=self.arguments['source_server_url'],
+                         target_server_url=target, target_repo_url=self.repo.repo_url,
+                         target_directory=self.output, key_password='key-password-test')
+        return arguments, downloads, steps
+
+    def test_repository_transition_export(self):
+        arguments, downloads, steps = self.build_from_repository()
+        exported = waptdevutils.build_transition_package_from_repository(**arguments)
+        self.assertEqual([url.rsplit('/', 1)[-1] for url, path in downloads],
+                         ['waptagent.exe', 'waptagent.exe.inventory.json'])
+        self.assertEqual(steps, sorted(steps))
+        self.assertEqual(self.console.uploads, [])
+        self.assertTrue(all(not os.path.exists(path) for url, path in downloads))
+        with zipfile.ZipFile(exported['localpath']) as package:
+            self.assertEqual(package.read('agent-inventory.json'),
+                             waptdevutils._inventory_json(self.inventory_envelope))
+            self.assertEqual(package.read('certificates/packages.pem'), self.cert.as_pem())
+
+    def test_repository_cancel_before_export_cleans_files(self):
+        arguments, downloads, steps = self.build_from_repository(cancel_at=99)
+        with self.assertRaises(common.EWaptCancelled):
+            waptdevutils.build_transition_package_from_repository(**arguments)
+        self.assertEqual(steps[-1], 99)
+        self.assertEqual(os.listdir(self.output), [])
+        self.assertTrue(all(not os.path.exists(path) for url, path in downloads))
+
+    def test_repository_missing_inventory_requires_agent_generation(self):
+        arguments, downloads, steps = self.build_from_repository(missing_inventory=True)
+        self.addCleanup(os.environ.__setitem__, 'LOCALAPPDATA', os.environ['LOCALAPPDATA'])
+        os.environ['LOCALAPPDATA'] = self.root
+        with self.assertRaises(ValueError) as error:
+            waptdevutils.build_transition_package_from_repository(**arguments)
+        self.assertIn(u'Générez préalablement un agent PADIT', error.exception.args[0])
+        self.assertEqual(os.listdir(self.output), [])
+        self.assertTrue(all(not os.path.exists(path) for url, path in downloads))
+
+    def test_repository_incompatible_inventory_requires_agent_generation(self):
+        arguments, downloads, steps = self.build_from_repository()
+        self.inventory['dynamic'] = ['legacy publication']
+        self.write('fixture.exe.inventory.json', waptdevutils._inventory_json(self.inventory_envelope))
+        with self.assertRaises(ValueError) as error:
+            waptdevutils.build_transition_package_from_repository(**arguments)
+        self.assertIn(u'Générez préalablement un agent PADIT', error.exception.args[0])
+        self.assertEqual(os.listdir(self.output), [])
+        self.assertTrue(all(not os.path.exists(path) for url, path in downloads))
+
     def test_isolated_installer_policy_and_manifest(self):
         der = 'public DER fixture'
         approved = self.write('approved.der', der)

@@ -589,6 +589,7 @@ end;
 procedure TVisCreateWaptSetup.UploadWaptSetup(SetupFilename: String);
 var
   SORes: ISuperObject;
+  InventoryFilename: String;
 begin
   if FileExistsUTF8(SetupFilename) then
     With CurrentVisLoading do
@@ -598,6 +599,11 @@ begin
       SORes := WAPTServerJsonMultipartFilePost(
         GetWaptServerURL, 'upload_waptsetup', [], 'file', SetupFilename,
         WaptServerUser, WaptServerPassword, @IdHTTPWork,GetWaptServerCertificateFilename);
+      InventoryFilename := SetupFilename + '.inventory.json';
+      if (SORes.S['status'] = 'OK') and FileExistsUTF8(InventoryFilename) then
+        SORes := WAPTServerJsonMultipartFilePost(
+          GetWaptServerURL, 'upload_waptsetup', [], 'file', InventoryFilename,
+          WaptServerUser, WaptServerPassword, @IdHTTPWork,GetWaptServerCertificateFilename);
       Finish;
       if SORes.S['status'] = 'OK' then
         ShowMessage(format(rsWaptSetupUploadSuccess, []))

@@ -47,7 +47,7 @@ resourcestring
 
   rsBuildInProgress = 'Build in progress.';
   rsUploadInProgressTitle = 'Started uploading to PADIT server...';  // TODO more meaningful var name
-  rsWaptSetupUploadSuccess = 'PADIT Agent and upgrade package successfully created and uploaded to the main repository'#13#10'Don''t forget to change the hash of waptagent.exe in your GPO';
+  rsWaptSetupUploadSuccess = 'PADIT Agent and upgrade package successfully created and uploaded to the main repository'#10'Don''t forget to change the hash of waptagent.exe in your GPO';
   rsWaptUploadError = 'Error while uploading PADIT Agent to the repository : %s';
   rsWaptSetupError = 'Error while creating agent : %s';
 

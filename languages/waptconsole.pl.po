@@ -514,8 +514,8 @@ msgstr ""
 
 #: tviscreatewaptsetup.caption
 msgctxt "tviscreatewaptsetup.caption"
-msgid "Create WAPT agent"
-msgstr ""
+msgid "Create PADIT Agent"
+msgstr "Wygeneruj agenta PADIT"
 
 #: tviscreatewaptsetup.cbdualsign.caption
 msgid "Sign waptupgrade with both SHA256 and SHA1"
@@ -2698,8 +2698,8 @@ msgstr ""
 
 #: tviswaptgui.actcreatewaptsetup.caption
 msgctxt "tviswaptgui.actcreatewaptsetup.caption"
-msgid "Build WAPT Agent"
-msgstr ""
+msgid "Build PADIT Agent"
+msgstr "Wygeneruj agenta PADIT"
 
 #: tviswaptgui.actdeletegroup.caption
 msgctxt "tviswaptgui.actdeletegroup.caption"
@@ -8342,9 +8342,11 @@ msgstr ""
 #: uwaptconsoleres.rswaptsetupuploadsuccess
 msgctxt "uwaptconsoleres.rswaptsetupuploadsuccess"
 msgid ""
-"WAPT agent and upgrade package successfully created and uploaded to the main repository\n"
-"Don't forget to change the hash of waptagent.exe in your GPO\n"
+"PADIT Agent and upgrade package successfully created and uploaded to the main repository\n"
+"Don't forget to change the hash of waptagent.exe in your GPO"
 msgstr ""
+"Agent PADIT i pakiet aktualizacji zostały utworzone i przesłane do głównego repozytorium.\n"
+"Zaktualizuj skrót pliku waptagent.exe w zasadach grupy (GPO)."
 
 #: uwaptconsoleres.rswaptupgrade
 msgctxt "uwaptconsoleres.rswaptupgrade"

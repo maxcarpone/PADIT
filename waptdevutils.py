@@ -105,6 +105,16 @@ _INVENTORY_MARKER = 'PI1-'
 _INVENTORY_LIMIT = 4 * 1024 * 1024
 _INVENTORY_CODE_SHA256 = 'dd7f6bffb06697cb9c1902e535fc2ed8ec3b5c369ddf6679282d2b582281768c'
 
+_INVENTORY_DYNAMIC_EFFECTS = [
+    'ApplyTransitionConfig: write wapt_server, repo_url and verify_cert in {param:TRANSITION_INI}',
+    r'Inno transition trust: install {app}\padit-transition-https.cabundle',
+    r'Inno transition trust: install {param:TRANSITION_PACKAGES_DIR}\padit-transition-packages.pem',
+    'Inno uninstall: resolve uninstall executable and data file under {app} and WAPT_is1 registry metadata',
+    'Inno ChangesEnvironment: environment-change notification',
+    'Classic only: import public Authenticode root and stop WAPT processes',
+    'Transition: require silent, no-close, no-restart and SCM stopped',
+]
+
 
 def _inventory_json(data):
     return json.dumps(data, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
@@ -431,15 +441,7 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
             frozen.extend(replacements.get(index, [line]))
         if directory_entries:
             frozen.extend(['[Dirs]'] + directory_entries)
-    return dict(schema_version=3, effects=effects, dynamic=[
-        'ApplyTransitionConfig: write wapt_server, repo_url and verify_cert in {param:TRANSITION_INI}',
-        r'Inno transition trust: install {app}\padit-transition-https.cabundle',
-        r'Inno transition trust: install {param:TRANSITION_PACKAGES_DIR}\padit-transition-packages.pem',
-        'Inno uninstall: resolve uninstall executable and data file under {app} and WAPT_is1 registry metadata',
-        'Inno ChangesEnvironment: environment-change notification',
-        'Classic only: import public Authenticode root and stop WAPT processes',
-        'Transition: require silent, no-close, no-restart and SCM stopped',
-    ])
+    return dict(schema_version=3, effects=effects, dynamic=list(_INVENTORY_DYNAMIC_EFFECTS))
 
 
 def _inventory_paths(agent):
@@ -1037,11 +1039,129 @@ def _verify_isolated_transition_installer(engine, installer, certificate, instal
         raise RuntimeError('Unexpected isolated Authenticode verifier response')
 
 
+def _transition_urls(source_server_url, target_server_url, target_repo_url):
+    from ipaddress import IPv6Address
+    from urlparse import urlsplit
+
+    urls = {}
+    for field, value, schemes in (('source_server_url', source_server_url, 'https?'),
+                                  ('target_server_url', target_server_url, 'https'),
+                                  ('target_repo_url', target_repo_url, 'https')):
+        pattern = (r'\A%s://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\])'
+                   r'(?::([0-9]+))?(?:/[a-zA-Z0-9._~/-]*)?\Z') % schemes
+        match = re.match(pattern, value) if isinstance(value, basestring) else None
+        if not match:
+            raise ValueError('%s must be a valid server URL without credentials, query or fragment' % field)
+        try:
+            url = urlsplit(value)
+            if url.netloc.startswith('['):
+                IPv6Address(ensure_unicode(url.hostname))
+            elif not re.match(r'\A[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?'
+                              r'(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.?\Z', url.hostname):
+                raise ValueError('Invalid host')
+            port = match.group(1)
+            if port is not None and not 0 < int(port) < 65536:
+                raise ValueError('Invalid port')
+        except ValueError:
+            raise ValueError('%s has an invalid host or port' % field)
+        urls[field] = value
+    return urls
+
+
+def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
+        target_server_url, target_repo_url, target_directory, key_password=None):
+    """Export a transition using the signed agent and configured trust of this console."""
+    from waptutils import wget
+
+    urls = _transition_urls(source_server_url, target_server_url, target_repo_url)
+    server = wapt.waptserver
+    if (target_server_url.rstrip('/') != server.server_url.rstrip('/') or
+            target_repo_url.rstrip('/') != mainrepo.repo_url.rstrip('/')):
+        raise ValueError(u'Les URL cibles doivent correspondre au serveur et au dépôt de la console.')
+
+    def progress(step):
+        if wapt.progress_hook and wapt.progress_hook(None, step, 100, None):
+            raise common.EWaptCancelled(u'Génération du paquet de transition interrompue.')
+
+    def trusted_path(verify_cert):
+        if isinstance(verify_cert, basestring) and verify_cert.lower() not in ('', '0', '1', 'true', 'false'):
+            if not os.path.exists(verify_cert):
+                raise ValueError(u'Fichier de confiance HTTPS configuré introuvable : %s' % verify_cert)
+            return verify_cert
+        return requests.certs.where()
+
+    def save_certificates(path, certificates, purpose):
+        if not certificates:
+            raise ValueError(u'Aucun certificat de confiance %s disponible dans la configuration de la console.' % purpose)
+        with open(path, 'wb') as stream:
+            for certificate in certificates:
+                stream.write(certificate.as_pem())
+
+    missing_agent = u'Aucun agent PADIT cible valide. Générez préalablement un agent PADIT depuis la console cible.'
+    progress(1)
+    work = tempfile.mkdtemp(prefix='padit-transition-inputs-')
+    try:
+        agent = os.path.join(work, 'waptagent.exe')
+        inventory, _ = _inventory_paths(agent)
+        repo_trust = trusted_path(mainrepo.verify_cert)
+        server_trust = trusted_path(server.verify_cert)
+        try:
+            with mainrepo.get_requests_session() as session:
+                session.verify = repo_trust
+                def download(path, start, span):
+                    def update(received, total, speed, url):
+                        progress(start + min(span, int(span * received / max(1, total))))
+                    wget(target_repo_url.rstrip('/')+'/'+os.path.basename(path), path,
+                         printhook=update, connect_timeout=mainrepo.timeout, requests_session=session)
+
+                download(agent, 2, 45)
+                try:
+                    download(inventory, 48, 7)
+                except requests.HTTPError as error:
+                    if error.response is None or error.response.status_code != 404:
+                        raise
+                    # Older repositories can use the existing digest-indexed console cache.
+            progress(56)
+            properties = get_file_properties(agent)
+            if not re.match(r'\A1\.8\.3\.[0-9]+\Z', properties.get('FileVersion') or ''):
+                raise ValueError('Invalid PADIT agent version')
+            agent_digest, _ = _verify_transition_executable(agent)
+            raw_inventory = _read_agent_inventory(agent, properties, agent_digest)
+            if json.loads(raw_inventory)['inventory']['dynamic'] != _INVENTORY_DYNAMIC_EFFECTS:
+                raise ValueError('Agent inventory is incompatible with this transition engine')
+        except requests.HTTPError as error:
+            if error.response is None or error.response.status_code != 404:
+                raise
+            raise ValueError(missing_agent)
+        except requests.RequestException:
+            raise
+        except (IOError, ValueError, RuntimeError) as error:
+            raise ValueError(u'%s\n%s' % (missing_agent, ensure_unicode(error)))
+
+        progress(58)
+        # Checking TLS does not require authenticating to the server application.
+        server.get_requests_session(use_ssl_auth=False).head(
+            target_server_url, verify=server_trust, timeout=server.timeout,
+            allow_redirects=False).close()
+        tls = SSLCABundle()
+        for path in sorted(set((repo_trust, server_trust))):
+            tls.add_pems(path)
+        https_certificate = os.path.join(work, 'https.pem')
+        package_certificate = os.path.join(work, 'packages.pem')
+        save_certificates(https_certificate, tls.certificates(), u'HTTPS')
+        save_certificates(package_certificate, wapt.authorized_certificates(), u'des paquets')
+        return build_transition_package(wapt=wapt, mainrepo=mainrepo, agent_path=agent,
+            https_certificate_path=https_certificate, package_certificate_path=package_certificate,
+            target_directory=target_directory, key_password=key_password, progress=progress, **urls)
+    finally:
+        shutil.rmtree(work)
+
+
 def build_transition_package(wapt, mainrepo, agent_path, source_server_url, target_server_url,
         target_repo_url, https_certificate_path, package_certificate_path,
         target_directory=None, key_password=None, sign_digests=None,
         publish=False, wapt_server_user=None, wapt_server_passwd=None,
-        installer_trust='windows', approved_installer_der_path=None):
+        installer_trust='windows', approved_installer_der_path=None, progress=None):
     """Build a signed PADIT transition package for the next Windows boot.
 
     The installer must already exist. The certificate inputs are PEM bundles
@@ -1055,8 +1175,6 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
     """
     import hashlib
     import re
-    from ipaddress import IPv6Address
-    from urlparse import urlsplit
     from zipfile import ZipFile
 
     if publish:
@@ -1090,27 +1208,9 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
     if not wapt.personal_certificate_path or not os.path.isfile(wapt.personal_certificate_path):
         raise ValueError('A personal signing certificate is required')
 
-    for field, value, schemes in (('source_server_url', source_server_url, 'https?'),
-                                  ('target_server_url', target_server_url, 'https'),
-                                  ('target_repo_url', target_repo_url, 'https')):
-        pattern = (r'\A%s://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\])'
-                   r'(?::([0-9]+))?(?:/[a-zA-Z0-9._~/-]*)?\Z') % schemes
-        match = re.match(pattern, value) if isinstance(value, basestring) else None
-        if not match:
-            raise ValueError('%s must be a valid server URL without credentials, query or fragment' % field)
-        try:
-            url = urlsplit(value)
-            if url.netloc.startswith('['):
-                IPv6Address(ensure_unicode(url.hostname))
-            elif not re.match(r'\A[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?'
-                              r'(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.?\Z', url.hostname):
-                raise ValueError('Invalid host')
-            port = match.group(1)
-            if port is not None and not 0 < int(port) < 65536:
-                raise ValueError('Invalid port')
-        except ValueError:
-            raise ValueError('%s has an invalid host or port' % field)
-        transition[field] = value
+    transition.update(_transition_urls(source_server_url, target_server_url, target_repo_url))
+    if progress:
+        progress(62)
 
     engine_path = makepath(wapt.wapt_base_dir, 'wapttransition.exe')
     if not os.path.isfile(engine_path):
@@ -1211,15 +1311,23 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
                                  min_wapt_version='1.8.2', impacted_process='waptconsole,waptself',
                                  description='PADIT transition package - Prepared migration at the next Windows boot')
             entry.sourcespath = sources
+            if progress:
+                progress(72)
             mainrepo.update()
             existing = mainrepo.packages_matching(PackageRequest(entry.package))
             revision = sorted(existing)[-1].version.split('-')[-1] if existing else '0'
             entry.version = '%s-%s' % (agent_version, revision)
             entry.inc_build()
             entry.save_control_to_wapt()
+            if progress:
+                progress(78)
             entry.build_package(target_directory=build_directory)
+            if progress:
+                progress(87)
             entry.sign_package(private_key=key, certificate=certs,
                                private_key_password=key_password, mds=ensure_list(sign_digests))
+            if progress:
+                progress(94)
             packaged_sha256 = hashlib.sha256()
             with ZipFile(entry.localpath) as package:
                 if package.read(_AGENT_INVENTORY) != inventory:
@@ -1240,6 +1348,8 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
             if not result['success']:
                 raise RuntimeError(result['msg'])
             mainrepo.update()
+        if progress:
+            progress(99)
         os.rename(entry.localpath, destination)
         entry.localpath = destination
         entry.sourcespath = None

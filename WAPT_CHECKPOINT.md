@@ -4905,3 +4905,19 @@ Validation ciblée : compilation console Win32 PASS dans une copie temporaire. V
 ## W109-157B — Intégration locale des filtres RC1
 
 W109-157B validé pour intégration locale sur release/1.8.3 après W109-157. Diff W109-157B-cumulative.diff et bundle W109-157B-incremental.bundle cumulant W109-157 et W109-157B depuis 8abf7d7464ca229bdc95baa462c416fbb8062e1a, dans PADIT-transfer. Les modifications locales SOGrid et les artefacts compilés sont exclus. Les validations acquises sont reprises sans nouvelle exécution. Aucun push, aucune reconstruction ni intervention sur les VM de qualification.
+
+
+## W109-163C — Génération de transition depuis le dépôt et ergonomie RC1
+
+La console demande uniquement l'URL historique, la validation des URL cibles du profil courant et le dossier d'export. Elle récupère waptagent.exe et waptagent.exe.inventory.json dans le dépôt configuré. Si le serveur n'a pas encore le fichier associé, le cache local existant reste utilisable uniquement si son inventaire correspond à l'empreinte de l'agent téléchargé. La vérification Authenticode, la référence PE signée et la compatibilité de l'inventaire sont contrôlées avant génération. En l'absence de paire valide, le message invite à générer préalablement un agent PADIT. La génération normale de l'agent publie désormais, quand il existe, son inventaire associé via le même endpoint upload_waptsetup. Le générateur utilise automatiquement wapttransition.exe installé avec la console et les certificats publics configurés pour le serveur, le dépôt et les paquets. En l'absence de CA HTTPS explicite, il utilise le bundle HTTPS standard et vérifie la connexion à la cible.
+
+La barre et le bouton Interrompre sont ceux de la fenêtre « Chargement en cours... » existante. Le message est « Génération du paquet de transition en cours... ». L'interruption est vérifiée pendant le téléchargement et aux limites des phases de préparation, compression, signature et export. Une demande pendant une phase synchrone est prise en compte à son prochain point de progression. Avant l'export, elle laisse le dossier de destination sans paquet et supprime les fichiers temporaires. La fenêtre indique le résultat ou l'erreur. Aucun nouveau composant graphique.
+
+Les trois filtres de transition restent verticaux, à droite des autres filtres d'état. L'action Outils reprend l'icône de génération de l'agent. Le libellé français « Générer un agent PADIT », le titre de la fenêtre et la confirmation finale sont alignés dans les ressources et catalogues de la console, sans changement des noms techniques. Les traductions française, allemande et polonaise sont renseignées. Les catalogues anglais et de référence utilisent la source anglaise.
+
+Validation ciblée : quatre tests Python 2.7 PASS hors réseau pour récupération et signature, interruption avant export, inventaire absent et inventaire incompatible. Les deux tests de message passent après renommage. Contrôle PASS des trois contextes modifiés dans les cinq catalogues et compilation Win32 de la console PASS en copie temporaire. La publication réelle du fichier associé, le clic Interrompre dans la console et la génération complète restent à qualifier sur VM107. Le moteur, le protocole de migration et les sources Inno restent inchangés. Aucun commit, push ni déploiement.
+
+
+## W109-163C — Intégration locale
+
+Corrections d'ergonomie et libellés validés pour intégration locale sur release/1.8.3. Les exports W109-163C.diff et W109-163C-incremental.bundle sont destinés à Maintenance dans PADIT-transfer et partent de d406a388d8caf47a1fd8e90267076e067e2778e2. SOGrid et les artefacts compilés sont exclus. Validations acquises reprises sans nouvelle exécution. Aucun push, aucune reconstruction ni intervention sur les VM de qualification.

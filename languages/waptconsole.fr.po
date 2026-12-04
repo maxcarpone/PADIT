@@ -514,8 +514,8 @@ msgstr "Récupérer le bundle de certificats du serveur"
 
 #: tviscreatewaptsetup.caption
 msgctxt "tviscreatewaptsetup.caption"
-msgid "Create WAPT agent"
-msgstr "Créer un agent WAPT"
+msgid "Create PADIT Agent"
+msgstr "Générer un agent PADIT"
 
 #: tviscreatewaptsetup.cbdualsign.caption
 msgid "Sign waptupgrade with both SHA256 and SHA1"
@@ -2735,8 +2735,8 @@ msgstr "Générer un certificat"
 
 #: tviswaptgui.actcreatewaptsetup.caption
 msgctxt "tviswaptgui.actcreatewaptsetup.caption"
-msgid "Build WAPT Agent"
-msgstr "Générer un agent WAPT"
+msgid "Build PADIT Agent"
+msgstr "Générer un agent PADIT"
 
 #: tviswaptgui.actdeletegroup.caption
 msgctxt "tviswaptgui.actdeletegroup.caption"
@@ -8506,11 +8506,11 @@ msgstr ""
 #: uwaptconsoleres.rswaptsetupuploadsuccess
 msgctxt "uwaptconsoleres.rswaptsetupuploadsuccess"
 msgid ""
-"WAPT agent and upgrade package successfully created and uploaded to the main repository\n"
-"Don't forget to change the hash of waptagent.exe in your GPO\n"
+"PADIT Agent and upgrade package successfully created and uploaded to the main repository\n"
+"Don't forget to change the hash of waptagent.exe in your GPO"
 msgstr ""
-"L'agent WAPT ainsi que le paquet de mise à jour ont bien été créés et chargés dans le dépôt principal\n"
-"N'oubliez pas de changer le hash de waptagent.exe dans votre GPO\n"
+"L'agent PADIT et le paquet de mise à jour ont bien été créés et chargés dans le dépôt principal.\n"
+"Pensez à mettre à jour le hash de waptagent.exe dans votre GPO."
 
 #: uwaptconsoleres.rswaptupgrade
 msgctxt "uwaptconsoleres.rswaptupgrade"

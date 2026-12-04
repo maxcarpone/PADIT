@@ -514,7 +514,7 @@ msgstr ""
 
 #: tviscreatewaptsetup.caption
 msgctxt "tviscreatewaptsetup.caption"
-msgid "Create WAPT agent"
+msgid "Create PADIT Agent"
 msgstr ""
 
 #: tviscreatewaptsetup.cbdualsign.caption
@@ -2698,7 +2698,7 @@ msgstr ""
 
 #: tviswaptgui.actcreatewaptsetup.caption
 msgctxt "tviswaptgui.actcreatewaptsetup.caption"
-msgid "Build WAPT Agent"
+msgid "Build PADIT Agent"
 msgstr ""
 
 #: tviswaptgui.actdeletegroup.caption
@@ -8334,8 +8334,8 @@ msgstr ""
 #: uwaptconsoleres.rswaptsetupuploadsuccess
 msgctxt "uwaptconsoleres.rswaptsetupuploadsuccess"
 msgid ""
-"WAPT agent and upgrade package successfully created and uploaded to the main repository\n"
-"Don't forget to change the hash of waptagent.exe in your GPO\n"
+"PADIT Agent and upgrade package successfully created and uploaded to the main repository\n"
+"Don't forget to change the hash of waptagent.exe in your GPO"
 msgstr ""
 
 #: uwaptconsoleres.rswaptupgrade
