@@ -232,7 +232,7 @@ def collect_historical_snapshot(config_path, install_dir, working_dir,
     has_producer = local_preparation or preparation_row_id is not None
     created, image = _preparation_process() if has_producer else (None, None)
     return json.dumps(dict(schema_version=1, config_path=config_path,
-        database_path=database_path, hostname=hostname, uuid=uuid,
+        install_dir=install_dir, database_path=database_path, hostname=hostname, uuid=uuid,
         registered_uuid=registered_uuid or None, identification_mode=mode,
         preparation_pid=os.getpid() if has_producer else None,
         preparation_task_id=preparation_task_id, preparation_created=created,

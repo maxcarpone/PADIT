@@ -815,7 +815,7 @@ procedure TTransitionStore.CheckRelayInactivity(Data: TJSONObject);
 var
   Snapshot: THandle;
   Path, Runtime, Payload: UnicodeString;
-  Details: TJSONData;
+  Details: TJSONObject;
   Body: UTF8String;
 begin
   Path := FRoot + 'staging\historical.json';
@@ -829,9 +829,9 @@ begin
     try
       Body := ReadDocument(Path);
       VerifyHistoricalPreparationIdle(Body, 15 * 60 * 1000);
-      Details := GetJSON(Body, True);
+      Details := ParseHistoricalSnapshot(Body);
       try
-        Runtime := IncludeTrailingPathDelimiter(UTF8Decode(TJSONObject(Details).Strings['install_dir'])) +
+        Runtime := IncludeTrailingPathDelimiter(UTF8Decode(Details.Strings['install_dir'])) +
           'waptpython.exe';
         CheckLocalPath(Runtime);
         Payload := FRoot + 'staging\payload';

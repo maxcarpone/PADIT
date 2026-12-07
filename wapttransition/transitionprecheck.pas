@@ -5,7 +5,7 @@ unit transitionprecheck;
 
 interface
 
-uses SysUtils, Windows, transitionstate, transitionsecurity;
+uses SysUtils, Windows, fpjson, transitionstate, transitionsecurity;
 
 type
   ELocalPrecheck = class(Exception);
@@ -38,6 +38,7 @@ type
 procedure WaitForPreparationProducer(PID, ServicePID, TaskID: DWORD; Created: QWord;
   const Image: UnicodeString; Timeout: DWORD);
 procedure RequireHistoricalQuiescence(Service: THistoricalService; Timeout: DWORD);
+function ParseHistoricalSnapshot(const Snapshot: UTF8String): TJSONObject;
 procedure VerifyHistoricalPreparationIdle(const Snapshot: UTF8String; Timeout: DWORD);
 function WaitForHistoricalIdle(Service: THistoricalService; Timeout: DWORD): DWORD;
 procedure RestoreHistoricalService(Service: THistoricalService; InitialState: DWORD);
@@ -76,7 +77,7 @@ procedure CheckTransitionSecurity(const PackageDir: UnicodeString;
 
 implementation
 
-uses Classes, IniFiles, fpjson, jsonparser, jsonscanner,
+uses Classes, IniFiles, jsonparser, jsonscanner,
   WinHttp, ShellApi, transitionstorage, transitionbackup, transitionhandoff, transitionbackupwindows;
 
 const
