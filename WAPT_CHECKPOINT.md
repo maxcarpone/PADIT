@@ -4970,3 +4970,34 @@ PASS sous Maintenance sur VM109. Le generateur corrige a telecharge l'agent 7783
 Reste a qualifier l'appel du verificateur depuis la console PADIT dans ses conditions normales d'utilisation, en particulier le niveau d'elevation effectif du processus. Le PASS sous Maintenance a ete obtenu en PowerShell administrateur.
 
 Integration locale W109-176 et W109-180 sur release/1.8.3 depuis ebedc9af1015ca998877c7809c3deab938e9ba42. Exports W109-181.diff et W109-181-incremental.bundle dans PADIT-transfer. SOGrid et les artefacts de qualification sont exclus. Les validations acquises ne sont pas rejouees.
+
+
+## W109-186 - Empreinte du moteur et parite de qualification
+
+Le controle Windows Authenticode du moteur installe fournit son SHA256 et l'empreinte SHA256 DER de son signataire. Les deux valeurs sont comparees a celles de la copie d'assemblage. L'empreinte verifiee figure dans la politique WAPT authentifiee. Le verificateur isole et le certificat WAPT autorise restent utilises aux deux etapes pour l'agent. Le parametre transition_engine_signer_sha256 a ete retire du generateur et son injection a ete retiree du lanceur W109-177 dans PADIT-transfer. Le lanceur appelle le meme point d'entree avec les URL et le depot du profil, le dossier d'export, la confiance HTTPS et les moyens de signature Maintenance. Il utilise un terminal et son callback de mot de passe, sans ouvrir la console ni modifier le profil.
+
+Tests cibles avec Python 7784 : PASS export signe avec profil sans empreinte et verification isolee aux deux etapes, rejet d'une copie moteur differente, et refus avant appel si Authenticode rejette le moteur. Ces tests utilisent des fixtures. La generation reelle avec le lanceur corrige et depuis l'interface reste a qualifier.
+
+Binaires 7784 livres : le manifeste externe console declare asInvoker et uiAccess=true. Le moteur embarque requireAdministrator. Le lancement direct du moteur avec les options de processus du generateur et un jeton non administrateur reproduit Windows 740 avant l'execution de la commande. Une session deja elevee permet l'appel sans elevation supplementaire. Aucun changement de moteur, protocole ou magasins, aucun commit, push ni reconstruction.
+
+
+## W109-188D - Qualification reelle du paquet 7784
+
+PASS sous Maintenance. 0790007d-padit-transition_1.8.3.7784-1.wapt a ete genere, signe, verifie et exporte. SHA256 : 37240CF069A10BA05528149B18E3DCB1B8A91BDF91BDDA887A51D8F0A9828013. Preuves dans C:/Users/Public/Documents/PADIT-transfer/W109-177-export-20261207-110645-134f9922. Qualification non rejouee. Le fichier du paquet est inaccessible en lecture sous Codex.
+
+## W109-189 - Manifeste asInvoker et controles des privileges
+
+Le moteur Win32 declare asInvoker. La verification Authenticode isolee, --help et --version fonctionnent sans elevation. Le point d'entree verifie le groupe Administrateurs actif dans le jeton avec CheckTokenMembership avant tout handler de transition, y compris --verify-preparation. Les refus et les erreurs des commandes en lecture seule restent sur stderr. Les exceptions des handlers privilegies continuent a alimenter transition.log.
+
+Compilation Win32 ciblee PASS. Avec le jeton standard Codex (integrite moyenne), --help et --version PASS, verification Authenticode de l'agent reel 7783 PASS et rejet du SHA256 incorrect PASS. Les dix commandes privilegiees donnent le refus explicite et ExitCode=1, avec stockage absent avant et apres. Le paquet 7784 n'a pas ete relu pour cet essai faute d'acces sous Codex. L'acceptation d'un jeton administrateur eleve et de SYSTEM, le refus avec un jeton administrateur filtre et l'execution des appels via WAPTService et le relais restent a qualifier dans ces contextes.
+
+Diff W109-189.diff et moteur de qualification non signe W109-189-wapttransition-unsigned.exe exportes dans PADIT-transfer. SHA256 du moteur : B07835163EE37E3073D283BE98EA2F5795C99E002A7E7043B1BD24E63BEF89FD. Aucun commit, push ni reconstruction complete.
+
+
+## W109-190 - Qualification des jetons du moteur W109-189
+
+PASS utilisateur standard acquis. PASS administrateur eleve et PASS SYSTEM (SID S-1-5-18) sous Maintenance sur VM109. Le refus avec un jeton administrateur filtre reste a qualifier sur VM107. Les appels reels via WAPTService et le relais restent a qualifier pendant la migration sur VM103.
+
+## W109-191 - Integration locale de W109-187 et W109-189
+
+Integration sur release/1.8.3 depuis aecbf0700df910c54c6d8a58461fcaf05b108c27. Le generateur valide le moteur installe via Authenticode Windows, derive son empreinte et conserve les controles d'integrite et la verification isolee de l'agent. Le moteur asInvoker exige un jeton privilegie uniquement pour les commandes de transition. Exports W109-191.diff et W109-191-incremental.bundle dans PADIT-transfer. SOGrid et les artefacts compiles sont exclus. Aucune validation acquise rejouee, aucun push ni reconstruction.

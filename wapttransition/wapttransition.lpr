@@ -4,7 +4,8 @@ program wapttransition;
 {$apptype console}
 
 uses
-  SysUtils, Windows, transitionstate, transitionprecheck, transitionauthenticode, transitionrelay;
+  JwaWinBase, JwaWinNT, SysUtils, Windows, transitionstate, transitionprecheck,
+  transitionauthenticode, transitionrelay;
 
 {$R *.res}
 
@@ -144,7 +145,27 @@ begin
   WriteLn('Exit codes: 0 success, 1 runtime error, 2 invalid arguments.');
 end;
 
+function HasPrivilegedToken: Boolean;
+var
+  AdminSid: array[0..JwaWinNT.SECURITY_MAX_SID_SIZE - 1] of Byte;
+  Size: DWORD;
+  Member: BOOL;
 begin
+  Size := SizeOf(AdminSid);
+  if not JwaWinBase.CreateWellKnownSid(JwaWinNT.WinBuiltinAdministratorsSid,
+    nil, @AdminSid[0], Size) then RaiseLastOSError;
+  if not JwaWinBase.CheckTokenMembership(0, @AdminSid[0], Member) then
+    RaiseLastOSError;
+  Result := Member;
+end;
+
+var
+  TransitionCommand: procedure;
+  LogOperation: Boolean;
+
+begin
+  TransitionCommand := nil;
+  LogOperation := False;
   try
     if (ParamCount = 1) and (ParamStr(1) = '--help') then
       PrintHelp
@@ -157,19 +178,19 @@ begin
       WriteLn('PASS isolated Authenticode');
     end
     else if (ParamCount = 3) and (ParamStr(1) = '--prepare-authenticated-payload') then
-      HandlePreparation
+      TransitionCommand := @HandlePreparation
     else if (ParamCount = 2) and ((ParamStr(1) = '--verify-preparation') or
       (ParamStr(1) = '--abandon-preparation') or
       (ParamStr(1) = '--program-historical-relay') or
       (ParamStr(1) = '--resume-historical-relay')) then
-      HandlePreparationRecovery
+      TransitionCommand := @HandlePreparationRecovery
     else if (ParamCount = 2) and ((ParamStr(1) = '--resume-local-transition') or
       (ParamStr(1) = '--rollback-local-transition') or
       (ParamStr(1) = '--finalize-local-transition')) then
-      HandleOrchestrationResume
+      TransitionCommand := @HandleOrchestrationResume
     else if (ParamCount = 2) and ((ParamStr(1) = '--historical-relay') or
       (ParamStr(1) = '--record-authenticated-payload')) then
-      HandleStagedPayload
+      TransitionCommand := @HandleStagedPayload
     else
     begin
       if ParamCount = 1 then
@@ -179,16 +200,23 @@ begin
       WriteLn(StdErr, 'Usage: wapttransition.exe --help | --version');
       ExitCode := ExitUsage;
     end;
+    if Assigned(TransitionCommand) then
+    begin
+      if not HasPrivilegedToken then
+        raise Exception.Create(ParamStr(1) + ': an elevated administrator or SYSTEM token is required');
+      LogOperation := True;
+      TransitionCommand;
+    end;
   except
     on E: ETransitionLockTimeout do
     begin
-      LogTransitionException(E.Message);
+      if LogOperation then LogTransitionException(E.Message);
       WriteLn(StdErr, 'wapttransition: ', E.Message);
       ExitCode := 4;
     end;
     on E: Exception do
     begin
-      LogTransitionException(E.Message);
+      if LogOperation then LogTransitionException(E.Message);
       WriteLn(StdErr, 'wapttransition: ', E.Message);
       ExitCode := 1;
     end;

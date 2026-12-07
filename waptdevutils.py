@@ -1043,23 +1043,6 @@ def _verify_isolated_transition_installer(engine, installer, certificate, instal
         raise RuntimeError('Unexpected isolated Authenticode verifier response')
 
 
-def _approved_transition_engine_pin(wapt):
-    option = 'transition_engine_signer_sha256'
-    if not wapt.config.has_option('global', option):
-        raise ValueError('An independently approved Authenticode engine signer pin is required')
-    pin = wapt.config.get('global', option).strip().lower()
-    if not re.match(r'\A[0-9a-f]{64}\Z', pin):
-        raise ValueError('Invalid approved Authenticode engine signer pin')
-    return pin
-
-
-def _check_transition_engine(engine, approved_pin):
-    digest, pin = _verify_transition_executable(engine)
-    if pin != approved_pin:
-        raise RuntimeError('Authenticode engine signer differs from independently approved pin')
-    return digest
-
-
 def _transition_urls(source_server_url, target_server_url, target_repo_url):
     from ipaddress import IPv6Address
     from urlparse import urlsplit
@@ -1132,7 +1115,6 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
     approved_der = PEM_cert_to_DER_cert(configured_signers[0].as_pem())
     installer_pin = hashlib.sha256(approved_der).hexdigest()
     engine = makepath(wapt.wapt_base_dir, 'wapttransition.exe')
-    engine_pin = _approved_transition_engine_pin(wapt)
     work = tempfile.mkdtemp(prefix='padit-transition-inputs-')
     previous_repo_verify = mainrepo.verify_cert
     repo_verify = effective_verification(previous_repo_verify)
@@ -1164,8 +1146,8 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
             properties = get_file_properties(agent)
             if not re.match(r'\A1\.8\.3\.[0-9]+\Z', properties.get('FileVersion') or ''):
                 raise ValueError('Invalid PADIT agent version')
-            with _lock_transition_input(engine), _lock_transition_input(agent):
-                _check_transition_engine(engine, engine_pin)
+            with _lock_transition_input(engine), _lock_transition_input(agent), _lock_transition_input(installer_certificate):
+                verified_engine = _verify_transition_executable(engine)
                 agent_digest = sha256_for_file(agent)
                 _verify_isolated_transition_installer(engine, agent, installer_certificate,
                     agent_digest, installer_pin)
@@ -1199,7 +1181,8 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
         return build_transition_package(wapt=wapt, mainrepo=mainrepo, agent_path=agent,
             https_certificate_path=https_certificate, package_certificate_path=package_certificate,
             target_directory=target_directory, key_password=key_password, progress=progress,
-            installer_trust='isolated', approved_installer_der_path=installer_certificate, **urls)
+            installer_trust='isolated', approved_installer_der_path=installer_certificate,
+            verified_engine=verified_engine, **urls)
     finally:
         mainrepo.verify_cert = previous_repo_verify
         shutil.rmtree(work)
@@ -1208,7 +1191,7 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
 def build_transition_package(wapt, mainrepo, agent_path, source_server_url, target_server_url,
         target_repo_url, https_certificate_path, package_certificate_path,
         target_directory=None, key_password=None, publish=False,
-        installer_trust='windows', approved_installer_der_path=None, progress=None):
+        installer_trust='windows', approved_installer_der_path=None, progress=None, verified_engine=None):
     """Build a signed PADIT transition package for the next Windows boot.
 
     The installer must already exist. The certificate inputs are PEM bundles
@@ -1217,8 +1200,7 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
     The source server may use HTTP or HTTPS. Target URLs require HTTPS.
     The caller owns the returned localpath. In isolated mode the caller must
     provide the independently approved public DER certificate for the installer.
-    The trusted console configuration must set [global]
-    transition_engine_signer_sha256 to the approved engine signer's DER SHA256.
+    The engine signer is recorded after Windows Authenticode validation.
     """
     import hashlib
     import re
@@ -1234,7 +1216,6 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
         raise ValueError('An approved DER certificate is only accepted in isolated mode')
     approved_der = None
     if installer_trust == 'isolated':
-        approved_engine_pin = _approved_transition_engine_pin(wapt)
         if not approved_installer_der_path or not os.path.isfile(approved_installer_der_path):
             raise ValueError('Isolated Authenticode requires an independently approved public DER certificate')
         with open(approved_installer_der_path, 'rb') as stream:
@@ -1287,14 +1268,16 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
                 with open(cert_copy, 'wb') as output:
                     output.write(approved_der)
                 installer_pin = hashlib.sha256(approved_der).hexdigest()
-                engine_sha256 = _check_transition_engine(engine_copy, approved_engine_pin)
+                engine_sha256, engine_pin = _verify_transition_executable(engine_copy)
+                if verified_engine is not None and (engine_sha256, engine_pin) != verified_engine:
+                    raise RuntimeError('Transition engine changed after repository verification')
                 with _lock_transition_input(cert_copy):
                     agent_sha256 = sha256_for_file(agent_copy)
                     _verify_isolated_transition_installer(engine_copy, agent_copy, cert_copy,
                         agent_sha256, installer_pin)
                 policy = dict(schema_version=2, installer_trust='isolated-self-signed',
                               engine_trust='wapt-pinned-signer',
-                              engine_sha256=approved_engine_pin, installer_sha256=installer_pin,
+                              engine_sha256=engine_pin, installer_sha256=installer_pin,
                               installer_certificate=cert_name)
                 trust_components[cert_name] = installer_pin
             with open(os.path.join(sources, 'signer-policy.json'), 'w') as output:

@@ -119,7 +119,6 @@ class TransitionPackageTest(unittest.TestCase):
         cert_path = self.write('test.pem', self.cert.as_pem() + self.key.as_pem())
         self.repo = OfflineRepository()
         self.console = OfflineConsole(self.root, cert_path, self.cert, self.key)
-        self.console.config.set('global', 'transition_engine_signer_sha256', 'A' * 64)
         self.arguments = dict(wapt=self.console, mainrepo=self.repo, agent_path=self.agent,
                               source_server_url='http://source.example.test:8080/wapt',
                               target_server_url='https://target.example.test',
@@ -194,6 +193,11 @@ class TransitionPackageTest(unittest.TestCase):
         self.console.waptserver.timeout = 10
         self.console.waptserver.get_requests_session = lambda **kwargs: Session()
         self.console.authorized_certificates = lambda: [self.cert]
+        native_calls = []
+        self.addCleanup(setattr, waptdevutils, '_verify_isolated_transition_installer',
+                        waptdevutils._verify_isolated_transition_installer)
+        waptdevutils._verify_isolated_transition_installer = lambda *args: native_calls.append(args)
+        self.repository_native_calls = native_calls
 
         def progress(show, step, maximum, message):
             self.assertIsNone(message)
@@ -228,6 +232,9 @@ class TransitionPackageTest(unittest.TestCase):
         self.assertEqual([url.rsplit('/', 1)[-1] for url, path in downloads],
                          ['waptagent.exe', 'waptagent.exe.inventory.json'])
         self.assertEqual(steps, sorted(steps))
+        self.assertEqual(self.signature_checks, ['wapttransition.exe', 'wapttransition.exe'])
+        self.assertEqual(len(self.repository_native_calls), 2)
+        self.assertEqual(self.repository_native_calls[0][3:], self.repository_native_calls[1][3:])
         self.assertEqual(self.console.uploads, [])
         self.assertTrue(all(not os.path.exists(path) for url, path in downloads))
         with zipfile.ZipFile(exported['localpath']) as package:
@@ -352,29 +359,19 @@ class TransitionPackageTest(unittest.TestCase):
                           approved_installer_der_path=approved)
         self.assertEqual(os.listdir(self.output), [])
 
-    def test_isolated_installer_rejects_unapproved_windows_trusted_engine(self):
+    def test_isolated_installer_rejects_replaced_engine(self):
         approved = self.write('approved.der', 'public DER fixture')
-        self.console.config.set('global', 'transition_engine_signer_sha256', 'c' * 64)
-        original = waptdevutils._verify_isolated_transition_installer
-        self.addCleanup(setattr, waptdevutils, '_verify_isolated_transition_installer', original)
-        def forbidden(*args):
-            self.fail('Windows-trusted engine with the wrong policy pin was invoked')
-        waptdevutils._verify_isolated_transition_installer = forbidden
-        with self.assertRaisesRegexp(RuntimeError, 'differs from independently approved pin'):
-            self.build(installer_trust='isolated', approved_installer_der_path=approved)
-        self.assertEqual(self.signature_checks, ['wapttransition.exe'])
-        self.assertEqual(os.listdir(self.output), [])
+        self.addCleanup(setattr, waptdevutils, '_verify_isolated_transition_installer',
+                        waptdevutils._verify_isolated_transition_installer)
 
-    def test_isolated_installer_requires_an_independent_engine_pin(self):
-        pin = 'transition_engine_signer_sha256'
-        approved = self.write('approved.der', 'public DER fixture')
-        self.console.config.remove_option('global', pin)
-        with self.assertRaisesRegexp(ValueError, 'independently approved'):
-            self.build(installer_trust='isolated', approved_installer_der_path=approved)
-        self.console.config.set('global', pin, 'invalid fingerprint')
-        with self.assertRaisesRegexp(ValueError, 'Invalid approved'):
-            self.build(installer_trust='isolated', approved_installer_der_path=approved)
-        self.assertEqual(self.signature_checks, [])
+        def forbidden(*args):
+            self.fail('Changed engine was invoked')
+
+        waptdevutils._verify_isolated_transition_installer = forbidden
+        with self.assertRaisesRegexp(RuntimeError, 'changed after repository verification'):
+            self.build(installer_trust='isolated', approved_installer_der_path=approved,
+                       verified_engine=('c' * 64, 'a' * 64))
+        self.assertEqual(self.signature_checks, ['wapttransition.exe'])
         self.assertEqual(os.listdir(self.output), [])
 
     def test_installer_stays_locked_from_pe_version_to_archive(self):
