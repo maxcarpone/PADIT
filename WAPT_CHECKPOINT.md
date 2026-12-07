@@ -4006,6 +4006,13 @@ Compilation ciblée Win32 PASS avec la correction du lecteur de référence PE. 
 
 ## Backlog post-RC1
 
+### Console Windows — Refonte de la gestion HTTPS
+
+- Anomalies constatées sur WAPT Community 1.8.2.7393 et PADIT Community 1.8.3.7790 dans les préférences Windows. La récupération du certificat serveur échoue sans élévation et la vérification HTTPS peut échouer après récupération du certificat.
+- Étudier les parcours existants et la portée de leurs données avant de retenir les chemins définitifs. Prévoir une séparation cohérente des données utilisateur et système, sans affaiblir les permissions NTFS.
+- Assurer la prise en charge des certificats autosignés et la réutilisation des certificats approuvés entre les fonctionnalités de la console, notamment les préférences, les dépôts, la génération d'agent et la génération du paquet de transition.
+- Chantier post-RC1. Aucun développement engagé à ce stade.
+
 ### Modernisation du service Windows et remplacement de NSSM
 
 - Étudier le remplacement de NSSM 2.24-103 (2017) conjointement avec une migration vers Python 3, piste privilégiée, ou avec le passage de PADIT à Windows x64.
@@ -5072,3 +5079,21 @@ W109-242 PASS sur VM109 sous Maintenance administrateur en stockage isole. L'ess
 ## W109-243 - Integration locale de W109-238 et W109-241
 
 Branche release/1.8.3, base 588ff48926467bba9f0f8502ca4ceb868d52cb8b. Build attendu 7790. W109-243.diff et W109-243-incremental.bundle exportes dans PADIT-transfer. SOGrid, sondes et artefacts compiles exclus. Aucun push, aucune reconstruction ni intervention sur VM103.
+
+
+## W109-249 - Diagnostic du verificateur Authenticode 7790 et preferences HTTPS
+
+Sur VM107, le generateur 7790 signale Isolated Authenticode verifier refused the installer avec ou sans elevation apres correction de la confiance HTTPS. Cette exception Python masque le motif natif sur stderr. Sur VM109, l'agent 7790 reel de waptworm et son inventaire correspondent au SHA256 EC31AE91164319142D27E6F0ECA76AE38FAEAEC99F5FF4B10B649B906129E4F8. Le signataire est le meme certificat public WAPT autosigne 0790007d que pour l'agent 7785, SHA256 DER 1FD856F87E68B468839639287AA08E4413869C81D78E069CD6B1917CDD456734. Les deux agents ont une entree de certificat PE, un signataire et un certificat CMS, SHA256 et un horodatage RFC 3161. Les moteurs livres 7785 et 7790 valident l'agent 7790 sous Codex sans elevation. Le motif natif de l'echec VM107 reste a capturer avec son moteur et son profil actif. Script W109-249-authenticode.py dans PADIT-transfer; il ne signe ni ne publie.
+
+Maintenance constate la meme erreur de verification HTTPS dans les preferences de WAPT Community 1.8.2.7393, apres recuperation du certificat. Observation compatible avec un comportement herite, sans attribution a OpenSSL 3.5.9 ou Lazarus 4.8. Le refus d'ecriture sans elevation est coherent avec le dossier ssl/server de Program Files en lecture pour les utilisateurs. Aucune correction des preferences engagee.
+
+
+## W109-250 / W109-251 - Construction locale et export du paquet de transition
+
+VM107, W109-250 : le moteur 7790 valide l'agent et son inventaire 7790 via le script autonome sans elevation. Le profil, les empreintes du moteur et de l'agent, et le certificat WAPT 0790007d concordent. Les dossiers observes par Syncthing correspondent a la seconde verification, pendant l'assemblage. Le generateur construisait sous la destination d'export. Le moteur 7790 reproduit ExitCode=1 avec un chemin UNC et stderr a local Windows drive path is required, avant la verification de la signature.
+
+L'espace temporaire des entrees et de l'assemblage est choisi sur un volume fixe local. Les controles et la signature s'y executent. Seul le fichier WAPT final est copie vers la destination, avec creation exclusive et controle cooperatif de l'interruption pendant la copie. En cas d'exception, le fichier incomplet est supprime et le dossier de construction est nettoye. Les erreurs natives Authenticode conservent le code retour et la sortie du verificateur, dont stderr. Le moteur et ses controles restent inchanges.
+
+Qualification VM109 avec le runtime 7790 : cinq tests cibles PASS couvrant export local, refus d'ecrasement, interruption pendant la copie, sortie native et nettoyage sur erreur de signature. Generation sur fixtures PASS vers un dossier local, un UNC SMB de boucle locale et un lecteur reseau temporaire, depuis un certificat public et une cle WAPT de test chiffree reellement lus sur UNC par les methodes WAPT natives. Dans les trois cas, les deux appels au verificateur utilisaient des fichiers locaux, la destination etait vide avant le transfert, et le seul fichier final a ete signe et verifie nativement par WAPT. Les telechargements et le verdict Authenticode etaient simules dans ces trois essais. Le lecteur a ete retire. La generation avec les cle et depot reels dans la console VM107 reste a qualifier.
+
+Diff W109-251.diff exporte dans PADIT-transfer. Aucun commit, push ni reconstruction du produit ou intervention sur VM103.

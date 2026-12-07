@@ -261,6 +261,43 @@ class TransitionPackageTest(unittest.TestCase):
         with zipfile.ZipFile(exported['localpath']) as package:
             self.assertIn(user_cert.as_pem(), package.read('certificates/https.pem'))
 
+    def test_repository_export_cancel_during_final_copy(self):
+        arguments, downloads, steps = self.build_from_repository()
+        original = self.console.progress_hook
+
+        def cancel_after_first_write(show, step, maximum, message):
+            return original(show, step, maximum, message) or (step == 99 and bool(os.listdir(self.output)))
+
+        self.console.progress_hook = cancel_after_first_write
+        with self.assertRaises(common.EWaptCancelled):
+            waptdevutils.build_transition_package_from_repository(**arguments)
+        self.assertEqual(os.listdir(self.output), [])
+        self.assertTrue(all(not os.path.exists(path) for url, path in downloads))
+
+    def test_transition_export_does_not_overwrite_existing_file(self):
+        result = self.build()
+        path = result['localpath']
+        with open(path, 'rb') as stream:
+            contents = stream.read()
+        with self.assertRaisesRegexp(IOError, 'already exists'):
+            self.build()
+        with open(path, 'rb') as stream:
+            self.assertEqual(stream.read(), contents)
+
+    def test_isolated_installer_reports_native_stderr(self):
+        import subprocess
+        approved = self.write('refusal.der', 'public certificate fixture')
+
+        def refuse(argv, **kwargs):
+            self.assertEqual(kwargs['stderr'], subprocess.STDOUT)
+            raise subprocess.CalledProcessError(1, argv, output='wapttransition: precise NTFS refusal\r\n')
+
+        self.addCleanup(setattr, subprocess, 'check_output', subprocess.check_output)
+        subprocess.check_output = refuse
+        with self.assertRaisesRegexp(RuntimeError, 'precise NTFS refusal'):
+            self.build(installer_trust='isolated', approved_installer_der_path=approved)
+        self.assertEqual(os.listdir(self.output), [])
+
     def test_repository_https_failure_prevents_signing_and_export(self):
         arguments, downloads, steps = self.build_from_repository(probe_status=503)
         with self.assertRaisesRegexp(ValueError, '/ping.*HTTP 503'):

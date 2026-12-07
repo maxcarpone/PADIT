@@ -958,6 +958,34 @@ def build_waptupgrade_package(wapt,mainrepo,sources_directory=None, target_direc
     return entry.as_dict()
 
 
+def _transition_temp_directory(prefix):
+    import ctypes
+    from setuphelpers import user_local_appdata
+
+    for directory in (tempfile.gettempdir(), user_local_appdata()):
+        if isinstance(directory, str):
+            directory = directory.decode('mbcs')
+        drive, _ = os.path.splitdrive(os.path.abspath(directory))
+        if (drive.endswith(':') and ctypes.windll.kernel32.GetDriveTypeW(drive + u'\\') == 3
+                and os.path.isdir(directory)):
+            return tempfile.mkdtemp(prefix=prefix, dir=directory)
+    raise IOError('A local temporary directory is required to build the transition package')
+
+
+def _export_transition_archive(source, destination, progress):
+    with open(source, 'rb') as archive:
+        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_BINARY)
+        try:
+            with os.fdopen(descriptor, 'wb') as output:
+                for block in iter(lambda: archive.read(1024 * 1024), ''):
+                    output.write(block)
+                    if progress:
+                        progress(99)
+        except:
+            os.remove(destination)
+            raise
+
+
 @contextmanager
 def _lock_transition_input(path, directory=False):
     import ctypes
@@ -1034,13 +1062,16 @@ def _verify_isolated_transition_installer(engine, installer, certificate, instal
         paths.append(encoded)
     try:
         output = subprocess.check_output([paths[0], '--verify-isolated-installer',
-            paths[1], paths[2], installer_hash, signer_pin], creationflags=0x08000000)
+            paths[1], paths[2], installer_hash, signer_pin], creationflags=0x08000000,
+            stderr=subprocess.STDOUT)
     except OSError as error:
         if getattr(error, 'winerror', None) == 740:
             raise RuntimeError('The installed transition verifier requires an elevated console (Windows error 740)')
         raise
-    except subprocess.CalledProcessError:
-        raise RuntimeError('Isolated Authenticode verifier refused the installer')
+    except subprocess.CalledProcessError as error:
+        detail = ensure_unicode((error.output or '').strip())
+        raise RuntimeError(u'Isolated Authenticode verifier refused the installer (exit %s)%s' %
+                           (error.returncode, u': ' + detail if detail else u''))
     if output.strip() != 'PASS isolated Authenticode':
         raise RuntimeError('Unexpected isolated Authenticode verifier response')
 
@@ -1118,7 +1149,7 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
     approved_der = PEM_cert_to_DER_cert(configured_signers[0].as_pem())
     installer_pin = hashlib.sha256(approved_der).hexdigest()
     engine = makepath(wapt.wapt_base_dir, 'wapttransition.exe')
-    work = tempfile.mkdtemp(prefix='padit-transition-inputs-')
+    work = _transition_temp_directory('padit-transition-inputs-')
     previous_repo_verify = mainrepo.verify_cert
     repo_verify = effective_verification(previous_repo_verify)
     try:
@@ -1263,7 +1294,7 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
         raise ValueError('The personal certificate must allow code signing')
     key = wapt.private_key(private_key_password=key_password)
     target_directory = os.path.abspath(target_directory or tempfile.gettempdir())
-    build_directory = tempfile.mkdtemp(prefix='padit-transition-', dir=target_directory)
+    build_directory = _transition_temp_directory('padit-transition-')
     try:
         sources = os.path.join(build_directory, 'sources')
         os.makedirs(os.path.join(sources, 'patchs'))
@@ -1384,7 +1415,7 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
             raise IOError('The target transition package already exists: %s' % destination)
         if progress:
             progress(99)
-        os.rename(entry.localpath, destination)
+        _export_transition_archive(entry.localpath, destination, progress)
         entry.localpath = destination
         entry.sourcespath = None
         result = entry.as_dict()
