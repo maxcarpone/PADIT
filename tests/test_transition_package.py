@@ -83,6 +83,8 @@ class OfflineConsole(object):
         return []
 
     is_wapt_package_development_dir = common.Wapt.is_wapt_package_development_dir.im_func
+    sign_package = common.Wapt.sign_package.im_func
+    build_package = common.Wapt.build_package.im_func
 
     def http_upload_package(self, path, **options):
         PackageEntry(waptfile=path).unzip_package(
@@ -153,14 +155,16 @@ class TransitionPackageTest(unittest.TestCase):
         arguments = dict(self.arguments, **options)
         return waptdevutils.build_transition_package(**arguments)
 
-    def build_from_repository(self, cancel_at=None, missing_inventory=False):
+    def build_from_repository(self, cancel_at=None, missing_inventory=False, verify_cert=None):
         import waptutils
 
         self.inventory['dynamic'] = list(waptdevutils._INVENTORY_DYNAMIC_EFFECTS)
         self.write('fixture.exe.inventory.json', waptdevutils._inventory_json(self.inventory_envelope))
         target = self.arguments['target_server_url']
         self.repo.repo_url = self.arguments['target_repo_url']
-        self.repo.verify_cert = self.arguments['https_certificate_path']
+        native_https_root = self.arguments['https_certificate_path']
+        self.repo.verify_cert = native_https_root if verify_cert is None else verify_cert
+        expected_verify = False if verify_cert is False else native_https_root
         self.repo.timeout = 10
         downloads = []
         steps = []
@@ -173,13 +177,17 @@ class TransitionPackageTest(unittest.TestCase):
                 pass
 
             def head(self, url, **kwargs):
-                assert url == target and kwargs['verify']
+                assert url == target and kwargs['verify'] == expected_verify
                 return self
 
             def close(self):
                 pass
 
-        self.repo.get_requests_session = Session
+        def configure_repo_session(session):
+            session.verify = self.repo.verify_cert
+            return session
+
+        self.repo.get_requests_session = lambda: configure_repo_session(Session())
         self.console.waptserver = Session()
         self.console.waptserver.server_url = target
         self.console.waptserver.verify_cert = self.repo.verify_cert
@@ -196,7 +204,7 @@ class TransitionPackageTest(unittest.TestCase):
         def download(url, path, printhook, **kwargs):
             filename = os.path.basename(path)
             downloads.append((url, path))
-            self.assertEqual(kwargs['requests_session'].verify, self.repo.verify_cert)
+            self.assertEqual(kwargs['requests_session'].verify, expected_verify)
             if filename.endswith('.json') and missing_inventory:
                 response = waptdevutils.requests.Response()
                 response.status_code = 404
@@ -210,7 +218,8 @@ class TransitionPackageTest(unittest.TestCase):
         arguments = dict(wapt=self.console, mainrepo=self.repo,
                          source_server_url=self.arguments['source_server_url'],
                          target_server_url=target, target_repo_url=self.repo.repo_url,
-                         target_directory=self.output, key_password='key-password-test')
+                         target_directory=self.output, key_password='key-password-test',
+                         native_https_root=native_https_root)
         return arguments, downloads, steps
 
     def test_repository_transition_export(self):
@@ -225,6 +234,17 @@ class TransitionPackageTest(unittest.TestCase):
             self.assertEqual(package.read('agent-inventory.json'),
                              waptdevutils._inventory_json(self.inventory_envelope))
             self.assertEqual(package.read('certificates/packages.pem'), self.cert.as_pem())
+
+    def test_repository_https_modes_use_native_settings(self):
+        for mode, setting in [('0', False), ('1', True)]:
+            arguments, downloads, steps = self.build_from_repository(verify_cert=setting)
+            arguments['target_directory'] = os.path.join(self.output, mode)
+            os.mkdir(arguments['target_directory'])
+            exported = waptdevutils.build_transition_package_from_repository(**arguments)
+            self.assertTrue(os.path.isfile(exported['localpath']))
+            self.assertIs(self.repo.verify_cert, setting)
+            self.assertTrue(all(not os.path.exists(path) for url, path in downloads))
+        self.assertEqual(self.console.uploads, [])
 
     def test_repository_cancel_before_export_cleans_files(self):
         arguments, downloads, steps = self.build_from_repository(cancel_at=99)
@@ -1693,8 +1713,7 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
 
     def test_transition_is_exported_for_the_historical_server(self):
         with self.assertRaises(RuntimeError) as error:
-            self.build(publish=True, wapt_server_user='admin-test',
-                       wapt_server_passwd='server-password-test')
+            self.build(publish=True)
         self.assertIn('historical server', str(error.exception))
         self.assertEqual(self.console.uploads, [])
         self.assertEqual(self.repo.updates, 0)

@@ -1033,10 +1033,31 @@ def _verify_isolated_transition_installer(engine, installer, certificate, instal
     try:
         output = subprocess.check_output([paths[0], '--verify-isolated-installer',
             paths[1], paths[2], installer_hash, signer_pin], creationflags=0x08000000)
-    except (OSError, subprocess.CalledProcessError):
-        raise RuntimeError('Isolated Authenticode verifier refused the installer or could not start')
+    except OSError as error:
+        if getattr(error, 'winerror', None) == 740:
+            raise RuntimeError('The installed transition verifier requires an elevated console (Windows error 740)')
+        raise
+    except subprocess.CalledProcessError:
+        raise RuntimeError('Isolated Authenticode verifier refused the installer')
     if output.strip() != 'PASS isolated Authenticode':
         raise RuntimeError('Unexpected isolated Authenticode verifier response')
+
+
+def _approved_transition_engine_pin(wapt):
+    option = 'transition_engine_signer_sha256'
+    if not wapt.config.has_option('global', option):
+        raise ValueError('An independently approved Authenticode engine signer pin is required')
+    pin = wapt.config.get('global', option).strip().lower()
+    if not re.match(r'\A[0-9a-f]{64}\Z', pin):
+        raise ValueError('Invalid approved Authenticode engine signer pin')
+    return pin
+
+
+def _check_transition_engine(engine, approved_pin):
+    digest, pin = _verify_transition_executable(engine)
+    if pin != approved_pin:
+        raise RuntimeError('Authenticode engine signer differs from independently approved pin')
+    return digest
 
 
 def _transition_urls(source_server_url, target_server_url, target_repo_url):
@@ -1069,8 +1090,9 @@ def _transition_urls(source_server_url, target_server_url, target_repo_url):
 
 
 def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
-        target_server_url, target_repo_url, target_directory, key_password=None):
+        target_server_url, target_repo_url, target_directory, key_password=None, native_https_root=None):
     """Export a transition using the signed agent and configured trust of this console."""
+    from ssl import PEM_cert_to_DER_cert
     from waptutils import wget
 
     urls = _transition_urls(source_server_url, target_server_url, target_repo_url)
@@ -1083,12 +1105,14 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
         if wapt.progress_hook and wapt.progress_hook(None, step, 100, None):
             raise common.EWaptCancelled(u'Génération du paquet de transition interrompue.')
 
-    def trusted_path(verify_cert):
-        if isinstance(verify_cert, basestring) and verify_cert.lower() not in ('', '0', '1', 'true', 'false'):
-            if not os.path.exists(verify_cert):
-                raise ValueError(u'Fichier de confiance HTTPS configuré introuvable : %s' % verify_cert)
-            return verify_cert
-        return requests.certs.where()
+    native_https_root = native_https_root or requests.certs.where()
+
+    def effective_verification(profile_value):
+        if profile_value in (False, '0', ''):
+            return False
+        if profile_value in (None, True, '1'):
+            return native_https_root
+        return profile_value
 
     def save_certificates(path, certificates, purpose):
         if not certificates:
@@ -1099,15 +1123,30 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
 
     missing_agent = u'Aucun agent PADIT cible valide. Générez préalablement un agent PADIT depuis la console cible.'
     progress(1)
+    authorized_certificates = wapt.authorized_certificates()
+    configured_signers = wapt.personal_certificate()
+    if (not configured_signers or not configured_signers[0].is_code_signing or
+            not any(cert.fingerprint == configured_signers[0].fingerprint
+                    for cert in authorized_certificates)):
+        raise ValueError('The configured signing certificate must be authorized in WAPT for code signing')
+    approved_der = PEM_cert_to_DER_cert(configured_signers[0].as_pem())
+    installer_pin = hashlib.sha256(approved_der).hexdigest()
+    engine = makepath(wapt.wapt_base_dir, 'wapttransition.exe')
+    engine_pin = _approved_transition_engine_pin(wapt)
     work = tempfile.mkdtemp(prefix='padit-transition-inputs-')
+    previous_repo_verify = mainrepo.verify_cert
+    repo_verify = effective_verification(previous_repo_verify)
     try:
+        installer_certificate = os.path.join(work, 'authenticode-installer.der')
+        with open(installer_certificate, 'wb') as stream:
+            stream.write(approved_der)
+        # The download and the native index refresh use the same policy.
+        mainrepo.verify_cert = repo_verify
         agent = os.path.join(work, 'waptagent.exe')
         inventory, _ = _inventory_paths(agent)
-        repo_trust = trusted_path(mainrepo.verify_cert)
-        server_trust = trusted_path(server.verify_cert)
+        server_verify = effective_verification(server.verify_cert)
         try:
             with mainrepo.get_requests_session() as session:
-                session.verify = repo_trust
                 def download(path, start, span):
                     def update(received, total, speed, url):
                         progress(start + min(span, int(span * received / max(1, total))))
@@ -1125,7 +1164,11 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
             properties = get_file_properties(agent)
             if not re.match(r'\A1\.8\.3\.[0-9]+\Z', properties.get('FileVersion') or ''):
                 raise ValueError('Invalid PADIT agent version')
-            agent_digest, _ = _verify_transition_executable(agent)
+            with _lock_transition_input(engine), _lock_transition_input(agent):
+                _check_transition_engine(engine, engine_pin)
+                agent_digest = sha256_for_file(agent)
+                _verify_isolated_transition_installer(engine, agent, installer_certificate,
+                    agent_digest, installer_pin)
             raw_inventory = _read_agent_inventory(agent, properties, agent_digest)
             if json.loads(raw_inventory)['inventory']['dynamic'] != _INVENTORY_DYNAMIC_EFFECTS:
                 raise ValueError('Agent inventory is incompatible with this transition engine')
@@ -1141,26 +1184,30 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
         progress(58)
         # Checking TLS does not require authenticating to the server application.
         server.get_requests_session(use_ssl_auth=False).head(
-            target_server_url, verify=server_trust, timeout=server.timeout,
+            target_server_url, verify=server_verify, timeout=server.timeout,
             allow_redirects=False).close()
         tls = SSLCABundle()
-        for path in sorted(set((repo_trust, server_trust))):
+        for path in sorted(set((repo_verify or native_https_root, server_verify or native_https_root))):
             tls.add_pems(path)
+        # Transport policy 0 does not supply a trust anchor for the migrated agent.
+        if not repo_verify or not server_verify:
+            tls.add_pems(os.path.join(wapt.wapt_base_dir, 'ssl', 'server'))
         https_certificate = os.path.join(work, 'https.pem')
         package_certificate = os.path.join(work, 'packages.pem')
         save_certificates(https_certificate, tls.certificates(), u'HTTPS')
-        save_certificates(package_certificate, wapt.authorized_certificates(), u'des paquets')
+        save_certificates(package_certificate, authorized_certificates, u'des paquets')
         return build_transition_package(wapt=wapt, mainrepo=mainrepo, agent_path=agent,
             https_certificate_path=https_certificate, package_certificate_path=package_certificate,
-            target_directory=target_directory, key_password=key_password, progress=progress, **urls)
+            target_directory=target_directory, key_password=key_password, progress=progress,
+            installer_trust='isolated', approved_installer_der_path=installer_certificate, **urls)
     finally:
+        mainrepo.verify_cert = previous_repo_verify
         shutil.rmtree(work)
 
 
 def build_transition_package(wapt, mainrepo, agent_path, source_server_url, target_server_url,
         target_repo_url, https_certificate_path, package_certificate_path,
-        target_directory=None, key_password=None, sign_digests=None,
-        publish=False, wapt_server_user=None, wapt_server_passwd=None,
+        target_directory=None, key_password=None, publish=False,
         installer_trust='windows', approved_installer_der_path=None, progress=None):
     """Build a signed PADIT transition package for the next Windows boot.
 
@@ -1187,12 +1234,7 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
         raise ValueError('An approved DER certificate is only accepted in isolated mode')
     approved_der = None
     if installer_trust == 'isolated':
-        pin_option = 'transition_engine_signer_sha256'
-        if not wapt.config.has_option('global', pin_option):
-            raise ValueError('An independently approved Authenticode engine signer pin is required')
-        approved_engine_pin = wapt.config.get('global', pin_option).strip().lower()
-        if not re.match(r'\A[0-9a-f]{64}\Z', approved_engine_pin):
-            raise ValueError('Invalid approved Authenticode engine signer pin')
+        approved_engine_pin = _approved_transition_engine_pin(wapt)
         if not approved_installer_der_path or not os.path.isfile(approved_installer_der_path):
             raise ValueError('Isolated Authenticode requires an independently approved public DER certificate')
         with open(approved_installer_der_path, 'rb') as stream:
@@ -1219,9 +1261,6 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
     if not certs or not certs[0].is_code_signing:
         raise ValueError('The personal certificate must allow code signing')
     key = wapt.private_key(private_key_password=key_password)
-    if sign_digests is None:
-        sign_digests = wapt.sign_digests
-
     target_directory = os.path.abspath(target_directory or tempfile.gettempdir())
     build_directory = tempfile.mkdtemp(prefix='padit-transition-', dir=target_directory)
     try:
@@ -1248,9 +1287,7 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
                 with open(cert_copy, 'wb') as output:
                     output.write(approved_der)
                 installer_pin = hashlib.sha256(approved_der).hexdigest()
-                engine_sha256, engine_pin = _verify_transition_executable(engine_copy)
-                if engine_pin != approved_engine_pin:
-                    raise RuntimeError('Authenticode engine signer differs from independently approved pin')
+                engine_sha256 = _check_transition_engine(engine_copy, approved_engine_pin)
                 with _lock_transition_input(cert_copy):
                     agent_sha256 = sha256_for_file(agent_copy)
                     _verify_isolated_transition_installer(engine_copy, agent_copy, cert_copy,
@@ -1321,11 +1358,12 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
             entry.save_control_to_wapt()
             if progress:
                 progress(78)
-            entry.build_package(target_directory=build_directory)
+            wapt.sign_package(sources, certificate=certs, private_key=key,
+                              private_key_password=key_password)
             if progress:
                 progress(87)
-            entry.sign_package(private_key=key, certificate=certs,
-                               private_key_password=key_password, mds=ensure_list(sign_digests))
+            package_path = wapt.build_package(sources, target_directory=build_directory)
+            entry = PackageEntry(waptfile=package_path)
             if progress:
                 progress(94)
             packaged_sha256 = hashlib.sha256()
@@ -1341,13 +1379,6 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
         destination = os.path.join(target_directory, entry.filename)
         if os.path.exists(destination):
             raise IOError('The target transition package already exists: %s' % destination)
-        if publish:
-            result = wapt.http_upload_package(entry.localpath, wapt_server_user=wapt_server_user,
-                                              wapt_server_passwd=wapt_server_passwd,
-                                              progress_hook=wapt.progress_hook)
-            if not result['success']:
-                raise RuntimeError(result['msg'])
-            mainrepo.update()
         if progress:
             progress(99)
         os.rename(entry.localpath, destination)

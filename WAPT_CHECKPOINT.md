@@ -4930,3 +4930,43 @@ Le build 7782 sur VM107 échouait après le choix du dossier, sur le Bureau comm
 L'action ouvre la fenêtre partagée avec ShowLoadWait, déjà utilisée par le callback Python pour mettre à jour la barre et lire l'état d'Interrompre. La fenêtre est refermée dans le finally. Seule l'exception Python EWaptCancelled donne le message d'interruption. Les autres erreurs gardent leur type et leur message Python, et le pont continue de journaliser le traceback. L'icône du menu reprend le disque jaune de Vérification des mises à jour et affiche deux flèches horizontales blanches opposées.
 
 Vérifications ciblées PASS : compilation Win32 de la console, transfert des sept arguments nommés avec chemin accentué dans une sonde Win32, mise à jour de la fenêtre affichée via le callback réel, clic sur Interrompre, remontée distincte de EWaptCancelled et de ValueError avec traceback. L'icône a été inspectée visuellement et les images existantes de la liste sont conservées. La reprise réelle de la génération sur VM107 reste à qualifier. Le moteur, le protocole et le générateur Python restent inchangés. Diff W109-169A.diff exporté dans PADIT-transfer pour validation avant commit. Aucun commit, push ni déploiement.
+
+
+## W109-175C — Politique HTTPS, séquence native et qualification VM109
+
+Le profil réel VM107 utilise [global] verify_cert=0 sans section [wapt]. Le générateur utilise wget et la session WaptRemoteRepo. Il applique la même politique à l'actualisation native de l'index. Le mode 0 conserve la désactivation choisie, le mode 1 reprend CARoot() de la console, et le mode chemin utilise le certificat configuré. Le réglage temporaire du dépôt est restauré après l'opération. Le profil de l'administrateur n'est pas réécrit. La confiance HTTPS embarquée reste distincte de la politique de transport. Elle provient des autorités existantes et, en mode 0, peut inclure les certificats publics déjà présents dans ssl/server. Aucun certificat reçu d'une session non vérifiée n'est adopté comme autorité.
+
+Les sources préparées et les contrôles d'intégrité sont conservés. Le générateur signe les sources avec Wapt.sign_package puis construit le paquet avec Wapt.build_package. Les contrôles de l'archive restent avant son export local. La branche de publication inaccessible a été supprimée. Le paramètre publish reste refusé explicitement. La fenêtre et l'interruption coopérative restent inchangées.
+
+Qualification réelle sur VM109 avec le runtime livré 7783 et le dépôt waptworm, en lecture seule. Modes 0 et chemin explicite : téléchargement de waptagent.exe 1.8.3.7783 et de son inventaire PASS. Mode 1 : le bundle standard de VM109 ne valide pas le dépôt. Le téléchargement des deux fichiers fonctionne avec la même valeur de profil 1 lorsque le bundle natif de test est le fichier CA existant de waptworm. Un essai avec un répertoire CA temporaire a échoué dans le runtime avec IOError(2), avant vérification Authenticode. L'annulation pendant le téléchargement en mode 0 a laissé le dossier d'export vide. Les essais réels ont émis uniquement des lectures.
+
+Qualification finale bloquée par Authenticode avant la signature du paquet : Windows sous Codex retourne UnknownError pour l'agent 7783 signé, avec chaîne terminée par une racine non approuvée. Le moteur 7783 est Valid. Les deux téléchargements de l'agent ont le même SHA256 A9031EBB85AB3C2943CB864F945C93B4038AA2034EE4665983E34BC4CD0BD179, égal à celui déclaré dans l'inventaire. Aucun export réel signé avec cet agent n'a été produit. Il faut un agent apparié dont la chaîne Authenticode est déjà approuvée dans le contexte de qualification, ou exécuter la qualification dans un contexte où cette chaîne est approuvée. Aucun accès aux clés de Maintenance, modification de permissions ni modification du magasin de certificats.
+
+Cinq tests ciblés PASS avec fixtures, dont export signé dans les trois modes, annulation avant export, nettoyage sur erreur de signature et absence de publication. Ces résultats ne remplacent pas la qualification réelle du paquet. Aucune reconstruction, modification du moteur, de Python4Delphi ou du protocole, aucun commit, push ni déploiement.
+
+
+## W109-177 - Qualification de bout en bout sous Maintenance
+
+Le dossier PADIT-transfer/W109-177-qualification contient le lanceur Qualifier-W109-177.ps1, le script qualifier.py et les deux sources de generation locales. Le lanceur utilise C:/padit-04-product-7783 et controle le SHA256 du moteur signe d'origine. Le profil de qualification existant est lu sans modification. Maintenance renseigne l'URL exacte du serveur historique avec le parametre -SourceServerUrl et utilise son certificat et sa cle habituels. Le depot cible est utilise en lecture seule. La qualification exige le telechargement reel de l'inventaire associe, verifie la signature avec WAPT et controle le contenu avant de livrer le .wapt et W109-177-result.json dans PADIT-transfer/W109-177-export-*.
+
+La verification du lanceur PowerShell et le chargement du script avec le runtime 7783 ont reussi. Le PASS de bout en bout reste a obtenir sous Maintenance. Les validations de vendredi ne sont pas rejouees. Les magasins, permissions, binaires installes et moyens de signature restent en place. Aucun commit, push, build produit ni deploiement.
+
+
+
+## W109-179B - Authenticode isole dans le generateur
+
+PASS reel sous Maintenance avec le moteur signe 7783, le veritable agent 7783 et le certificat public WAPT 0790007d-20181217-150755 : PASS isolated Authenticode, ExitCode=0. L'essai acquis n'a pas ete rejoue.
+
+Le generateur verifie l'agent telecharge puis sa copie d'assemblage via le meme mode isole. Le certificat personnel configure doit etre present dans les certificats WAPT autorises et permettre la signature de code. Le moteur conserve son controle Authenticode Windows et son empreinte approuvee independamment, option transition_engine_signer_sha256. L'inventaire et les controles du paquet sont conserves. Le dossier PADIT-transfer/W109-177-qualification contient la correction et le lanceur reutilise le pin approuve consigne dans W109-126-N5D7B en memoire si le profil ne le contient pas.
+
+Le moteur livre 7783 embarque requireAdministrator. L'appel natif ne fonctionne pas avec un jeton standard (erreur Windows 740 deja constatee), et le manifeste externe de console livre declare asInvoker avec uiAccess. Aucun appel a RunAs n'est ajoute. Relancer la qualification complete depuis PowerShell Maintenance administrateur. La compatibilite avec une console non elevee reste bloquee par le manifeste du moteur. Aucun changement de moteur, protocole, magasin, commit, push ni reconstruction.
+
+
+
+## W109-181A - Premier paquet de transition reel signe
+
+PASS sous Maintenance sur VM109. Le generateur corrige a telecharge l'agent 7783 et son inventaire reel, controle Authenticode en mode isole, signe le paquet, verifie sa signature WAPT et exporte localement 0790007d-padit-transition_1.8.3.7783-1.wapt. SHA256 : 02891D88221F5DF119B07F8958C6D37E6A7553F75CBCBF240FFC879C1CD1FCE3. Le rapport confirme verify_cert=0 et l'absence de publication automatique. Preuves dans C:/Users/Public/Documents/PADIT-transfer/W109-177-export-20261207-100659-3be07936.
+
+Reste a qualifier l'appel du verificateur depuis la console PADIT dans ses conditions normales d'utilisation, en particulier le niveau d'elevation effectif du processus. Le PASS sous Maintenance a ete obtenu en PowerShell administrateur.
+
+Integration locale W109-176 et W109-180 sur release/1.8.3 depuis ebedc9af1015ca998877c7809c3deab938e9ba42. Exports W109-181.diff et W109-181-incremental.bundle dans PADIT-transfer. SOGrid et les artefacts de qualification sont exclus. Les validations acquises ne sont pas rejouees.
