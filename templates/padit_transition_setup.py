@@ -353,8 +353,15 @@ def _authenticate_transition_package(wapt, entry, package_dir):
             not is_zipfile(entry.localpath) or entry._default_md != 'sha256' or
             os.path.normcase(os.path.abspath(entry.sourcespath or '')) != os.path.normcase(package_dir)):
         raise RuntimeError('Transition requires an authenticated WAPT archive')
-    if not entry.check_package_signature(wapt.cabundle):
-        raise RuntimeError('Transition package signer did not authenticate its contents')
+    # WAPT has already authenticated the clean extraction before importing setup.py.
+    # Python 2 can create this one cache file as a side effect of that import.
+    exclusions = entry.manifest_filename_excludes
+    entry.manifest_filename_excludes = exclusions + ['setup.pyc']
+    try:
+        if not entry.check_package_signature(wapt.cabundle):
+            raise RuntimeError('Transition package signer did not authenticate its contents')
+    finally:
+        entry.manifest_filename_excludes = exclusions
 
 
 _INSTALLER_DER = 'certificates/authenticode-installer.der'
