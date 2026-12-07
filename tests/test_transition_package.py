@@ -656,7 +656,6 @@ class TransitionPackageTest(unittest.TestCase):
         with self.assertRaises(Exception):
             prepare(self.console, entry, source, conf, self.root, self.root, capture)
         self.assertEqual(len(calls), 1)
-        self.assertRaises(RuntimeError, namespace['install'])
 
     def test_prepare_only_isolated_policy_dispatch(self):
         entry, source, conf, namespace = self._preparation_fixture(isolated=True)

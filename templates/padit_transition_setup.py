@@ -662,9 +662,9 @@ def install():
     import subprocess
 
     rows = WAPT.waptdb.query(
-        "SELECT id FROM wapt_localstatus WHERE package = ? AND version = ? "
-        "AND process_id = ? AND install_status = 'RUNNING'",
-        (control.package, control.version, os.getpid()))
+        "SELECT id FROM wapt_localstatus WHERE package_uuid = ? AND package = ? AND version = ? "
+        "AND process_id = ? AND install_status IN ('INIT','RUNNING')",
+        (control.package_uuid, control.package, control.version, os.getpid()))
     if len(rows) != 1:
         raise RuntimeError('Cannot identify the running transition package installation')
     install_dir = os.path.abspath(WAPT.wapt_base_dir)

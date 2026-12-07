@@ -5023,3 +5023,10 @@ Le R6034 reproduit provenait de la sonde, qui chargeait deux MSVCR90.dll. La con
 ## W109-199 - Integration locale de la correction Authenticode
 
 Integration sur release/1.8.3 depuis f23e824e323ab8142a91cfafa570e3919f739702. Exports W109-199.diff et W109-199-incremental.bundle dans PADIT-transfer. SOGrid, la sonde et les artefacts compiles sont exclus. Aucune validation acquise rejouee, aucun push ni reconstruction.
+
+
+## W109-209 - Identification native de l'installation du paquet de transition
+
+Le deploiement reel 7786-1 depuis WAPT Community 1.8.2.7393 sur VM103 a atteint setup.install() puis echoue avant la preparation PADIT. Le logger historique n'impose pas RUNNING avant la premiere sortie du paquet. Le template identifie maintenant exactement une ligne par package_uuid, nom, version et PID, avec INIT ou RUNNING. Le controle au redemarrage exige toujours OK sur la ligne exacte, le meme paquet et la meme version.
+
+PASS avec les runtimes locaux 7393 et PADIT 7786 sur des bases temporaires et avec le logger natif : INIT avant sortie, RUNNING apres sortie, refus d'identite non correspondante, refus d'ambiguite, nouvelle ligne apres ERROR, et controle strict OK au demarrage. Le snapshot historique reel sur ces bases, la lecture de la configuration du serveur source et les arguments remis au moteur ont ete verifies sans lancer le moteur ni le relais. Le test existant de preparation authentifiee passe avec les deux runtimes sur un paquet de test signe. Son ancienne assertion appelant le hook hors de tout contexte WAPT a ete retiree. Aucune autre incompatibilite 7393 observee dans cette partie du parcours. La preparation native, le relais et le redeploiement reel sur VM103 restent a qualifier. Aucun commit, push ni reconstruction.
