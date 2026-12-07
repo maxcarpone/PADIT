@@ -5001,3 +5001,25 @@ PASS utilisateur standard acquis. PASS administrateur eleve et PASS SYSTEM (SID 
 ## W109-191 - Integration locale de W109-187 et W109-189
 
 Integration sur release/1.8.3 depuis aecbf0700df910c54c6d8a58461fcaf05b108c27. Le generateur valide le moteur installe via Authenticode Windows, derive son empreinte et conserve les controles d'integrite et la verification isolee de l'agent. Le moteur asInvoker exige un jeton privilegie uniquement pour les commandes de transition. Exports W109-191.diff et W109-191-incremental.bundle dans PADIT-transfer. SOGrid et les artefacts compiles sont exclus. Aucune validation acquise rejouee, aucun push ni reconstruction.
+
+
+## W109-196 - Authenticode et chemins Unicode dans la console 7785
+
+Le TypeError est reproduit sous Python4Delphi Win32 avec la DLL Python 2.7.18 du produit 7785. La valeur Unicode ajoutee a une copie de os.environ etait rejetee par CreateProcess avant le lancement de PowerShell. Le generateur transmet maintenant le chemin comme litteral PowerShell echappe dans -EncodedCommand UTF-16LE et n'utilise plus PADIT_TRANSITION_VERIFY_FILE ni d'environnement personnalise. Le controle Authenticode est conserve.
+
+Essais sous la sonde Python4Delphi : PASS chemins str, unicode, accentue, avec apostrophe et espaces, avec apostrophe typographique, et rejet d'un PE signe altere. PASS generation et export signes avec un dossier Unicode et apostrophe, avec depot, agent et verifications natives simules par le test existant. La qualification de bout en bout avec le depot et la cle reelle reste a executer sous Maintenance.
+
+Rectification : les deux popups R6034 ont ete observees sur VM109 pendant les investigations, pas sur VM107 lors de l'echec de generation. Aucune attribution a l'appel qui levait le TypeError, car celui-ci echouait avant CreateProcess. Les comparaisons locales PowerShell n'ont pas reproduit R6034. Aucun changement de PATH, repertoire courant, DLL, Windows ou redistribuable.
+
+Diff W109-196.diff exporte dans PADIT-transfer. Aucun commit, push ni reconstruction du produit.
+
+
+## W109-198F - Generation reelle dans Python4Delphi et resolution du R6034
+
+PASS sous Maintenance sur VM109. La sonde Python4Delphi Win32 avec Python 2.7.18 du produit 7785 et le generateur corrige a telecharge l'agent 1.8.3.7785 et son inventaire depuis waptworm, execute les controles natifs, signe avec la cle WAPT reelle, verifie la signature et exporte le paquet dans un dossier Unicode. Paquet 0790007d-padit-transition_1.8.3.7785-1.wapt, SHA256 D595E491D7F430A1518179389F04F85704F8673ECABD8F0C39279A27A1C0BF1B. Rapport : WAPT verified, publication none. Preuve : C:/Users/Public/Documents/PADIT-transfer/W109-196-export-été-20261207-121112-7b423d4a/W109-177-result.json.
+
+Le R6034 reproduit provenait de la sonde, qui chargeait deux MSVCR90.dll. La console 7785 connectee sur VM107, au meme stade apres chargement de _ssl.pyd et pythoncom27.dll, ne chargeait que WinSxS 9.00.30729.9635. Le bootstrap de qualification active explicitement le manifeste de la console avant les imports. Le controle apres imports a confirme une seule MSVCR90.dll WinSxS et la sonde a termine sans popup R6034. Ce correctif concerne uniquement la sonde, hors integration Git, sans changement du produit ni du runtime.
+
+## W109-199 - Integration locale de la correction Authenticode
+
+Integration sur release/1.8.3 depuis f23e824e323ab8142a91cfafa570e3919f739702. Exports W109-199.diff et W109-199-incremental.bundle dans PADIT-transfer. SOGrid, la sonde et les artefacts compiles sont exclus. Aucune validation acquise rejouee, aucun push ni reconstruction.

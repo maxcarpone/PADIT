@@ -1000,17 +1000,19 @@ def _verify_transition_executable(path):
     if not 0 < count < len(system):
         raise RuntimeError('Cannot locate the Windows system directory for release verification')
     powershell = os.path.join(system.value, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    env = os.environ.copy()
-    env['PADIT_TRANSITION_VERIFY_FILE'] = path
-    command = ("$ErrorActionPreference='Stop'; "
-               "$s=Get-AuthenticodeSignature -LiteralPath $env:PADIT_TRANSITION_VERIFY_FILE; "
+    unicode_path = path.decode('mbcs') if isinstance(path, str) else path
+    literal_path = re.sub(u"['\u2018\u2019\u201a\u201b]", lambda quote: quote.group() * 2, unicode_path)
+    command = (u"$ErrorActionPreference='Stop'; "
+               u"$s=Get-AuthenticodeSignature -LiteralPath '%s'; "
                "if ($s.Status -ne 'Valid' -or -not $s.SignerCertificate) { exit 1 }; "
                "[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash("
-               "$s.SignerCertificate.RawData)).Replace('-','').ToLowerInvariant()")
+               "$s.SignerCertificate.RawData)).Replace('-','').ToLowerInvariant()" % literal_path)
+    encoded_command = base64.b64encode(command.encode('utf-16le'))
     with _lock_transition_input(path):
         try:
-            pin = subprocess.check_output([powershell, '-NoProfile', '-NonInteractive', '-Command', command],
-                                  env=env, creationflags=0x08000000).strip()
+            pin = subprocess.check_output([powershell, '-NoProfile', '-NonInteractive',
+                                           '-EncodedCommand', encoded_command],
+                                          creationflags=0x08000000).strip()
         except (OSError, subprocess.CalledProcessError):
             raise RuntimeError('A valid Authenticode signature is required for %s' % os.path.basename(path))
         if len(pin) != 64 or any(char not in '0123456789abcdef' for char in pin):
