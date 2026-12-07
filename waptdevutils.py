@@ -1075,7 +1075,8 @@ def _transition_urls(source_server_url, target_server_url, target_repo_url):
 
 
 def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
-        target_server_url, target_repo_url, target_directory, key_password=None, native_https_root=None):
+        target_server_url, target_repo_url, target_directory, key_password=None,
+        native_https_root=None, user_https_certificates=None):
     """Export a transition using the signed agent and configured trust of this console."""
     from ssl import PEM_cert_to_DER_cert
     from waptutils import wget
@@ -1166,19 +1167,36 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
             raise ValueError(u'%s\n%s' % (missing_agent, ensure_unicode(error)))
 
         progress(58)
-        # Checking TLS does not require authenticating to the server application.
-        server.get_requests_session(use_ssl_auth=False).head(
-            target_server_url, verify=server_verify, timeout=server.timeout,
-            allow_redirects=False).close()
+
         tls = SSLCABundle()
         for path in sorted(set((repo_verify or native_https_root, server_verify or native_https_root))):
             tls.add_pems(path)
         # Transport policy 0 does not supply a trust anchor for the migrated agent.
         if not repo_verify or not server_verify:
             tls.add_pems(os.path.join(wapt.wapt_base_dir, 'ssl', 'server'))
+            if user_https_certificates:
+                tls.add_pems(user_https_certificates)
         https_certificate = os.path.join(work, 'https.pem')
         package_certificate = os.path.join(work, 'packages.pem')
         save_certificates(https_certificate, tls.certificates(), u'HTTPS')
+        for endpoint, session, timeout in (
+                (urls['target_server_url'] + '/ping',
+                 server.get_requests_session(use_ssl_auth=False), server.timeout),
+                (urls['target_repo_url'] + '/Packages',
+                 mainrepo.get_requests_session(), mainrepo.timeout)):
+            try:
+                with session:
+                    response = session.head(endpoint, verify=https_certificate,
+                                            timeout=timeout, allow_redirects=False)
+                    try:
+                        if response.status_code != 200:
+                            raise ValueError('HTTP %s' % response.status_code)
+                    finally:
+                        response.close()
+            except (requests.RequestException, IOError, ValueError) as error:
+                raise ValueError(u'Le certificat HTTPS du paquet ne permet pas de joindre %s. '
+                                 u'Verifiez le certificat configure dans WAPT. %s' %
+                                 (endpoint, ensure_unicode(error)))
         save_certificates(package_certificate, authorized_certificates, u'des paquets')
         return build_transition_package(wapt=wapt, mainrepo=mainrepo, agent_path=agent,
             https_certificate_path=https_certificate, package_certificate_path=package_certificate,

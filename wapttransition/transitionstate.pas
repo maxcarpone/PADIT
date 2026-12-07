@@ -44,7 +44,8 @@ type
       const IsolatedService: UnicodeString; ExplicitRecovery: Boolean = False): Boolean;
     function Load(const Path: UnicodeString = ''): TJSONObject;
     function HistoricalSnapshotDigest: string;
-    procedure CheckClaimedRelayPrecheck(Data: TJSONObject);
+    procedure CheckClaimedRelayPrecheck(Data: TJSONObject; AllowFailed: Boolean = False);
+    procedure ArchiveFailedPreparation(Data: TJSONObject; const Snapshot: UTF8String);
     procedure CheckRelayInactivity(Data: TJSONObject);
     procedure Save(Data: TJSONObject);
     procedure EnsureLocalRestorePlan(const PackagesDir: UnicodeString);
@@ -112,7 +113,8 @@ type
       const Snapshot, ManifestDigest: UTF8String): string;
     procedure ReopenPreparation(const TransitionID: string);
     procedure FinalizeTransition(const TransitionID: string);
-    procedure AbandonPreparation(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil);
+    procedure AbandonPreparation(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil;
+      AllowFailed: Boolean = False);
     procedure PrepareFixtureHandoff(const SourceDir: UnicodeString; const Snapshot, ManifestDigest: UTF8String);
     // The fixture owns the returned exclusive admission handle until it finishes.
     function AcquireFixtureHandoff(Producer: THandle; const Database: UnicodeString; Timeout: DWORD): THandle;
@@ -363,7 +365,7 @@ begin
     if (Current <> tsCompleted) or not Field(Data, 'finalizing', jtBoolean).AsBoolean then
       raise ETransitionState.Create('Invalid completion cleanup intent');
   if Data.Find('preparation_archiving') <> nil then
-    if (Current <> tsPrecheck) or
+    if not (Current in [tsPrecheck, tsPrecheckFailed]) or
       ((Data.Find('historical_sha256') = nil) <> (Data.Find('relay_claimed') = nil)) or
       not Field(Data, 'preparation_archiving', jtBoolean).AsBoolean then
       raise ETransitionState.Create('Invalid preparation archival intent');
@@ -802,9 +804,10 @@ begin
   end;
 end;
 
-procedure TTransitionStore.CheckClaimedRelayPrecheck(Data: TJSONObject);
+procedure TTransitionStore.CheckClaimedRelayPrecheck(Data: TJSONObject; AllowFailed: Boolean);
 begin
-  if (Data.Strings['state'] <> StateNames[tsPrecheck]) or
+  if ((Data.Strings['state'] <> StateNames[tsPrecheck]) and
+      not (AllowFailed and (Data.Strings['state'] = StateNames[tsPrecheckFailed]))) or
     (Data.Find('relay_claimed') = nil) or (Data.Find('historical_sha256', jtString) = nil) or
     (Data.Objects['backup'].Find('service_initial_state') <> nil) or
     (Data.Objects['backup'].Find('sha256') <> nil) or HasBackup or InstallerPending then
@@ -1008,6 +1011,57 @@ begin
   end;
 end;
 
+procedure TTransitionStore.ArchiveFailedPreparation(Data: TJSONObject; const Snapshot: UTF8String);
+var
+  ID, Name: string;
+  PreviousBody: UTF8String;
+  PreviousPath: UnicodeString;
+  Previous, Incoming: TJSONObject;
+  OldBuild, OldRevision, NewBuild, NewRevision: QWord;
+
+  function ParseVersion(const Version: string; out Build, Revision: QWord): Boolean;
+  var
+    Separator: Integer;
+    BuildText, RevisionText: string;
+  begin
+    // Transition packages are generated as 1.8.3.<agent build>-<package revision>.
+    Separator := Pos('-', Version);
+    BuildText := Copy(Version, 7, Separator - 7);
+    RevisionText := Copy(Version, Separator + 1, MaxInt);
+    Result := (Copy(Version, 1, 6) = '1.8.3.') and (Separator > 7) and
+      TryStrToQWord(BuildText, Build) and (UIntToStr(Build) = BuildText) and
+      TryStrToQWord(RevisionText, Revision) and (UIntToStr(Revision) = RevisionText);
+  end;
+
+begin
+  CheckClaimedRelayPrecheck(Data, True);
+  ID := Data.Strings['transition_id'];
+  PreviousPath := FRoot + 'staging\historical.json';
+  if (Data.Find('preparation_archiving') <> nil) and not FileExists(PreviousPath) then
+    PreviousPath := FRoot + 'archive\' + UnicodeString(ID) + '\staging\historical.json';
+  CheckStorageFile(PreviousPath);
+  PreviousBody := ReadDocument(PreviousPath);
+  if BytesSHA256(PreviousBody) <> Data.Strings['historical_sha256'] then
+    raise ETransitionState.Create('Protected historical snapshot SHA256 mismatch');
+  Previous := ParseHistoricalSnapshot(PreviousBody);
+  try
+    Incoming := ParseHistoricalSnapshot(Snapshot);
+    try
+      Name := Previous.Get('preparation_package', '');
+      if (Name = '') or (Incoming.Get('preparation_package', '') <> Name) or
+        not ParseVersion(Previous.Get('preparation_version', ''), OldBuild, OldRevision) or
+        not ParseVersion(Incoming.Get('preparation_version', ''), NewBuild, NewRevision) or
+        not ((NewBuild > OldBuild) or ((NewBuild = OldBuild) and (NewRevision > OldRevision))) then
+        raise ETransitionState.Create('Previous precheck failed; a newer version of the same transition package is required');
+    finally
+      Incoming.Free;
+    end;
+  finally
+    Previous.Free;
+  end;
+  AbandonPreparation(ID, nil, True);
+end;
+
 function TTransitionStore.PrepareAuthenticatedPayload(const SourceDir: UnicodeString;
   const Snapshot, ManifestDigest: UTF8String): string;
 var
@@ -1046,7 +1100,10 @@ begin
       if (Existing.Strings['state'] = StateNames[tsPrecheck]) and
         (Existing.Find('historical_sha256') = nil) then
         raise ETransitionState.Create('Interrupted preparation preserved; inspection required');
-      raise ETransitionState.Create('A transition state already exists; preparation refused');
+      if not FIsolated and (Existing.Strings['state'] = StateNames[tsPrecheckFailed]) then
+        ArchiveFailedPreparation(Existing, Snapshot)
+      else
+        raise ETransitionState.Create('A transition state already exists; preparation refused');
     end;
   finally
     Existing.Free;
@@ -1205,7 +1262,7 @@ begin
 end;
 
 procedure TTransitionStore.AbandonPreparation(const TransitionID: string;
-  FixtureScheduler: TRelayScheduler);
+  FixtureScheduler: TRelayScheduler; AllowFailed: Boolean);
 var
   Data: TJSONObject;
   Id: TGUID;
@@ -1260,16 +1317,17 @@ begin
     end;
     if (Data = nil) or (Data.Strings['transition_id'] <> TransitionID) then
       raise ETransitionState.Create('No preparation matches the identifier');
-    if (Data.Strings['state'] <> StateNames[tsPrecheck]) or
+    if ((Data.Strings['state'] <> StateNames[tsPrecheck]) and
+        not (AllowFailed and (Data.Strings['state'] = StateNames[tsPrecheckFailed]))) or
       ((Data.Find('historical_sha256') = nil) <> (Data.Find('relay_claimed') = nil)) or
       (Data.Objects['backup'].Find('service_initial_state') <> nil) or
       (Data.Objects['backup'].Find('sha256') <> nil) or HasBackup or InstallerPending then
       raise ETransitionState.Create('Preparation cannot be abandoned in the current state');
     if Data.Find('relay_claimed') <> nil then
     begin
-      CheckClaimedRelayPrecheck(Data);
+      CheckClaimedRelayPrecheck(Data, AllowFailed);
       if Data.Find('preparation_archiving') = nil then
-        CheckSettledRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), False, False)
+        CheckSettledRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), False, AllowFailed)
       else if not DirectoryExists(Archive + 'staging') then
         CheckSettledRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), True, True)
       else if FIsolated then RequireAbsentRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID))

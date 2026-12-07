@@ -2562,7 +2562,7 @@ var
   URLs: array[0..2] of string;
   OutputDirectory: string;
   WaptContext, TargetRepository, SourceURLArg, TargetServerURLArg, TargetRepoURLArg,
-    OutputDirectoryArg, NativeHTTPSRoot, KeyPassword, BuildResult: Variant;
+    OutputDirectoryArg, NativeHTTPSRoot, UserHTTPSCertificates, KeyPassword, BuildResult: Variant;
 begin
   try
     WaptContext := DMPython.WAPT;
@@ -2578,6 +2578,7 @@ begin
     TargetRepoURLArg := PyUTF8Decode(Trim(URLs[2]));
     OutputDirectoryArg := PyUTF8Decode(OutputDirectory);
     NativeHTTPSRoot := PyUTF8Decode(CARoot());
+    UserHTTPSCertificates := PyUTF8Decode(MakePath([GetAppUserFolder,'ssl','server']));
     KeyPassword := PyUTF8Decode(DMPython.privateKeyPassword);
 
     ShowLoadWait('Génération du paquet de transition en cours...', 0, 100);
@@ -2586,7 +2587,7 @@ begin
         wapt := WaptContext, mainrepo := TargetRepository, source_server_url := SourceURLArg,
         target_server_url := TargetServerURLArg, target_repo_url := TargetRepoURLArg,
         target_directory := OutputDirectoryArg, key_password := KeyPassword,
-        native_https_root := NativeHTTPSRoot);
+        native_https_root := NativeHTTPSRoot, user_https_certificates := UserHTTPSCertificates);
     finally
       VisLoading.StopRequired := False;
       HideLoadWait(False);

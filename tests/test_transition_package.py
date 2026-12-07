@@ -154,7 +154,7 @@ class TransitionPackageTest(unittest.TestCase):
         arguments = dict(self.arguments, **options)
         return waptdevutils.build_transition_package(**arguments)
 
-    def build_from_repository(self, cancel_at=None, missing_inventory=False, verify_cert=None):
+    def build_from_repository(self, cancel_at=None, missing_inventory=False, verify_cert=None, probe_status=200):
         import waptutils
 
         self.inventory['dynamic'] = list(waptdevutils._INVENTORY_DYNAMIC_EFFECTS)
@@ -167,6 +167,8 @@ class TransitionPackageTest(unittest.TestCase):
         self.repo.timeout = 10
         downloads = []
         steps = []
+        probes = []
+        self.repository_probes = probes
 
         class Session(object):
             def __enter__(self):
@@ -176,7 +178,10 @@ class TransitionPackageTest(unittest.TestCase):
                 pass
 
             def head(self, url, **kwargs):
-                assert url == target and kwargs['verify'] == expected_verify
+                assert not kwargs['allow_redirects']
+                with open(kwargs['verify'], 'rb') as stream:
+                    probes.append((url, stream.read()))
+                self.status_code = probe_status
                 return self
 
             def close(self):
@@ -241,6 +246,28 @@ class TransitionPackageTest(unittest.TestCase):
             self.assertEqual(package.read('agent-inventory.json'),
                              waptdevutils._inventory_json(self.inventory_envelope))
             self.assertEqual(package.read('certificates/packages.pem'), self.cert.as_pem())
+            bundle = package.read('certificates/https.pem')
+            self.assertEqual(self.repository_probes, [
+                (arguments['target_server_url'] + '/ping', bundle),
+                (arguments['target_repo_url'] + '/Packages', bundle)])
+
+    def test_repository_reuses_console_server_certificate(self):
+        arguments, downloads, steps = self.build_from_repository(verify_cert=False)
+        user_cert = self.key.build_sign_certificate(cn='Existing console HTTPS certificate')
+        os.mkdir(os.path.join(self.root, 'user-certs'))
+        saved = self.write('user-certs/waptworm.crt', user_cert.as_pem())
+        arguments['user_https_certificates'] = os.path.dirname(saved)
+        exported = waptdevutils.build_transition_package_from_repository(**arguments)
+        with zipfile.ZipFile(exported['localpath']) as package:
+            self.assertIn(user_cert.as_pem(), package.read('certificates/https.pem'))
+
+    def test_repository_https_failure_prevents_signing_and_export(self):
+        arguments, downloads, steps = self.build_from_repository(probe_status=503)
+        with self.assertRaisesRegexp(ValueError, '/ping.*HTTP 503'):
+            waptdevutils.build_transition_package_from_repository(**arguments)
+        self.assertEqual(self.signature_checks, ['wapttransition.exe'])
+        self.assertEqual(os.listdir(self.output), [])
+        self.assertTrue(all(not os.path.exists(path) for url, path in downloads))
 
     def test_repository_https_modes_use_native_settings(self):
         for mode, setting in [('0', False), ('1', True)]:
@@ -432,6 +459,10 @@ class TransitionPackageTest(unittest.TestCase):
             self.assertEqual(self.signature_checks, ['waptagent.exe', 'wapttransition.exe'])
             self.assertEqual(package.read('certificates/https.pem'), self.cert.as_pem())
             self.assertEqual(package.read('certificates/packages.pem'), self.cert.as_pem())
+            bundle = package.read('certificates/https.pem')
+            self.assertEqual(self.repository_probes, [
+                (arguments['target_server_url'] + '/ping', bundle),
+                (arguments['target_repo_url'] + '/Packages', bundle)])
             self.assertNotIn('WAPT/wapt.psproj', names)
             self.assertNotIn('.env', names)
             self.assertFalse(any(name.startswith('.vscode/') for name in names))

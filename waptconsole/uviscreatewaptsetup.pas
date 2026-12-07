@@ -113,7 +113,7 @@ uses
 procedure TVisCreateWaptSetup.FormCloseQuery(Sender: TObject; var CanClose: boolean);
 var
   pingResult: ISuperobject;
-  AbsVerifyCertPath,
+  AbsVerifyCertPath, SharedCertificate,
   ServerSSLPath  :String;
 begin
   CanClose:= True;
@@ -145,6 +145,14 @@ begin
       PingResult := SO(IdhttpGetString(edWaptServerUrl.Text+'/ping','',4000,60000,60000,'','','GET','',AbsVerifyCertPath,
         'application/json',Nil,WaptClientCertFilename,WaptClientKeyFilename));
 
+      if FileExistsUTF8(AbsVerifyCertPath) then
+      begin
+        SharedCertificate := MakePath([GetAppUserFolder,'ssl','server',
+          ExtractFileName(AbsVerifyCertPath)]);
+        if not ForceDirectoriesUTF8(ExtractFileDir(SharedCertificate)) or
+          not CopyFile(AbsVerifyCertPath,SharedCertificate,[cffOverwriteFile],True) then
+          raise Exception.CreateFmt(rsInvalidServerCertificate, [SharedCertificate]);
+      end;
       EdServerCertificate.Text := AbsVerifyCertPath;
       except
         on E:EIdOpenSSLAPICryptoError do
