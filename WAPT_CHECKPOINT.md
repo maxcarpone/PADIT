@@ -5097,3 +5097,102 @@ L'espace temporaire des entrees et de l'assemblage est choisi sur un volume fixe
 Qualification VM109 avec le runtime 7790 : cinq tests cibles PASS couvrant export local, refus d'ecrasement, interruption pendant la copie, sortie native et nettoyage sur erreur de signature. Generation sur fixtures PASS vers un dossier local, un UNC SMB de boucle locale et un lecteur reseau temporaire, depuis un certificat public et une cle WAPT de test chiffree reellement lus sur UNC par les methodes WAPT natives. Dans les trois cas, les deux appels au verificateur utilisaient des fichiers locaux, la destination etait vide avant le transfert, et le seul fichier final a ete signe et verifie nativement par WAPT. Les telechargements et le verdict Authenticode etaient simules dans ces trois essais. Le lecteur a ete retire. La generation avec les cle et depot reels dans la console VM107 reste a qualifier.
 
 Diff W109-251.diff exporte dans PADIT-transfer. Aucun commit, push ni reconstruction du produit ou intervention sur VM103.
+
+## W109-260 - Assemblage Windows 7791 et reprise native sur VM103
+
+VM103, qualification reelle 7791 : generation console VM107, import sur WAPT historique, archivage automatique de PRECHECK_FAILED, nouvelle preparation, relais au redemarrage, HTTPS, sauvegarde, Inno, validation locale et COMPLETED acquis. UUID et paquets historiques conserves. Enregistrement waptworm acquis a 10:06:45, heure locale. Restent en echec : affichage Natif, hosts.padit_transition NULL, joignabilite Socket.IO, sauvegarde et staging non purges, migration.json absent.
+
+Le constructeur copie le runtime autonome, puis synchronise les fichiers produit depuis le commit. common.py etait omis de cette liste. Le common.py du produit 7791, du runtime autonome et de WAPT 7393 local sont identiques (SHA256 400268948E5B2619218BF5D4EC65C328D7D4B4B03C7ECD0F7F45AB794C51CA4F); service.py et waptservice_socketio.py correspondent au depot. Le common.py du commit 8cd2299c4860ae3bc49d6570e2a3cfb59416d1ad definit Wapt.finalize_migration et Wapt.migration_id. L'assemblage synchronise maintenant common.py et supprime le common.pyc herite dans le seul repertoire de sortie. Runtime autonome inchange.
+
+Audit par chemin des 141 fichiers texte produit suivis par Git presents dans l'assemblage 7791 (sources et recettes/configuration, hors dependances et binaires). Apres normalisation CRLF, seul common.py differe parmi les sources comparees. revision.txt differe aussi et correspond a la revision 8cd2299c generee par le constructeur. Aucune autre correction engagee.
+
+### Reprise ciblee VM103, apres validation Maintenance uniquement
+
+Operation sous PowerShell administrateur. Elle remplace le seul module incoherent, sans relancer le paquet ou le relais ni modifier la configuration, les certificats, la base SQLite, le plan ou les preuves de transition. Conserver le module retire hors de l'arbre d'installation. Le service peut automatiquement supprimer la sauvegarde et le staging des qu'il recoit l'acceptation de l'inventaire complet. Si ces preuves doivent etre examinees avant la purge, le faire avant de reactiver le service.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$app = 'C:\Program Files (x86)\wapt'
+$transition = Join-Path $env:ProgramData 'PADIT\Transition'
+$source = 'C:\Users\Public\Documents\PADIT-transfer\W109-260-common-7791.py'
+$module = Join-Path $app 'common.py'
+$expected = '8EE154FBB3D9BBF2886842F032678C43AFBC4C400A5D6417BC73D32878E1B6B7'
+$historical = '400268948E5B2619218BF5D4EC65C328D7D4B4B03C7ECD0F7F45AB794C51CA4F'
+$state = Get-Content -LiteralPath (Join-Path $transition 'state.json') -Raw | ConvertFrom-Json
+if ($state.state -ne 'COMPLETED' -or -not $state.local_install_verified -or $state.finalizing) {
+    throw 'Etat inattendu. Arreter et examiner les preuves.'
+}
+if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Empreinte du common.py correctif inattendue.'
+}
+if ((Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash -ne $historical) {
+    throw 'Empreinte du common.py installe inattendue.'
+}
+$state | Select-Object transition_id, state, local_install_verified
+(Get-Service WAPTService) | Select-Object Name, Status
+$copy = Join-Path $env:LOCALAPPDATA ('W109-260-common-7393-' + [guid]::NewGuid().ToString('N') + '.py')
+Copy-Item -LiteralPath $module -Destination $copy
+if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -ne $historical) {
+    throw 'La copie du module retire ne correspond pas a l original.'
+}
+Stop-Service WAPTService
+(Get-Service WAPTService).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+Copy-Item -LiteralPath $source -Destination $module -Force
+foreach ($name in 'common.pyc', 'common.pyo') {
+    $cache = Join-Path $app $name
+    if (Test-Path -LiteralPath $cache -PathType Leaf) { Remove-Item -LiteralPath $cache -Force }
+}
+if ((Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Empreinte incorrecte apres copie. Laisser le service arrete et examiner.'
+}
+Start-Service WAPTService
+(Get-Service WAPTService).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+```
+
+Le service relit state.json en COMPLETED et programme l'inventaire natif complet signe. Le serveur inscrit la provenance si les quatre blocs requis sont appliques. Le client enregistre localement leur acceptation, puis lance la cloture native avec le service actif. Ne pas lancer le moteur de cloture manuellement. Verification de bout en bout : meme UUID, fiche Migré, provenance confirmee pour le serveur cible et le meme transition_id, journal FINALIZED, migration.json dans ProgramData et backup/staging absents ou vides. En cas d'echec avant acceptation, garder state.json et la sauvegarde pour le diagnostic. Ce parcours peut qualifier la provenance et le nettoyage a partir de la tentative existante. Il ne qualifie pas le futur installateur corrige. Aucune commande executee sur VM103.
+
+### Socket.IO, collecte en lecture seule
+
+Les refus de 10:06:26 et 10:06:27 precedent l'enregistrement de 10:06:45. Le client Socket.IO est independant du planificateur qui journalise l'AttributeError. Les deux versions de get_auth_token sont identiques. Collecter avant le redemarrage du service pour distinguer la reprise spontanee de l'effet d'un redemarrage. Consulter waptservice.log et ses rotations (dossier log sous l'installation par defaut ou chemin reel des parametres NSSM). Rechercher apres 10:06:45 : demande de jeton, message Websocket connect params, refus/exception avec delai de relance, ou Socket IO listening. Les lignes Websocket token peuvent contenir un secret et doivent etre censurees avant partage.
+
+```powershell
+$nssm = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WAPTService\Parameters'
+@($nssm.AppStdout, $nssm.AppStderr) | Where-Object { $_ } | Sort-Object -Unique | ForEach-Object {
+    $log = [Environment]::ExpandEnvironmentVariables($_)
+    Get-ChildItem -LiteralPath (Split-Path -Parent $log) -Filter ((Split-Path -Leaf $log) + '*') -File |
+        Select-String -Pattern 'get_websocket_auth_token|Websocket connect params|Websocket token:|Socket.IO listening|Socket IO Stopped|Starting socketio|Unable to get auth token|403|401' |
+        ForEach-Object {
+            '{0}:{1} {2}' -f $_.Filename, $_.LineNumber, ($_.Line -replace '(Websocket token:).*', '$1 [masque]')
+        }
+}
+```
+
+Sur waptworm, relever les entrees d'acces de VM103 a partir de 10:06:45 pour get_websocket_auth_token, la connexion Socket.IO (ressource effective de la console/du service) et update_host, en conservant heure, fuseau, methode et statut et en masquant les parametres sensibles. Verifier aussi les motifs de refus applicatifs, un HTTP 200 ne garantit pas la delivrance du jeton. L'absence de nouvelle demande, un jeton refuse ou une connexion refusee apres remise du jeton orientent vers trois etapes distinctes. Joignabilite a qualifier separement.
+
+Qualification locale limitee a la comparaison de fichiers, au parseur PowerShell du constructeur et a la verification du diff. Aucun commit, push, build produit ni intervention VM103.
+
+## W109-263 - Cloture native de la migration 7791
+
+VM103, W109-262B/C PASS apres installation du common.py du commit 7791 et redemarrage : agent joignable, pastille verte, statut Migré, inventaire et paquets historiques conserves, reprise des taches normales et disparition de l'AttributeError. La cloture echoue toutes les dix secondes pour {C34E93C5-ABCD-4262-960A-68A8CCAA3DB7} sur Unexpected fields in state document. state.json, backup et staging restent presents; migration.json absent.
+
+Le validateur reconnaissait finalizing=true en COMPLETED, mais ne le comptait pas dans le nombre de champs admis. La correction ajoute uniquement ce champ au comptage. Le rejet des champs inconnus, l'exigence COMPLETED et la valeur true sont conserves. Save valide et persiste l'intention avant toute suppression; le rollback refuse une intention deja persistante. W109-260 reste inclus dans le diff.
+
+Qualification Win32 sous FPC 3.2.2 : compilation ciblee du moteur PASS (sans build produit). Cinq cas PASS dans le validateur Pascal compile, sur un COMPLETED de forme representative de VM103. L'unite de test temporaire expose uniquement la procedure Validate pour l'appeler directement depuis la sonde, avec le meme corps que celui du moteur. COMPLETED sans intention et avec finalizing=true acceptes; finalizing=false et VERIFYING avec finalizing=true refuses; champ inconnu refuse. Aucune sonde integree. Le moteur de serie impose le stockage de production et WAPTService Running pour la cloture; il refuse le stockage isole. La cloture integrale et sa reprise interrompue restent a qualifier sur une VM de test dediee, avec son propre stockage de production et son relais prealablement revendique et desactive. Aucun moteur de test ne doit ecrire dans le stockage de production de VM109. Sur cette fixture, retenir un fichier de staging ouvert sans partage de suppression pour interrompre la purge apres persistance de finalizing; verifier la fermeture du rollback avec le mecanisme natif, liberer le fichier et relancer la cloture. Verifier FINALIZED, la conservation de la provenance et l'absence de fichiers restants. Ne pas simuler l'interruption sur VM103.
+
+### Remplacement cible VM103 apres validation Maintenance
+
+Utiliser le moteur corrige signe via la chaine Authenticode habituelle, avec SHA256 du fichier signe communique par Maintenance. Verifier sa signature, le signataire produit attendu et le SHA256 avant installation. Le binaire de compilation fourni porte le suffixe unsigned et ne doit pas etre installe sur VM103 tel quel.
+
+En PowerShell administrateur, verifier en lecture seule que state.json indique COMPLETED, local_install_verified renseigne et transition_id {C34E93C5-ABCD-4262-960A-68A8CCAA3DB7}. Relever l'etat de backup/staging et l'absence de migration.json. Copier le moteur installe dans un dossier de preuves hors de Program Files et de ProgramData/PADIT/Transition. Arreter WAPTService et attendre Stopped pour eviter une relance concurrente. Copier uniquement le moteur signe vers C:/Program Files (x86)/wapt/wapttransition.exe et reverifier le SHA256 en place. Demarrer WAPTService. Le service utilise l'acceptation d'inventaire deja acquise et relance automatiquement --finalize-local-transition pour le meme GUID. Laisser le service appeler le moteur; ne pas relancer le relais, l'installateur, le paquet ou le rollback. Une relance du service peut declencher la purge definitive immediatement.
+
+Criteres PASS VM103 : FINALIZING puis FINALIZED dans transition.log, migration.json en COMPLETED avec le meme GUID et finalizing=true, state.json absent, backup et staging vides ou absents, VM103 toujours Migré et joignable, sans repetition de Unexpected fields in state document. Conserver les journaux et la provenance. Aucune commande executee sur VM103.
+
+## W109-264A/B/C/D - Cloture reelle qualifiee sur VM103
+
+PASS sous Maintenance avec common.py du commit 7791 et le moteur corrige signe Thouet Software. Apres redemarrage du service, inventaire natif accepte, classification Migré et joignabilite obtenues. W109-260 et W109-263 sont valides sur ce parcours reel.
+
+Transition {C34E93C5-ABCD-4262-960A-68A8CCAA3DB7} : FINALIZING a 09:51:15.695Z, FINALIZED a 09:51:17.039Z. migration.json conserve le meme identifiant; state.json absent; backup et staging a 0 element chacun. Aucune modification manuelle de state.json, aucun ajout de certificat au magasin Windows et aucune migration rejouee.
+
+Restent a qualifier : migration integrale avec le futur build 7792 sans intervention manuelle; reprise apres interruption de la finalisation; rollback reel; joignabilite automatique sans redemarrage supplementaire. La cause initiale du defaut Socket.IO n'est pas etablie. La joignabilite observee apres redemarrage ne valide pas la reconnexion automatique.
+
+Integration consolidee W109-260/W109-263 sur release/1.8.3 depuis 8cd2299c4860ae3bc49d6570e2a3cfb59416d1ad. Export du diff et du bundle incrementaux W109-264 dans PADIT-transfer. Aucun push ni build complet.

@@ -1015,6 +1015,7 @@ foreach ($file in @(
     'COPYING.txt',
     'tranquilit.bmp',
     'wapt.ico',
+    'common.py',
     'waptdevutils.py',
     'cache\icons\unknown.png',
     'wapt-get.exe.manifest',
@@ -1040,6 +1041,12 @@ foreach ($file in @(
     }
 
     Copy-Item -LiteralPath $src -Destination $dst -Force
+}
+
+# Discard bytecode inherited from the autonomous runtime.
+$CommonPyc = Join-Path $Output 'common.pyc'
+if (Test-Path -LiteralPath $CommonPyc) {
+    Remove-Item -LiteralPath $CommonPyc -Force
 }
 
 # ----------------------------------------------------------------------

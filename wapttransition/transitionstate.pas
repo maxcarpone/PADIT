@@ -393,7 +393,7 @@ begin
     raise ETransitionState.Create('Invalid durable local installation verification');
   if Data.Count <> 11 + Ord(Data.Find('installer_failure_plan') <> nil) + Ord(Data.Find('local_install_verified') <> nil) + Ord(Data.Find('installer_success_plan') <> nil) + Ord(Data.Find('restore_plan_sha256') <> nil) + Ord(Data.Find('payload_sha256') <> nil) +
     Ord(Data.Find('relay_claimed') <> nil) +
-    Ord(Data.Find('historical_sha256') <> nil) + Ord(Data.Find('preparation_archiving') <> nil) then
+    Ord(Data.Find('historical_sha256') <> nil) + Ord(Data.Find('preparation_archiving') <> nil) + Ord(Data.Find('finalizing') <> nil) then
     raise ETransitionState.Create('Unexpected fields in state document');
   if Current = tsPrecheck then
     Field(Data, 'previous_state', jtNull)
