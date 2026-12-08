@@ -5196,3 +5196,137 @@ Transition {C34E93C5-ABCD-4262-960A-68A8CCAA3DB7} : FINALIZING a 09:51:15.695Z, 
 Restent a qualifier : migration integrale avec le futur build 7792 sans intervention manuelle; reprise apres interruption de la finalisation; rollback reel; joignabilite automatique sans redemarrage supplementaire. La cause initiale du defaut Socket.IO n'est pas etablie. La joignabilite observee apres redemarrage ne valide pas la reconnexion automatique.
 
 Integration consolidee W109-260/W109-263 sur release/1.8.3 depuis 8cd2299c4860ae3bc49d6570e2a3cfb59416d1ad. Export du diff et du bundle incrementaux W109-264 dans PADIT-transfer. Aucun push ni build complet.
+
+---
+
+## W109-273J — Checkpoint du 8 décembre 2026
+
+### Référence officielle
+
+- Branche : release/1.8.3
+- Commit produit : 4b703bc376f29268f51f1175ea016f665832404a
+- Build Windows : 1.8.3.7793
+- Serveur Debian 12 : 1.8.3.7793
+- Dépôt Codex synchronisé sur 4b703bc3.
+- SOGrid local et artefacts de compilation préservés.
+
+### Qualification du 7792
+
+- VM102 et VM104 : migration et finalisation automatiques PASS.
+- Joignabilité Socket.IO : FAIL.
+- Ne pas refaire les validations déjà acquises.
+
+### Correction Socket.IO — W109-269
+
+- Correctif intégré dans 4b703bc3.
+- 12/12 tests isolés PASS.
+- Renouvellement automatique des jetons observé sur VM106.
+- Connexion effective et reconnexion réelle restant à qualifier.
+- Correctif conservé.
+
+### Qualification du 7793 — W109-271
+
+VM105 :
+- Installation Inno réussie.
+- Blocage en VERIFYING.
+- Tray PADIT 7793 lancé par Explorer lors d'une ouverture RDP.
+- Cause : raccourcis historiques Common Startup encore actifs.
+- Service WAPT arrêté, sauvegarde vérifiée conservée.
+
+VM106 :
+- Installation et vérification locale PASS.
+- Etat COMPLETED, service actif, finalisation absente.
+- Enregistrement refusé pour conflit d'identité cryptographique.
+- UUID identique, mais clés historiques et cible différentes.
+- Refus sécurisé conforme au mécanisme de protection.
+
+### Décision RC1 concernant VM106
+
+ABANDON du chantier des autorisations collectives.
+
+Le scénario VM106 n'est pas représentatif du parc de production,
+dont la base cible proviendra de la restauration de la base historique.
+
+- Aucun développement relatif aux autorisations collectives.
+- Aucun changement de la politique d'enregistrement classique.
+- Conservation de allow_unauthenticated_registration=True.
+- Conservation des protections cryptographiques de transition.
+- Conflits exceptionnels à documenter.
+- Ne pas rouvrir ce chantier pour RC1.
+
+### Correction Startup — W109-273A à I
+
+Solution retenue :
+- Sauvegarde indépendante des raccourcis Common Startup.
+- Tâche temporaire SYSTEM sur événement USER32 1074.
+- Suspension des raccourcis à l'arrêt, pas au déploiement.
+- Fonctionnement historique préservé avant extinction.
+- Vérification de la suspension complète au démarrage.
+- Report sans consommation du relais si preuve incomplète.
+- Report également en cas d'expiration du verrou.
+- Aucune suspension tardive avant Inno.
+- Attente bornée des processus existants : 60 secondes.
+- Restauration après réussite, abandon ou rollback réussi.
+- Issue terminale durable avant republication.
+- Republication idempotente et récupérable.
+- Aucune GPO, ACL supplémentaire ou modification des exécutables.
+
+Diff final NON INTEGRE :
+
+W109-273I.diff
+Taille : 64534 octets
+Fichiers : 11
+SHA256 :
+D48CD7EBD10516AC95F46743F0132A3B17DD1975F8AFA94A7CA5DE0B646ED553
+
+Emplacement :
+C:\Users\Public\Documents\PADIT-transfer\W109-273I.diff
+
+W109-273H.diff conservé comme sauvegarde intermédiaire.
+
+Tests Codex :
+- Compilation Win32 ciblée PASS.
+- 5 scénarios natifs Startup PASS.
+- 5 tests Python PASS.
+- git diff --check PASS.
+- git apply --reverse --check PASS.
+
+Limites restant à qualifier :
+- Sauvegarde protégée : Win32 1307 sous Codex.
+- Déclenchement réel de la tâche SYSTEM à l'arrêt.
+- Report suivi d'un deuxième redémarrage.
+- Contention réelle du verrou.
+- Arrêt annulé pouvant laisser les raccourcis suspendus.
+- Ouvertures de session simultanées.
+- Windows 7 SP1.
+- Reprise depuis un état terminal sur stockage protégé.
+
+### Reprise jeudi 10 décembre 2026 — W109-274A
+
+1. Récupérer W109-273I.diff depuis PADIT-transfer.
+2. Appliquer le diff et qualifier sous Maintenance.
+3. Vérifier notamment le test VerifyProtectedBackup.
+4. Qualifier le mécanisme de tâche planifiée à l'arrêt.
+5. Intégrer et pousser le correctif après validation.
+6. Construire le produit 1.8.3.7794.
+7. Rejouer les migrations depuis les snapshots VM105 et VM106.
+8. Utiliser une identité cible cohérente pour VM106.
+9. Valider FINALIZED, Migré et joignabilité automatique.
+
+Snapshots VM105 et VM106 disponibles.
+VM102, VM103 et VM104 conservées pour les autres qualifications.
+
+Ne pas refaire les investigations W109-271 à W109-273.
+Ne pas rouvrir les autorisations collectives.
+Ne pas ajouter de complexité préventive.
+Privilégier les qualifications réelles et la simplicité.
+
+### Autres acquis RC1
+
+- Robustesse PostgreSQL et Unicode déjà corrigée : 7538c6a9.
+- Tests de non-régression associés : 60/60 PASS.
+- Qualification opérationnelle restante, pas de nouveau développement.
+- Périmètre RC1 inchangé.
+
+Fin de journée : développement gelé.
+Prochain chantier : W109-274A.
