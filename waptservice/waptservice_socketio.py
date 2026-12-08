@@ -27,6 +27,7 @@ import datetime
 import logging
 import threading
 import platform
+import re
 
 try:
     wapt_root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__),'..'))
@@ -179,7 +180,7 @@ class WaptSocketIORemoteCalls(SocketIONamespace):
         self.task_manager = None
         self.wapt = None
         self.config = None
-        self.pool = ThreadPool(5)
+        self.pool = None
 
     def on_trigger_host_action(self,args,result_callback=None):
         try:
@@ -425,8 +426,14 @@ class WaptSocketIORemoteCalls(SocketIONamespace):
         else:
             self.emit("synchronization_not_a_local_remote_repo")
 
-    def on_wapt_force_reconnect(self,args):
-        logger.info('Force disconnect from server... %s'% (args,))
+    def on_error(self, data):
+        raise _SocketIORetry('Socket.IO namespace refused')
+
+    def on_close(self):
+        raise _SocketIORetry('Engine.IO session closed')
+
+    def on_wapt_force_reconnect(self,args=None):
+        logger.info('Socket.IO reconnect requested by server')
         self.disconnect()
 
     def on_message(self,message):
@@ -445,6 +452,115 @@ class WaptSocketIORemoteCalls(SocketIONamespace):
         logger.debug(u'socket.io event : %s, args: %s' % (event,args))
 
 
+class _SocketIORetry(Exception):
+    pass
+
+
+class _SocketIOLogFilter(logging.Filter):
+    """urllib3 logs the request URL, including its authentication query."""
+    def filter(self, record):
+        message = record.getMessage()
+        redacted = re.sub(r'([?&]token=)[^&\s\'"]+', r'\1[redacted]', message)
+        if redacted != message:
+            record.msg, record.args = redacted, ()
+        return True
+
+
+class _WaptSocketIO(SocketIO):
+    """One Engine.IO session per token, with retries owned by the service."""
+    heartbeat_join_timeout = 1.0
+
+    def __init__(self, **kwargs):
+        self._session_started = False
+        self._session_closed = False
+        self._heartbeat_lock = threading.Lock()
+        self._heartbeat_sending = False
+        self._heartbeat_cleanup = False
+        try:
+            super(_WaptSocketIO, self).__init__(**kwargs)
+        except Exception:
+            self._close()
+            raise
+
+    def _get_engineIO_session(self):
+        if self._session_started or self._session_closed:
+            raise _SocketIORetry('Engine.IO session ended')
+        self._session_started = True
+        return super(_WaptSocketIO, self)._get_engineIO_session()
+
+    def _log(self, level, msg, *attrs):
+        # The library logs entire packets and transport exceptions with URLs.
+        # The service reports connection stages without these payloads.
+        pass
+
+    def _ping(self, engineIO_packet_data=''):
+        with self._heartbeat_lock:
+            if self._session_closed:
+                return
+            self._heartbeat_sending = True
+        try:
+            super(_WaptSocketIO, self)._ping(engineIO_packet_data)
+        except _SocketIORetry:
+            # The reader owns the retry; the heartbeat may race with teardown.
+            return
+        finally:
+            with self._heartbeat_lock:
+                self._heartbeat_sending = False
+                cleanup = self._heartbeat_cleanup
+            if cleanup:
+                self._close_transport()
+
+    def _close_transport(self):
+        transport = getattr(self, '_transport_instance', None)
+        session = getattr(self, '_http_session', None)
+        try:
+            websocket = getattr(transport, '_connection', None)
+            if websocket is not None:
+                websocket.close()
+        finally:
+            if session is not None:
+                session.params.pop('token', None)
+                session.close()
+
+    def _close(self):
+        if self._session_closed:
+            return
+        self._session_closed = True
+        self._wants_to_close = True
+        opened = getattr(self, '_opened', False)
+        self._opened = False
+        heartbeat = getattr(self, '_heartbeat_thread', None)
+        transport = getattr(self, '_transport_instance', None)
+        if heartbeat is not None:
+            heartbeat.halt()
+            heartbeat.join(self.heartbeat_join_timeout)
+            if heartbeat.is_alive():
+                # A pending POST may hold the transport's send lock. Leave the
+                # old transport to that heartbeat until its request returns.
+                with self._heartbeat_lock:
+                    if self._heartbeat_sending:
+                        self._heartbeat_cleanup = True
+                        return
+                self._close_transport()
+                return
+        try:
+            if opened and transport is not None:
+                transport.send_packet(1)
+        except Exception:
+            logger.debug('Socket.IO transport closed without acknowledgement')
+        finally:
+            self._close_transport()
+
+    def _on_disconnect(self, packet):
+        super(_WaptSocketIO, self)._on_disconnect(packet)
+        raise _SocketIORetry('Socket.IO namespace disconnected')
+
+    def _on_event(self, packet):
+        if not getattr(packet.namespace, '_connected', False):
+            raise _SocketIORetry('Socket.IO namespace not authenticated')
+        return super(_WaptSocketIO, self)._on_event(packet)
+
+
 class WaptSocketIOClient(threading.Thread):
     def __init__(self,config_filename = 'c:/wapt/wapt-get.ini',task_manager=None,request_timeout=None):
         threading.Thread.__init__(self)
@@ -454,102 +570,86 @@ class WaptSocketIOClient(threading.Thread):
         self.config = WaptServiceConfig(config_filename)
         self.socketio_client = None
         self.wapt_remote_calls = None
-        self.server_authorization_token = None
+        self.remote_call_pool = ThreadPool(5)
         if request_timeout is None:
             request_timeout = self.config.websockets_request_timeout
         self.request_timeout = request_timeout
 
+    def _connect(self, wapt):
+        token = wapt.get_auth_token('websocket')
+        if not token:
+            raise _SocketIORetry('Socket.IO token unavailable')
+        kwargs = dict(
+            params={'uuid': wapt.host_uuid, 'token': token},
+            cert=(wapt.get_host_certificate_filename(), wapt.get_host_key_filename()))
+        proxies = self.config.waptserver.proxies
+        if proxies and proxies.get(self.config.websockets_proto) is not None:
+            kwargs['proxies'] = proxies
+
+        return _WaptSocketIO(
+            host="%s://%s" % (self.config.websockets_proto, self.config.websockets_host),
+            port=self.config.websockets_port,
+            Namespace=WaptSocketIORemoteCalls,
+            resource=self.config.websockets_root,
+            verify=self.config.websockets_verify_cert,
+            wait_for_connection=False,
+            transport=['websocket'],
+            ping_interval=self.config.websockets_ping,
+            hurry_interval_in_seconds=self.config.websockets_hurry_interval,
+            request_timeout=self.request_timeout,
+            **kwargs)
+
     def run(self):
-        self.config.reload_if_updated()
-        with Wapt(config_filename = self.config.config_filename) as tmp_wapt:
-            logger.info('Starting socketio on "%s://%s:%s" ...' % (self.config.websockets_proto,self.config.websockets_host,self.config.websockets_port))
-            logger.debug('Certificate checking : %s' %  self.config.websockets_verify_cert)
+        pool_logger = logging.getLogger('urllib3.connectionpool')
+        log_filter = _SocketIOLogFilter()
+        pool_logger.addFilter(log_filter)
+        try:
+            self.config.reload_if_updated()
+            with Wapt(config_filename=self.config.config_filename) as wapt:
+                self._run_connections(wapt)
+        finally:
+            pool_logger.removeFilter(log_filter)
 
-            def get_connect_params(wapt):
-                connect_params = {'uuid': wapt.host_uuid}
-                if not self.server_authorization_token:
+    def _run_connections(self, wapt):
+        while True:
+            client = None
+            try:
+                if self.config.reload_if_updated():
+                    wapt.reload_config_if_updated()
+                if self.config.websockets_host:
+                    client = self._connect(wapt)
+                    namespace = client.get_namespace()
+                    namespace.wapt = wapt
+                    namespace.config = self.config
+                    namespace.task_manager = self.task_manager
+                    namespace.pool = self.remote_call_pool
+                    interval = self.config.websockets_check_config_interval
+                    client.wait(interval, for_connect=True)
+                    if not client.connected or not getattr(namespace, '_connected', False):
+                        raise _SocketIORetry('Socket.IO namespace not authenticated')
+
+                    self.socketio_client = client
+                    logger.info('Socket.IO namespace authenticated')
+                    while not self.config.reload_if_updated():
+                        client.emit('wapt_pong')
+                        start = time.time()
+                        client.wait(interval)
+                        if (not client.connected or not getattr(namespace, '_connected', False) or
+                                time.time() - start < interval - 2):
+                            raise _SocketIORetry('Socket.IO session ended')
+                    wapt.reload_config_if_updated()
+            except Exception as error:
+                # The underlying exception can contain the token or request URL.
+                reason = error.args[0] if type(error) is _SocketIORetry else type(error).__name__
+                logger.info('Socket.IO retry in %ss (%s)', self.config.websockets_retry_delay, reason)
+            finally:
+                self.socketio_client = None
+                if client is not None:
                     try:
-                        self.server_authorization_token = wapt.get_auth_token('websocket')
-                        logger.info('Websocket token: %s' % self.server_authorization_token)
-                        connect_params['token'] = self.server_authorization_token
-                    except Exception as e:
-                        logger.warning('Websocket connect params: %s' % e)
-                        self.server_authorization_token = None
-                return {'params':connect_params,
-                        'cert'  :(wapt.get_host_certificate_filename(),wapt.get_host_key_filename())}
-            while True:
-                try:
-                    connect_params = get_connect_params(tmp_wapt)
-                    if not self.socketio_client and self.config.websockets_host:
-                        logger.debug('Creating socketio client')
-                        logger.debug('Proxies : %s'%self.config.waptserver.proxies)
-                        # bug in socketio... ? we must not pass proxies at all (even None) if we don"t want to switch to polling mode...
-                        kwargs = {}
-                        if self.config.waptserver.proxies and self.config.waptserver.proxies.get(self.config.websockets_proto,None) is not None:
-                            kwargs['proxies'] = self.config.waptserver.proxies
-
-                        kwargs.update(connect_params)
-                        self.socketio_client = SocketIO(
-                                host="%s://%s" % (self.config.websockets_proto,self.config.websockets_host),
-                                port=self.config.websockets_port,
-                                Namespace = WaptSocketIORemoteCalls,
-                                resource=self.config.websockets_root,
-                                verify=self.config.websockets_verify_cert,
-                                wait_for_connection = False,
-                                transport = ['websocket'],
-                                ping_interval = self.config.websockets_ping,
-                                hurry_interval_in_seconds = self.config.websockets_hurry_interval,
-                                request_timeout = self.request_timeout,
-                                **kwargs)
-                        self.socketio_client.get_namespace().wapt = tmp_wapt
-                        self.socketio_client.get_namespace().config = self.config
-                        self.socketio_client.get_namespace().task_manager = self.task_manager
-
-                    if self.socketio_client and self.config.websockets_host:
-                        if not self.socketio_client.connected:
-                            self.socketio_client._http_session.update(connect_params)
-                            self.socketio_client.define(WaptSocketIORemoteCalls)
-                            self.socketio_client.get_namespace().wapt = tmp_wapt
-                            self.socketio_client.get_namespace().task_manager = self.task_manager
-                            self.socketio_client.connect('')
-                        else:
-                            # be sure server DB is aware of the current connection.
-                            # could be avoided
-                            self.socketio_client.emit('wapt_pong')
-
-                        if self.socketio_client.connected:
-                            logger.info('Socket IO listening for %ss' % self.config.websockets_check_config_interval )
-                            startwait = time.time()
-                            self.socketio_client.wait(self.config.websockets_check_config_interval)
-                            # QAD workaround for cases where server disconnect but client is between 2 states.
-                            # In this case; wait() immediately returns, leading to an indefinite loop eating 1 core.
-                            if time.time() - startwait < self.config.websockets_check_config_interval-2:
-                                raise Exception('Websocket client seems disconnected. Force Websocket connection to be recreated')
-
-                    elif not self.config.websockets_host:
-                        self.socketio_client = None
-                        time.sleep(self.config.websockets_retry_delay)
-                    else:
-                        time.sleep(self.config.websockets_retry_delay)
-
-                    if self.config.reload_if_updated():
-                        tmp_wapt.reload_config_if_updated()
-                        if self.socketio_client:
-                            self.socketio_client.disconnect()
-                        raise EWaptException('Configuration changed, force Websocket connection to be recreated')
-
-
-                except Exception as e:
-                    try:
-                        # reset token
-                        self.server_authorization_token = None
-                        self.config.reload_if_updated()
-                        if self.socketio_client:
-                            self.socketio_client = None
-                    finally:
-                        logger.info(u'Exception %s, Socket IO Stopped, waiting %ss before retrying' %
-                            (repr(e),self.config.websockets_retry_delay))
-                        time.sleep(self.config.websockets_retry_delay)
+                        client.disconnect()
+                    except Exception:
+                        logger.debug('Socket.IO session cleanup reported an error')
+            time.sleep(self.config.websockets_retry_delay)
 
 if __name__ == "__main__":
     pass
