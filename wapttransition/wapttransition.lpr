@@ -66,15 +66,10 @@ begin
     end;
   end
   else
-  begin
-    if ParamStr(1) = '--suspend-startup' then RequireSystemRelayProcess;
     Store := TTransitionStore.Create;
-  end;
   try
     if ParamStr(1) = '--record-authenticated-payload' then
       Store.RecordAuthenticatedPayload(ParamStr(2))
-    else if ParamStr(1) = '--suspend-startup' then
-      Store.SuspendStartupAtShutdown(ParamStr(2))
     else if Store.StartupReadyAtBoot(ParamStr(2)) then
     begin
       BeginHistoricalRelayAttempt(UnicodeString(ParamStr(2)), Root);
@@ -200,7 +195,7 @@ begin
       (ParamStr(1) = '--finalize-local-transition')) then
       TransitionCommand := @HandleOrchestrationResume
     else if (ParamCount = 2) and ((ParamStr(1) = '--historical-relay') or
-      (ParamStr(1) = '--record-authenticated-payload') or (ParamStr(1) = '--suspend-startup')) then
+      (ParamStr(1) = '--record-authenticated-payload')) then
       TransitionCommand := @HandleStagedPayload
     else
     begin

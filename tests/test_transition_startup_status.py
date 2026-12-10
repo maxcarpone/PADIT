@@ -84,6 +84,18 @@ class StartupReportSourceTest(unittest.TestCase):
         verified = handler.split('else if Store.StartupReadyAtBoot', 1)[1]
         self.assertIn('BeginHistoricalRelayAttempt', verified)
 
+    def test_deployment_suspends_and_verifies_before_arming_boot_relay(self):
+        state = self.source('transitionstate.pas')
+        arm = state.split('procedure TTransitionStore.ArmPreparedStartupRelay', 1)[1]
+        arm = arm.split('procedure TTransitionStore.SetStartupSuspended', 1)[0]
+        self.assertLess(arm.index('PrepareStartupBackup(Data)'), arm.index('try'))
+        prepare, failure = arm.split('except', 1)
+        self.assertLess(prepare.index('SetStartupSuspended(True, False)'),
+                        prepare.index('RequireStartupSuspension(Data, False)'))
+        self.assertLess(prepare.index('RequireStartupSuspension(Data, False)'),
+                        prepare.index('ScheduleHistoricalRelay('))
+        self.assertLess(failure.index('RestoreStartup;'), failure.index('raise;'))
+
     def test_install_checks_suspension_without_trying_to_move_links(self):
         state = self.source('transitionstate.pas')
         install = state.split('function TTransitionStore.InstallApprovedPayload', 1)[1]

@@ -42,7 +42,7 @@ type
     procedure SetStartupSuspended(Suspend: Boolean; Quiesce: Boolean = True;
       VerifyOnly: Boolean = False);
     procedure RequireStartupSuspension(Data: TJSONObject; Quiesce: Boolean);
-    procedure RestoreStartupAndRemoveTask;
+    procedure RestoreStartup;
     procedure ArmPreparedStartupRelay(Data: TJSONObject; Resume: Boolean);
     function InstallApprovedPayload(Timeout: DWORD;
       const RestoreScope, InstalledFiles: TBackupPaths): Boolean;
@@ -109,7 +109,6 @@ type
     procedure RecordFixturePayload(const Snapshot, ManifestDigest: UTF8String);
     procedure ResumePreparedRelay(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil;
       FixtureIdle: TProcedure = nil);
-    procedure SuspendStartupAtShutdown(const TransitionID: string);
     function StartupReadyAtBoot(const TransitionID: string): Boolean;
     function ProgramPreparedRelay(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil;
       FixtureAtStartup: Boolean = False): string;
@@ -498,7 +497,7 @@ end;
 procedure TTransitionStore.RecordPrecheckFailure(const Diagnostic: string);
 begin
   CommitState(tsPrecheckFailed, Diagnostic);
-  RestoreStartupAndRemoveTask;
+  RestoreStartup;
 end;
 
 destructor TTransitionStore.Destroy;
@@ -812,11 +811,12 @@ var
 begin
   ID := UnicodeString(Data.Strings['transition_id']);
   PrepareStartupBackup(Data);
-  SetShutdownStartupTask(FRoot, ID, True);
   try
+    SetStartupSuspended(True, False);
+    RequireStartupSuspension(Data, False);
     ScheduleHistoricalRelay(FRoot, ID, Data.Strings['payload_sha256'], Resume);
   except
-    SetShutdownStartupTask(FRoot, ID, False);
+    RestoreStartup;
     raise;
   end;
 end;
@@ -856,42 +856,9 @@ begin
   end;
 end;
 
-procedure TTransitionStore.RestoreStartupAndRemoveTask;
-var
-  Data: TJSONObject;
+procedure TTransitionStore.RestoreStartup;
 begin
-  if FIsolated then Exit;
-  Data := Load;
-  try
-    SetShutdownStartupTask(FRoot, UnicodeString(Data.Strings['transition_id']), False);
-    SetStartupSuspended(False);
-  finally
-    Data.Free;
-  end;
-end;
-
-procedure TTransitionStore.SuspendStartupAtShutdown(const TransitionID: string);
-var
-  Data: TJSONObject;
-  Locks: TPayloadLocks;
-begin
-  if FIsolated then raise ETransitionState.Create('Shutdown suspension requires production storage');
-  RequireStagedRelayImage;
-  CheckShutdownStartupTask(FRoot, UnicodeString(TransitionID));
-  ReopenPreparation(TransitionID);
-  Data := Load;
-  try
-    LockVerifiedPayload(FRoot + 'staging\payload', Data.Strings['payload_sha256'], Locks);
-    try
-      PrepareStartupBackup(Data);
-      SetStartupSuspended(True, False);
-      TryLog('WAPT Startup shortcuts suspended at shutdown');
-    finally
-      ReleasePayload(Locks);
-    end;
-  finally
-    Data.Free;
-  end;
+  SetStartupSuspended(False);
 end;
 
 procedure TTransitionStore.RequireStartupSuspension(Data: TJSONObject; Quiesce: Boolean);
@@ -1198,7 +1165,7 @@ begin
         if not FIsolated then CheckRelayInactivity(Data)
         else if Assigned(FixtureIdle) then FixtureIdle();
       end;
-      if (Action = reaCleanup) and (Data.Find('finalizing') = nil) then RestoreStartupAndRemoveTask;
+      if (Action = reaCleanup) and (Data.Find('finalizing') = nil) then RestoreStartup;
       Result := Action;
       if Action = reaCleanup then TryLog('Historical relay task removed')
       else if Action = reaResume then TryLog('Historical relay already claimed; verified without taking control again')
@@ -1416,7 +1383,7 @@ begin
       raise ETransitionState.Create('PADIT service is not running');
     if Data.Find('finalizing') = nil then
     begin
-      RestoreStartupAndRemoveTask;
+      RestoreStartup;
       CheckSettledRelay(nil, FRoot, UnicodeString(TransitionID), True, True);
       Data.Add('finalizing', True);
       Save(Data);
@@ -1549,7 +1516,7 @@ begin
     CheckStorageTree(ExcludeTrailingPathDelimiter(Archive));
     if (Data.Find('relay_claimed') <> nil) and not DirectoryExists(Archive + 'staging') then
       CheckSettledRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), True, True);
-    RestoreStartupAndRemoveTask;
+    RestoreStartup;
     ArchiveDirectory('staging');
     ArchiveDirectory('logs');
     SecureDirectory(FRoot + 'staging');
@@ -2033,7 +2000,7 @@ begin
             end;
           end;
           CommitState(FailureState, Diagnostic);
-          if FailureState = tsAborted then RestoreStartupAndRemoveTask;
+          if FailureState = tsAborted then RestoreStartup;
           raise;
         end;
       end;
@@ -2090,7 +2057,7 @@ begin
     Data.Free;
   end;
   Result := CommitState(tsAborted, 'Interrupted backup preserved; historical service restored');
-  RestoreStartupAndRemoveTask;
+  RestoreStartup;
 end;
 
 function TTransitionStore.ResumeClaimedOrchestration(const TransitionID: string; Timeout: DWORD;
@@ -2113,7 +2080,7 @@ begin
     try
       if not RequestRollback and (ParseState(Data.Strings['state']) in [tsCompleted, tsRolledBack, tsAborted, tsPrecheckFailed]) then
       begin
-        if Data.Find('finalizing') = nil then RestoreStartupAndRemoveTask;
+        if Data.Find('finalizing') = nil then RestoreStartup;
         Exit(True);
       end;
       if Data.Strings['state'] = StateNames[tsPrecheck] then CheckRelayInactivity(Data);
@@ -2512,7 +2479,7 @@ begin
         Backup.Free;
       end;
       Result := CommitState(tsCompleted);
-      RestoreStartupAndRemoveTask;
+      RestoreStartup;
       try
         RetireHistoricalRelay(FRoot, UnicodeString(ID), True);
       except
@@ -2722,7 +2689,7 @@ begin
             raise;
           end;
           CommitState(tsAborted);
-          RestoreStartupAndRemoveTask;
+          RestoreStartup;
         end;
         raise;
       end;
@@ -3099,7 +3066,7 @@ begin
           RestoreBackupService(Service, InitialState);
           if InitialState = SERVICE_RUNNING then RequireWaptIdle(Port, BackupServiceState(Service));
           Result := CommitState(tsRolledBack) and StartedJournal;
-          RestoreStartupAndRemoveTask;
+          RestoreStartup;
           if not FIsolated then
             try
               RetireHistoricalRelay(FRoot, UnicodeString(TransitionID), True);

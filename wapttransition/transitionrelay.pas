@@ -14,7 +14,7 @@ type
 
   TRelayTask = record
     Name, ImagePath, WorkingDirectory, Arguments, Principal: UnicodeString;
-    AtStartup, OnShutdown: Boolean;
+    AtStartup: Boolean;
   end;
 
   TRelayTaskStatus = (rtsAbsent, rtsBoot, rtsImmediate, rtsDisabled);
@@ -41,8 +41,6 @@ function CreateWindowsRelayFixtureScheduler: TRelayScheduler;
 procedure StageInitialRelayAttempt(const Root, ID: UnicodeString; AtStartup: Boolean);
 {$ENDIF}
 procedure RequireSystemRelayProcess;
-procedure SetShutdownStartupTask(const Root, ID: UnicodeString; Enable: Boolean);
-procedure CheckShutdownStartupTask(const Root, ID: UnicodeString);
 procedure CancelUnclaimedBootRelay(Scheduler: TRelayScheduler; const Root, ID: UnicodeString);
 procedure CheckSettledRelay(Scheduler: TRelayScheduler; const Root, ID: UnicodeString;
   Remove, AllowAbsent: Boolean);
@@ -78,9 +76,6 @@ const
   TaskCreate = 2;
   TaskLogonServiceAccount = 5;
   TaskTriggerBoot = 8;
-  TaskTriggerEvent = 0;
-  ShutdownSubscription = '<QueryList><Query Id="0" Path="System"><Select Path="System">' +
-    '*[System[Provider[@Name=''User32''] and EventID=1074]]</Select></Query></QueryList>';
   TaskActionExec = 0;
   TaskInstancesIgnoreNew = 2;
   TaskRunLevelHighest = 1;
@@ -135,7 +130,6 @@ begin
   Result.Arguments := '--historical-relay ' + TransitionID;
   Result.Principal := SystemSID;
   Result.AtStartup := AtStartup;
-  Result.OnShutdown := False;
 end;
 
 procedure ProgramRelay(Scheduler: TRelayScheduler; const ProtectedRoot, TransitionID: UnicodeString;
@@ -363,20 +357,11 @@ begin
   Settings.DisallowStartIfOnBatteries := False;
   Settings.StopIfGoingOnBatteries := False;
   Settings.ExecutionTimeLimit := WideString('PT0S');
-  Settings.AllowDemandStart := not (Task.AtStartup or Task.OnShutdown);
-  if Task.OnShutdown then
-  begin
-    Settings.StartWhenAvailable := False;
-    Settings.ExecutionTimeLimit := WideString('PT1M');
-    Trigger := Definition.Triggers.Create(TaskTriggerEvent);
-    Trigger.Subscription := WideString(ShutdownSubscription);
-    Trigger.Enabled := True;
-  end
-  else if Task.AtStartup then
+  Settings.AllowDemandStart := not Task.AtStartup;
+  if Task.AtStartup then
   begin
     Trigger := Definition.Triggers.Create(TaskTriggerBoot);
     Trigger.Enabled := True;
-    Settings.AllowDemandStart := False;
   end;
   // Without a trigger, immediate mode runs only on the explicit Run request.
   Action := Definition.Actions.Create(TaskActionExec);
@@ -842,84 +827,6 @@ begin
     end;
   finally
     for I := High(Pins) downto Low(Pins) do CloseHandle(Pins[I]);
-  end;
-end;
-
-function ShutdownStartupTask(const Root, ID: UnicodeString): TRelayTask;
-begin
-  Result := RelayTask(Root, ID, False);
-  Result.Name := Result.Name + '-Startup';
-  Result.OnShutdown := True;
-  Result.Arguments := '--suspend-startup ' + ID;
-end;
-
-function FindShutdownStartupTask(Scheduler: TWindowsRelayScheduler; const Task: TRelayTask): OleVariant;
-var
-  Triggers, Trigger: OleVariant;
-begin
-  Result := Scheduler.FindOwned(Task);
-  if VarIsEmpty(Result) then Exit;
-  Triggers := Result.Definition.Triggers;
-  if Integer(Triggers.Count) <> 1 then
-    raise ETransitionRelay.Create('Startup suspension task has unexpected triggers');
-  Trigger := Triggers.Item[1];
-  if (Integer(Trigger.&Type) <> TaskTriggerEvent) or not Boolean(Trigger.Enabled) or
-    (UnicodeString(Trigger.Subscription) <> ShutdownSubscription) or
-    Boolean(Result.Definition.Settings.AllowDemandStart) then
-    raise ETransitionRelay.Create('Startup suspension task has an unexpected trigger');
-end;
-
-procedure SetShutdownStartupTask(const Root, ID: UnicodeString; Enable: Boolean);
-var
-  Scheduler: TWindowsRelayScheduler;
-  Task: TRelayTask;
-  Registered: OleVariant;
-begin
-  Task := ShutdownStartupTask(Root, ID);
-  OleCheck(CoInitialize(nil));
-  try
-    Scheduler := TWindowsRelayScheduler.Create;
-    try
-      Registered := FindShutdownStartupTask(Scheduler, Task);
-      if Enable then
-      begin
-        if VarIsEmpty(Registered) then Scheduler.RegisterNew(Task)
-        else if not Boolean(Registered.Enabled) then Registered.Enabled := True;
-      end
-      else if not VarIsEmpty(Registered) then
-      begin
-        Registered.Enabled := False;
-        Scheduler.DeleteOwned(Task);
-      end;
-    finally
-      VarClear(Registered);
-      Scheduler.Free;
-    end;
-  finally
-    CoUninitialize;
-  end;
-end;
-
-procedure CheckShutdownStartupTask(const Root, ID: UnicodeString);
-var
-  Scheduler: TWindowsRelayScheduler;
-  Registered: OleVariant;
-begin
-  RequireSystemRelayProcess;
-  OleCheck(CoInitialize(nil));
-  try
-    Scheduler := TWindowsRelayScheduler.Create;
-    try
-      Registered := FindShutdownStartupTask(Scheduler, ShutdownStartupTask(Root, ID));
-      if VarIsEmpty(Registered) then raise ETransitionRelay.Create('Missing Startup suspension task');
-      if not Boolean(Registered.Enabled) or (Integer(Registered.GetInstances(0).Count) = 0) then
-        raise ETransitionRelay.Create('Startup suspension task is not running');
-    finally
-      VarClear(Registered);
-      Scheduler.Free;
-    end;
-  finally
-    CoUninitialize;
   end;
 end;
 

@@ -669,7 +669,7 @@ def install_fixture(wapt, entry, package_dir, fixture, config_path, install_dir,
 
 
 def install():
-    """Stage a verified transition and arm it for the next Windows boot."""
+    """Stage the transition, suspend Startup shortcuts and arm the boot relay."""
     import subprocess
 
     rows = WAPT.waptdb.query(
