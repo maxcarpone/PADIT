@@ -104,24 +104,15 @@ begin
   RequireHealthyHistoricalService(SERVICE_STOPPED);
   WriteLn('PASS PAUSED refused, existing running and stopped paths retained');
 
-  Runtime := UnicodeString(ParamStr(2));
-  if ParamStr(1) = 'runtime-pass' then
-  begin
-    RequireHealthyHistoricalRuntime(Runtime, 5000);
-    WriteLn('PASS historical Python import without bytecode');
-  end
-  else if (ParamStr(1) = 'runtime-missing') or (ParamStr(1) = 'runtime-import-error') then
-  begin
-    try
-      RequireHealthyHistoricalRuntime(Runtime, 5000);
-      raise Exception.Create('Incomplete historical Python accepted');
-    except
-      on E: ELocalPrecheck do
-        if ParamStr(1) = 'runtime-missing' then
-          Check(Pos('site-packages is missing', E.Message) <> 0, E.Message)
-        else
-          Check(Pos('import requests failed', E.Message) <> 0, E.Message);
-    end;
-    WriteLn('PASS incomplete historical Python deferred: ', ParamStr(1));
+  Runtime := Root + 'historical\waptpython.exe';
+  try
+    RequireHistoricalSitePackages(Runtime);
+    raise Exception.Create('Missing historical site-packages accepted');
+  except
+    on E: ELocalPrecheck do Check(Pos('site-packages is missing', E.Message) <> 0, E.Message);
   end;
+  Check(ForceDirectories(Root + 'historical\lib\site-packages'),
+    'Cannot create the historical site-packages fixture');
+  RequireHistoricalSitePackages(Runtime);
+  WriteLn('PASS historical site-packages presence and absence');
 end.

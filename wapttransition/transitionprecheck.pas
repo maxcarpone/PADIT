@@ -45,7 +45,7 @@ procedure WaitForHistoricalUpgrade(Deadline: QWord; Preparing: Boolean;
   Probe: THistoricalUpgradeProbe = nil);
 function HistoricalUpgradeProcess: UnicodeString;
 procedure RequireHealthyHistoricalService(State: DWORD);
-procedure RequireHealthyHistoricalRuntime(const Runtime: UnicodeString; Timeout: DWORD);
+procedure RequireHistoricalSitePackages(const Runtime: UnicodeString);
 procedure WaitForPreparationProducer(PID, ServicePID, TaskID: DWORD; Created: QWord;
   const Image: UnicodeString; Timeout: DWORD);
 procedure RequireHistoricalQuiescence(Service: THistoricalService; Timeout: DWORD);
@@ -90,7 +90,7 @@ procedure CheckTransitionSecurity(const PackageDir: UnicodeString;
 implementation
 
 uses Classes, IniFiles, jsonparser, jsonscanner,
-  WinHttp, ShellApi, transitionstorage, transitionbackup, transitionhandoff, transitionbackupwindows, transitioninstall;
+  WinHttp, ShellApi, transitionstorage, transitionbackup, transitionhandoff, transitionbackupwindows;
 
 const
   UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\';
@@ -766,24 +766,10 @@ begin
   Require(State in [SERVICE_RUNNING, SERVICE_STOPPED], 'Historical WAPT service is not stable');
 end;
 
-procedure RequireHealthyHistoricalRuntime(const Runtime: UnicodeString; Timeout: DWORD);
-const
-  ImportProbe = '-B -E -s -c "import os, sys; del sys.path[0]; import requests; ' +
-    'root = os.path.join(os.path.dirname(sys.executable), ''lib'', ''site-packages'', ''''); ' +
-    'assert os.path.normcase(os.path.abspath(requests.__file__)).startswith(os.path.normcase(root))"';
-var
-  Code: DWORD;
+procedure RequireHistoricalSitePackages(const Runtime: UnicodeString);
 begin
   if not DirectoryExists(ExtractFilePath(Runtime) + 'lib\site-packages') then
     raise ELocalPrecheck.Create('Historical Python runtime incomplete: lib\site-packages is missing');
-  try
-    Code := RunLockedInstaller(Runtime, ImportProbe, Timeout);
-  except
-    on E: Exception do
-      raise ELocalPrecheck.Create('Historical Python runtime probe failed: ' + E.Message);
-  end;
-  if Code <> 0 then
-    raise ELocalPrecheck.CreateFmt('Historical Python runtime unhealthy: import requests failed (exit %d)', [Code]);
 end;
 
 function QueryTrayImage(Process: THandle; Flags: DWORD; Path: PWideChar; var Size: DWORD): BOOL; stdcall;

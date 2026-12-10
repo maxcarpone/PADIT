@@ -1033,7 +1033,7 @@ begin
         Runtime := IncludeTrailingPathDelimiter(UTF8Decode(Details.Strings['install_dir'])) +
           'waptpython.exe';
         CheckLocalPath(Runtime);
-        if Deadline <> 0 then RequireHealthyHistoricalRuntime(Runtime, Remaining(15000));
+        if Deadline <> 0 then RequireHistoricalSitePackages(Runtime);
         Payload := FRoot + 'staging\payload';
         Code := RunLockedInstaller(Runtime, '-B -E "' + Payload + '\setup.py" --verify-package-ok "' + Path + '"',
           Remaining(60000));
