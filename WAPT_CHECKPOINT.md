@@ -5330,3 +5330,239 @@ Privilégier les qualifications réelles et la simplicité.
 
 Fin de journée : développement gelé.
 Prochain chantier : W109-274A.
+
+---
+
+## W109-274 à W109-282 — Qualification Windows du 10/12/2026
+
+### Référence officielle validée
+
+- Branche : release/1.8.3
+- Commit produit : 1c5b6399c95048934644172271c56ec2ac9938a0
+- Version : PADIT Community 1.8.3.7796
+- Serveur : Debian 12 Bookworm, waptworm
+- Windows : x86, runtime existant inchangé
+- Setup Windows signé : 39762184 octets
+- SHA256 :
+  A0F9EF42FAF46831CF24A92D667685886FE99133A70A39AED7650BF5779FACCE
+- DEB serveur et setup 7796 construits et installés.
+- Services waptserver, nginx et postgresql actifs.
+- Configuration serveur inchangée.
+
+### Suspension des raccourcis Startup historiques
+
+Objectif : empêcher le lancement concurrent du tray et de session-setup
+pendant la migration Windows.
+
+W109-274 :
+- Tests natifs Startup sous Maintenance administrateur : 8/8 PASS.
+- Sauvegarde NTFS protégée : PASS.
+- Équivalence des chemins courts 8.3 et longs : PASS.
+- Restauration après interruption et idempotence : PASS.
+- Qualification réelle du déclencheur USER32 1074 sur VM109 : PASS.
+- Tâche de qualification supprimée, preuves conservées.
+
+W109-275 / W109-277 :
+- Commit 041728b117ed54c6bfc90e02cbabfe2c8eb84403.
+- Build 7795.
+- Deux tentatives de migration sur VM101 différées.
+- La tâche USER32 1074 démarre, mais sa bonne exécution
+  avant extinction de Windows n'est pas garantie.
+- Première tentative : SCHED_S_TASK_TERMINATED (0x41306).
+- Le report préserve l'installation et le service historiques.
+- Mécanisme USER32 1074 abandonné pour la RC1.
+
+### Architecture Startup définitive retenue pour la RC1
+
+W109-279 :
+- Suspension immédiate des raccourcis à la fin du déploiement
+  du paquet de transition, avant armement du relais.
+- Sauvegarde et vérification de la suspension.
+- Maintien du service WAPT historique jusqu'au redémarrage.
+- Vérification au démarrage avant engagement de la migration.
+- Restauration après succès, abandon ou rollback.
+- Suppression du déclencheur USER32 1074 et du code associé.
+- Compromis accepté : le tray et session-setup ne sont plus
+  lancés automatiquement lors des nouvelles ouvertures de
+  session entre le déploiement et le redémarrage.
+- Les processus déjà lancés ne sont pas arrêtés par cette suspension.
+
+Diff W109-279A :
+- 5 fichiers modifiés.
+- 33 insertions, 152 suppressions, réduction nette de 119 lignes.
+- SHA256 :
+  385C54990FDF2B00E03ACF410D3A5ADD432348848DA2673409594785CCD6A958
+- Compilation ciblée Win32 : PASS.
+- Tests Python : 6/6 PASS.
+- Tests du relais : 8/8 PASS.
+- Tests Startup sous Maintenance administrateur : 8/8 PASS.
+- Win32 1307 en session non élevée : problème de privilèges,
+  pas une régression démontrée du moteur.
+
+Commit officiel intégré et poussé :
+1c5b6399c95048934644172271c56ec2ac9938a0
+
+### W109-282 — Premier essai 7796 sur VM101
+
+- Suspension Startup franchie.
+- Relais consommé.
+- Échec : Historical WAPT service is not stable.
+- WAPTService en état PAUSED, supervisé par NSSM.
+- Le processus Python historique échoue sur :
+  ImportError: No module named requests.
+- Répertoire lib/site-packages entièrement absent.
+- Transition restée en PRECHECK.
+- Installation PADIT non commencée.
+
+Après restauration du snapshot :
+- site-packages présent.
+- Import requests 2.26.0 : PASS.
+- WAPTService Running.
+- Aucun état de transition existant.
+
+La console historique proposait simultanément :
+- waptupgrade 1.8.2.7393-16.
+- padit-transition 1.8.3.7796-1.
+- Paquet machine.
+
+Hypothèse principale : réinstallation historique waptupgrade
+concomitante, potentiellement interrompue par le redémarrage.
+
+La responsabilité exacte de waptupgrade dans la disparition
+de site-packages lors du premier essai n'est pas formellement
+démontrée.
+
+### W109-282 — Observation réelle de fullwaptupgrade
+
+Le 10/12/2026, heures locales :
+
+13:31:13 : création de la tâche fullwaptupgrade.
+13:31:18 : lancement de c:\windows\temp\waptdeploy.exe.
+13:32:00 : suppression de la tâche fullwaptupgrade.
+13:34:13 : événement de fin d'action waptdeploy.exe, code retour 0.
+
+Conclusion démontrée :
+L'absence de la tâche planifiée ne suffit pas à garantir
+la fin de la mise à niveau historique.
+
+Après cette exécution :
+- Runtime historique intact.
+- requests 2.26.0 importable.
+- WAPTService Running.
+- Dépendances du paquet machine conservées.
+- Déploiement du paquet de transition effectué séparément,
+  après la fin de waptupgrade.
+
+### W109-282P/Q/R — Migration nominale 7796 : PASS
+
+VM101, UUID E49FDFFF-2589-461F-ADF1-0CFDF214FB17.
+
+Avant redémarrage :
+- Paquet de transition préparé.
+- Runtime Python historique intact.
+- WAPTService Running.
+- Deux raccourcis Startup absents.
+
+Chronologie UTC du 10/12/2026 :
+12:38:33 PRECHECK.
+12:38:39 Préparation authentifiée terminée.
+12:40:35 Relais consommé.
+12:40:37 Paquet historique OK et WAPT idle.
+12:40:40 Contrôles locaux PASS.
+12:41:01 PREPARED.
+12:41:17 BACKUP_IN_PROGRESS.
+12:44:27 BACKUP_VERIFIED.
+12:45:42 INSTALLING.
+12:46:42 Résultat durable de l'installateur enregistré.
+12:46:44 VERIFYING.
+12:50:08 Publication locale vérifiée.
+12:50:37 COMPLETED.
+12:51:23 FINALIZING, rollback closed.
+12:51:25 FINALIZED, données temporaires supprimées.
+
+Durée du relais à FINALIZED : environ 10 min 50 s.
+
+Validation finale :
+- Console PADIT : Migré.
+- Console PADIT : Joignable OK.
+- UUID conservé.
+- Paquets historiques visibles dans l'inventaire.
+- WAPTService Running.
+- Raccourci tray restauré.
+- Raccourci session-setup restauré.
+- state.json absent.
+- migration.json présent.
+- backup : vide.
+- staging : vide.
+
+Aucune intervention manuelle après redémarrage.
+Aucun redémarrage supplémentaire.
+Aucun redémarrage manuel du service.
+Aucune remontée forcée d'inventaire.
+
+Le build 7796 devient la référence de migration nominale
+validée. Il ne constitue pas encore une validation globale RC1.
+
+### W109-283 — Cohabitation avec waptupgrade (prioritaire RC1)
+
+Sécuriser la migration en présence d'une mise à niveau
+de l'agent WAPT historique.
+
+Exigences :
+- Détecter la tâche fullwaptupgrade.
+- Détecter une mise à niveau encore active après suppression
+  de cette tâche, notamment waptdeploy.exe et son installateur.
+- Examiner également le risque de réinstallation historique
+  concomitante au déploiement du paquet de transition.
+- Attente bornée à cinq minutes uniquement si nécessaire.
+- Poursuite immédiate si aucun conflit n'est détecté.
+- Si le conflit persiste, différer la migration sans consommer
+  irréversiblement le relais.
+- Préserver l'installation historique et ses possibilités
+  de reprise.
+- Ne pas considérer un runtime incomplet comme un service
+  historique sain ou inactif.
+- Ne jamais interrompre ni supprimer arbitrairement waptupgrade.
+- Ne pas imposer le retrait des dépendances waptupgrade
+  des paquets machines.
+- Réutiliser les mécanismes existants.
+- Aucune nouvelle infrastructure sans nécessité démontrée.
+- Journalisation explicite des conflits et reports.
+- Privilégier une correction minimale et maintenable.
+
+Attention : une attente après redémarrage ne peut pas réparer
+une installation historique déjà interrompue avant celui-ci.
+Le risque avant redémarrage doit également être étudié.
+
+### Qualifications restantes avant RC1
+
+- W109-283 : cohabitation avec waptupgrade.
+- Rollback réel.
+- Reprise après interruption.
+- Migration suivie d'un waptupgrade PADIT puis désinstallation.
+- Transitions successives A vers B vers C à version identique.
+- Marquage historique et reprise après sinistre.
+- Windows 7 SP1 / Server 2008 R2.
+- Qualification opérationnelle de la robustesse PostgreSQL.
+  Correctif existant : 7538c6a9, tests déjà validés.
+- Migration en présence d'Apex One.
+- Scénario avec vérification HTTPS de l'agent activée.
+
+### Infrastructure et maintenance
+
+- Conserver VM101 migrée en 7796 et son snapshot historique.
+- Ne pas créer de nouvelles VM de qualification sans nécessité.
+- VM109 : espace disque limité.
+- Nettoyage Codex du 10/12/2026 : gain net de 157,6 Mio.
+- Prévoir un nettoyage conséquent des anciens worktrees,
+  produits compilés et répertoires Lazarus PCP.
+- Préserver BuildKit, outillage, runtime validé, dépôts,
+  travaux locaux et preuves utiles.
+- Simplification des constructeurs maintenue dans la roadmap.
+
+### Point de reprise
+
+Prochain chantier : W109-283.
+Base officielle produit : 1c5b6399.
+Build nominal de référence : 1.8.3.7796.
+Ne pas refaire les validations déjà acquises.
