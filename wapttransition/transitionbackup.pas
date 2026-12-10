@@ -21,6 +21,10 @@ procedure CheckBackupSpace(const BackupRoot, InstallDir: UnicodeString;
 procedure CaptureBackup(const BackupRoot, CacheDir, DatabasePath, InstallDir: UnicodeString;
   const TransitionID: string; const Sources: TBackupPaths; InitialServiceState: DWORD;
   const ServiceName: UnicodeString);
+procedure CaptureStartupBackup(const BackupRoot: UnicodeString; const TransitionID: string;
+  const Sources: TBackupPaths; InitialServiceState: DWORD);
+function ReadVerifiedBackup(const BackupRoot: UnicodeString; const TransitionID: string;
+  out Digest: string): TJSONObject;
 function VerifyBackup(const BackupRoot: UnicodeString; const TransitionID: string): string;
 function LoadVerifiedBackup(const BackupRoot: UnicodeString; const TransitionID, ExpectedDigest: string): TJSONObject;
 
@@ -424,6 +428,40 @@ begin
     end;
   finally
     CloseHandle(Database);
+  end;
+end;
+
+procedure CaptureStartupBackup(const BackupRoot: UnicodeString; const TransitionID: string;
+  const Sources: TBackupPaths; InitialServiceState: DWORD);
+var
+  Root: UnicodeString;
+  Data: TJSONObject;
+  Entries: TJSONArray;
+  Walk: TWalkBackup;
+begin
+  Root := IncludeTrailingPathDelimiter(BackupRoot);
+  SecureDirectory(ExcludeTrailingPathDelimiter(Root));
+  Require(not DirectoryHasEntries(Root), 'Startup backup storage is not empty');
+  SecureDirectory(Root + 'agent');
+  SecureDirectory(Root + 'registry');
+  SecureDirectory(Root + 'services');
+  SecureDirectory(Root + 'tasks');
+  Data := TJSONObject.Create;
+  try
+    Data.Add('schema_version', 1);
+    Data.Add('transition_id', TransitionID);
+    Data.Add('service_initial_state', InitialServiceState);
+    Entries := TJSONArray.Create;
+    Data.Add('entries', Entries);
+    Walk := TWalkBackup.Create(Root, '', Entries);
+    try
+      Walk.IncludeSources(Sources);
+    finally
+      Walk.Free;
+    end;
+    WriteManifest(Root, Data);
+  finally
+    Data.Free;
   end;
 end;
 

@@ -5,7 +5,7 @@ program wapttransition;
 
 uses
   JwaWinBase, JwaWinNT, SysUtils, Windows, transitionstate, transitionprecheck,
-  transitionauthenticode, transitionrelay;
+  transitionauthenticode, transitionrelay, transitionbackupwindows;
 
 {$R *.res}
 
@@ -50,27 +50,38 @@ procedure HandleStagedPayload;
 var
   Store: TTransitionStore;
   Root: UnicodeString;
-  Nonce: string;
 begin
   if ParamStr(1) = '--historical-relay' then
   begin
-    Nonce := BeginHistoricalRelayAttempt(UnicodeString(ParamStr(2)), Root);
+    BeginHistoricalRelayAttempt(UnicodeString(ParamStr(2)), Root, False);
     try
       Store := TTransitionStore.Create('', 30000);
     except
       on E: ETransitionLockTimeout do
       begin
-        RecordManagedRelayTimeout(Root, Nonce);
-        raise;
+        WriteLn(StdErr, 'Historical migration deferred: ', E.Message);
+        ExitCode := RelayStartupDeferredCode;
+        Exit;
       end;
     end;
   end
-  else Store := TTransitionStore.Create;
+  else
+  begin
+    if ParamStr(1) = '--suspend-startup' then RequireSystemRelayProcess;
+    Store := TTransitionStore.Create;
+  end;
   try
     if ParamStr(1) = '--record-authenticated-payload' then
       Store.RecordAuthenticatedPayload(ParamStr(2))
-    else if Store.VerifyHistoricalRelay(ParamStr(2), nil, nil, True) = reaClaim then
-      Store.RunLocalOrchestrator(15 * 60 * 1000, nil, nil);
+    else if ParamStr(1) = '--suspend-startup' then
+      Store.SuspendStartupAtShutdown(ParamStr(2))
+    else if Store.StartupReadyAtBoot(ParamStr(2)) then
+    begin
+      BeginHistoricalRelayAttempt(UnicodeString(ParamStr(2)), Root);
+      if Store.VerifyHistoricalRelay(ParamStr(2), nil, nil, True) = reaClaim then
+        Store.RunLocalOrchestrator(15 * 60 * 1000, nil, nil);
+    end
+    else ExitCode := RelayStartupDeferredCode;
   finally
     Store.Free;
   end;
@@ -189,7 +200,7 @@ begin
       (ParamStr(1) = '--finalize-local-transition')) then
       TransitionCommand := @HandleOrchestrationResume
     else if (ParamCount = 2) and ((ParamStr(1) = '--historical-relay') or
-      (ParamStr(1) = '--record-authenticated-payload')) then
+      (ParamStr(1) = '--record-authenticated-payload') or (ParamStr(1) = '--suspend-startup')) then
       TransitionCommand := @HandleStagedPayload
     else
     begin
@@ -208,6 +219,12 @@ begin
       TransitionCommand;
     end;
   except
+    on E: EStartupNotSuspended do
+    begin
+      if LogOperation then LogTransitionException('Historical migration deferred: ' + E.Message);
+      WriteLn(StdErr, 'Historical migration deferred: ', E.Message);
+      ExitCode := RelayStartupDeferredCode;
+    end;
     on E: ETransitionLockTimeout do
     begin
       if LogOperation then LogTransitionException(E.Message);

@@ -57,6 +57,10 @@ def _identity_parameter(value, ptype):
     return value.decode('utf-8') if isinstance(value, str) else value
 
 
+class HistoricalPreparationNotOK(RuntimeError):
+    pass
+
+
 def _historical_database(database_path, preparation_row_id, preparation_package, check_integrity=False,
                          completed_version=None):
     """Query a single SQLite read transaction using the historical Python DLL."""
@@ -139,7 +143,7 @@ def _historical_database(database_path, preparation_row_id, preparation_package,
                 own = query("SELECT package, version, install_status FROM wapt_localstatus WHERE id = ?",
                             3, preparation_row_id)
                 if own != [(preparation_package, completed_version, u'OK')]:
-                    raise RuntimeError('Historical transition package did not finish with OK')
+                    raise HistoricalPreparationNotOK('Historical transition package did not finish with OK')
             elif preparation_row_id is not None:
                 own = query("SELECT package, process_id FROM wapt_localstatus WHERE id = ? "
                             "AND install_status IN ('INIT','DOWNLOAD','RUNNING')", 2, preparation_row_id)
@@ -696,4 +700,8 @@ if __name__ == '__main__':
     version = snapshot.get('preparation_version')
     if type(row) not in (int, long) or row <= 0 or not package or not version:
         raise RuntimeError('Missing historical transition package identity')
-    _historical_database(snapshot['database_path'], row, package, completed_version=version)
+    try:
+        _historical_database(snapshot['database_path'], row, package, completed_version=version)
+    except HistoricalPreparationNotOK as error:
+        sys.stderr.write(str(error) + '\n')
+        sys.exit(3)

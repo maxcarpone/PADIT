@@ -37,6 +37,13 @@ type
     function TryLog(const MessageText: string): Boolean;
     function InstallerPending: Boolean;
     procedure RequireStagedRelayImage;
+    function StartupInstallDir(Data: TJSONObject): UnicodeString;
+    procedure PrepareStartupBackup(Data: TJSONObject);
+    procedure SetStartupSuspended(Suspend: Boolean; Quiesce: Boolean = True;
+      VerifyOnly: Boolean = False);
+    procedure RequireStartupSuspension(Data: TJSONObject; Quiesce: Boolean);
+    procedure RestoreStartupAndRemoveTask;
+    procedure ArmPreparedStartupRelay(Data: TJSONObject; Resume: Boolean);
     function InstallApprovedPayload(Timeout: DWORD;
       const RestoreScope, InstalledFiles: TBackupPaths): Boolean;
     function AbandonInterruptedBackup(const ServiceName: UnicodeString; FixtureProcess: THandle = 0): Boolean;
@@ -102,6 +109,8 @@ type
     procedure RecordFixturePayload(const Snapshot, ManifestDigest: UTF8String);
     procedure ResumePreparedRelay(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil;
       FixtureIdle: TProcedure = nil);
+    procedure SuspendStartupAtShutdown(const TransitionID: string);
+    function StartupReadyAtBoot(const TransitionID: string): Boolean;
     function ProgramPreparedRelay(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil;
       FixtureAtStartup: Boolean = False): string;
     function ProgramHistoricalRelay(FixtureScheduler: TRelayScheduler = nil;
@@ -366,7 +375,7 @@ begin
       raise ETransitionState.Create('Invalid completion cleanup intent');
   if Data.Find('preparation_archiving') <> nil then
     if not (Current in [tsPrecheck, tsPrecheckFailed]) or
-      ((Data.Find('historical_sha256') = nil) <> (Data.Find('relay_claimed') = nil)) or
+      ((Data.Find('relay_claimed') <> nil) and (Data.Find('historical_sha256') = nil)) or
       not Field(Data, 'preparation_archiving', jtBoolean).AsBoolean then
       raise ETransitionState.Create('Invalid preparation archival intent');
   if Data.Find('relay_claimed') <> nil then
@@ -489,6 +498,7 @@ end;
 procedure TTransitionStore.RecordPrecheckFailure(const Diagnostic: string);
 begin
   CommitState(tsPrecheckFailed, Diagnostic);
+  RestoreStartupAndRemoveTask;
 end;
 
 destructor TTransitionStore.Destroy;
@@ -750,6 +760,188 @@ begin
   end;
 end;
 
+function TTransitionStore.StartupInstallDir(Data: TJSONObject): UnicodeString;
+var
+  Snapshot: TJSONObject;
+begin
+  Result := UTF8Decode(Data.Objects['source'].Get('install_dir', ''));
+  if Result <> '' then Exit;
+  if (Data.Find('historical_sha256', jtString) = nil) or
+    (HistoricalSnapshotDigest <> Data.Strings['historical_sha256']) then
+    raise ETransitionState.Create('Cannot establish Startup installation directory');
+  Snapshot := ParseHistoricalSnapshot(ReadDocument(FRoot + 'staging\historical.json'));
+  try
+    Result := UTF8Decode(Snapshot.Strings['install_dir']);
+  finally
+    Snapshot.Free;
+  end;
+end;
+
+procedure TTransitionStore.PrepareStartupBackup(Data: TJSONObject);
+var
+  StartupDir, StartupTemp, StartupBackup: UnicodeString;
+  Links: TStringList;
+  Roots: TBackupPaths;
+  I: Integer;
+  ID: string;
+begin
+  StartupBackup := FRoot + 'staging\startup';
+  if FIsolated or DirectoryExists(StartupBackup) then Exit;
+
+  StartupDir := GetWindowsSpecialDirUnicode(CSIDL_COMMON_STARTUP, False);
+  Links := TStringList.Create;
+  try
+    DiscoverWaptShortcuts(StartupInstallDir(Data), Links, True, StartupDir);
+    for I := 0 to Links.Count - 1 do AddBackupSource(Roots, UTF8Decode(Links[I]));
+  finally
+    Links.Free;
+  end;
+  if Length(Roots) = 0 then Exit;
+
+  ID := Data.Strings['transition_id'];
+  StartupTemp := FRoot + 'staging\startup-' + UnicodeString(NewId);
+  CaptureStartupBackup(StartupTemp, ID, Roots, BackupServiceState('WAPTService'));
+  VerifyBackup(StartupTemp, ID);
+  if not MoveFileExW(PWideChar(StartupTemp), PWideChar(StartupBackup),
+    MOVEFILE_WRITE_THROUGH) then RaiseNTFSError(StartupTemp, 'publish Startup backup');
+end;
+
+procedure TTransitionStore.ArmPreparedStartupRelay(Data: TJSONObject; Resume: Boolean);
+var
+  ID: UnicodeString;
+begin
+  ID := UnicodeString(Data.Strings['transition_id']);
+  PrepareStartupBackup(Data);
+  SetShutdownStartupTask(FRoot, ID, True);
+  try
+    ScheduleHistoricalRelay(FRoot, ID, Data.Strings['payload_sha256'], Resume);
+  except
+    SetShutdownStartupTask(FRoot, ID, False);
+    raise;
+  end;
+end;
+
+procedure TTransitionStore.SetStartupSuspended(Suspend, Quiesce, VerifyOnly: Boolean);
+var
+  Data, Backup: TJSONObject;
+  InstallDir, StartupBackup: UnicodeString;
+  Digest: string;
+begin
+  if FIsolated then Exit;
+  Data := Load;
+  try
+    StartupBackup := FRoot + 'staging\startup';
+    if DirectoryExists(StartupBackup) then
+      Backup := ReadVerifiedBackup(StartupBackup, Data.Strings['transition_id'], Digest)
+    else
+    begin
+      Digest := Data.Objects['backup'].Get('sha256', '');
+      if Digest = '' then Exit;
+      Backup := LoadVerifiedBackup(FRoot + 'backup', Data.Strings['transition_id'], Digest);
+    end;
+    try
+      InstallDir := StartupInstallDir(Data);
+      SetWaptStartupSuspended(GetWindowsSpecialDirUnicode(CSIDL_COMMON_STARTUP, False),
+        InstallDir, UnicodeString(Data.Strings['transition_id']), Backup.Arrays['entries'], Suspend, nil, VerifyOnly, DirectoryExists(StartupBackup));
+      if Suspend and Quiesce then
+      begin
+        StopInstallationTray(InstallDir);
+        WaitInstallationCLI(InstallDir, 60000);
+      end;
+    finally
+      Backup.Free;
+    end;
+  finally
+    Data.Free;
+  end;
+end;
+
+procedure TTransitionStore.RestoreStartupAndRemoveTask;
+var
+  Data: TJSONObject;
+begin
+  if FIsolated then Exit;
+  Data := Load;
+  try
+    SetShutdownStartupTask(FRoot, UnicodeString(Data.Strings['transition_id']), False);
+    SetStartupSuspended(False);
+  finally
+    Data.Free;
+  end;
+end;
+
+procedure TTransitionStore.SuspendStartupAtShutdown(const TransitionID: string);
+var
+  Data: TJSONObject;
+  Locks: TPayloadLocks;
+begin
+  if FIsolated then raise ETransitionState.Create('Shutdown suspension requires production storage');
+  RequireStagedRelayImage;
+  CheckShutdownStartupTask(FRoot, UnicodeString(TransitionID));
+  ReopenPreparation(TransitionID);
+  Data := Load;
+  try
+    LockVerifiedPayload(FRoot + 'staging\payload', Data.Strings['payload_sha256'], Locks);
+    try
+      PrepareStartupBackup(Data);
+      SetStartupSuspended(True, False);
+      TryLog('WAPT Startup shortcuts suspended at shutdown');
+    finally
+      ReleasePayload(Locks);
+    end;
+  finally
+    Data.Free;
+  end;
+end;
+
+procedure TTransitionStore.RequireStartupSuspension(Data: TJSONObject; Quiesce: Boolean);
+var
+  Links: TStringList;
+begin
+  if DirectoryExists(FRoot + 'staging\startup') then
+    SetStartupSuspended(True, Quiesce, True)
+  else
+  begin
+    Links := TStringList.Create;
+    try
+      DiscoverWaptShortcuts(StartupInstallDir(Data), Links, True,
+        GetWindowsSpecialDirUnicode(CSIDL_COMMON_STARTUP, False));
+      if Links.Count <> 0 then
+        raise EStartupNotSuspended.Create('No verified suspension for the WAPT Startup links');
+    finally
+      Links.Free;
+    end;
+  end;
+end;
+
+function TTransitionStore.StartupReadyAtBoot(const TransitionID: string): Boolean;
+var
+  Data: TJSONObject;
+begin
+  RequireStagedRelayImage;
+  Data := Load;
+  try
+    if (Data = nil) or (Data.Strings['transition_id'] <> TransitionID) then
+      raise ETransitionState.Create('No matching historical boot transition');
+    if (Data.Strings['state'] <> StateNames[tsPrecheck]) or
+      (Data.Find('relay_claimed') <> nil) then Exit(True);
+    ReopenPreparation(TransitionID);
+    try
+      RequireStartupSuspension(Data, False);
+    except
+      on E: EStartupNotSuspended do
+      begin
+        SetStartupSuspended(False);
+        TryLog('Historical migration deferred: ' + E.Message);
+        Exit(False);
+      end;
+    end;
+    Result := True;
+  finally
+    Data.Free;
+  end;
+end;
+
 procedure TTransitionStore.RequireStagedRelayImage;
 var
   Image: UnicodeString;
@@ -820,6 +1012,7 @@ var
   Path, Runtime, Payload: UnicodeString;
   Details: TJSONObject;
   Body: UTF8String;
+  Code: DWORD;
 begin
   Path := FRoot + 'staging\historical.json';
   Snapshot := OpenStorageFile(Path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
@@ -838,8 +1031,14 @@ begin
           'waptpython.exe';
         CheckLocalPath(Runtime);
         Payload := FRoot + 'staging\payload';
-        if RunLockedInstaller(Runtime, '-B -E "' + Payload + '\setup.py" --verify-package-ok "' + Path + '"',
-          60000) <> 0 then raise ETransitionState.Create('Historical transition package did not finish with OK');
+        Code := RunLockedInstaller(Runtime, '-B -E "' + Payload + '\setup.py" --verify-package-ok "' + Path + '"',
+          60000);
+        if Code = 3 then
+        begin
+          RecordPrecheckFailure('Historical transition package did not finish with OK');
+          raise ETransitionState.Create('Historical transition package did not finish with OK');
+        end;
+        if Code <> 0 then raise ETransitionState.Create('Could not verify historical transition package status');
       finally
         Details.Free;
       end;
@@ -894,7 +1093,7 @@ begin
     end;
     ReopenPreparation(TransitionID);
     if FIsolated then ProgramManagedRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), False, True)
-    else ScheduleHistoricalRelay(FRoot, UnicodeString(TransitionID), Data.Strings['payload_sha256'], True);
+    else ArmPreparedStartupRelay(Data, True);
   finally
     Data.Free;
   end;
@@ -931,7 +1130,7 @@ begin
         EnsureRelay(FixtureScheduler, FRoot, UnicodeString(Result), FixtureAtStartup);
       end
       else
-        ScheduleHistoricalRelay(FRoot, UnicodeString(Result), Data.Strings['payload_sha256']);
+        ArmPreparedStartupRelay(Data, False);
     except
       on E: Exception do
       begin
@@ -999,6 +1198,7 @@ begin
         if not FIsolated then CheckRelayInactivity(Data)
         else if Assigned(FixtureIdle) then FixtureIdle();
       end;
+      if (Action = reaCleanup) and (Data.Find('finalizing') = nil) then RestoreStartupAndRemoveTask;
       Result := Action;
       if Action = reaCleanup then TryLog('Historical relay task removed')
       else if Action = reaResume then TryLog('Historical relay already claimed; verified without taking control again')
@@ -1216,6 +1416,7 @@ begin
       raise ETransitionState.Create('PADIT service is not running');
     if Data.Find('finalizing') = nil then
     begin
+      RestoreStartupAndRemoveTask;
       CheckSettledRelay(nil, FRoot, UnicodeString(TransitionID), True, True);
       Data.Add('finalizing', True);
       Save(Data);
@@ -1319,7 +1520,7 @@ begin
       raise ETransitionState.Create('No preparation matches the identifier');
     if ((Data.Strings['state'] <> StateNames[tsPrecheck]) and
         not (AllowFailed and (Data.Strings['state'] = StateNames[tsPrecheckFailed]))) or
-      ((Data.Find('historical_sha256') = nil) <> (Data.Find('relay_claimed') = nil)) or
+      ((Data.Find('relay_claimed') <> nil) and (Data.Find('historical_sha256') = nil)) or
       (Data.Objects['backup'].Find('service_initial_state') <> nil) or
       (Data.Objects['backup'].Find('sha256') <> nil) or HasBackup or InstallerPending then
       raise ETransitionState.Create('Preparation cannot be abandoned in the current state');
@@ -1334,7 +1535,7 @@ begin
       else RequireAbsentHistoricalRelay(FRoot, UnicodeString(TransitionID));
     end
     else if FIsolated then RequireAbsentRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID))
-    else RequireAbsentHistoricalRelay(FRoot, UnicodeString(TransitionID));
+    else CancelUnclaimedBootRelay(nil, FRoot, UnicodeString(TransitionID));
 
     SecureDirectory(ArchiveRoot);
     if Data.Find('preparation_archiving') = nil then
@@ -1348,6 +1549,7 @@ begin
     CheckStorageTree(ExcludeTrailingPathDelimiter(Archive));
     if (Data.Find('relay_claimed') <> nil) and not DirectoryExists(Archive + 'staging') then
       CheckSettledRelay(FixtureScheduler, FRoot, UnicodeString(TransitionID), True, True);
+    RestoreStartupAndRemoveTask;
     ArchiveDirectory('staging');
     ArchiveDirectory('logs');
     SecureDirectory(FRoot + 'staging');
@@ -1677,10 +1879,10 @@ function TTransitionStore.RunBackup(const IsolatedService: UnicodeString): Boole
 var
   Data: TJSONObject;
   Source: TJSONObject;
-  ConfigLines, Shortcuts: TStringList;
+  ConfigLines, Shortcuts, StartupLinks: TStringList;
   Ini: TMemIniFile;
   Roots: TBackupPaths;
-  InstallDir, ConfigPath, WorkingDir, DB, Cache, Path, Service: UnicodeString;
+  InstallDir, ConfigPath, WorkingDir, DB, Cache, Path, Service, StartupDir: UnicodeString;
   TransitionID, Digest, Diagnostic, ApprovedDigest: string;
   Locks: TPayloadLocks;
   InitialServiceState: DWORD;
@@ -1756,10 +1958,16 @@ begin
   if not FIsolated then
   begin
     Shortcuts := TStringList.Create;
+    StartupLinks := TStringList.Create;
     try
+      StartupDir := GetWindowsSpecialDirUnicode(CSIDL_COMMON_STARTUP, False);
+      DiscoverWaptShortcuts(InstallDir, StartupLinks, True, StartupDir);
       DiscoverWaptShortcuts(InstallDir, Shortcuts);
-      for I := 0 to Shortcuts.Count - 1 do AddBackupSource(Roots, UTF8Decode(Shortcuts[I]));
+      for I := 0 to Shortcuts.Count - 1 do
+        if StartupLinks.IndexOf(Shortcuts[I]) < 0 then
+          AddBackupSource(Roots, UTF8Decode(Shortcuts[I]));
     finally
+      StartupLinks.Free;
       Shortcuts.Free;
     end;
     RequireScheduledWaptIdle(InstallDir);
@@ -1784,6 +1992,8 @@ begin
         InitialServiceState := WaitForHistoricalIdle(HistoricalService, 15 * 60 * 1000);
       StartedJournal := CommitState(tsBackupInProgress, '', '', InitialServiceState);
       try
+        if not FIsolated and DirectoryExists(FRoot + 'staging\startup') then
+          SetStartupSuspended(True, True, True);
         if FIsolated then
         begin
           StopBackupService(Service);
@@ -1823,6 +2033,7 @@ begin
             end;
           end;
           CommitState(FailureState, Diagnostic);
+          if FailureState = tsAborted then RestoreStartupAndRemoveTask;
           raise;
         end;
       end;
@@ -1879,6 +2090,7 @@ begin
     Data.Free;
   end;
   Result := CommitState(tsAborted, 'Interrupted backup preserved; historical service restored');
+  RestoreStartupAndRemoveTask;
 end;
 
 function TTransitionStore.ResumeClaimedOrchestration(const TransitionID: string; Timeout: DWORD;
@@ -1895,9 +2107,15 @@ begin
       (Data.Find('relay_claimed') = nil) or (Data.Find('preparation_archiving') <> nil) then
       raise ETransitionState.Create('No matching claimed transition');
     CheckSettledRelay(nil, FRoot, UnicodeString(TransitionID), False,
-      RequestRollback and (ParseState(Data.Strings['state']) in [tsCompleted, tsRollingBack, tsRecoveryRequired]));
+      (ParseState(Data.Strings['state']) in [tsCompleted, tsRolledBack, tsAborted, tsPrecheckFailed]) or
+      (RequestRollback and (ParseState(Data.Strings['state']) in [tsRollingBack, tsRecoveryRequired])));
     LockVerifiedPayload(FRoot + 'staging\payload', Data.Strings['payload_sha256'], Locks);
     try
+      if not RequestRollback and (ParseState(Data.Strings['state']) in [tsCompleted, tsRolledBack, tsAborted, tsPrecheckFailed]) then
+      begin
+        if Data.Find('finalizing') = nil then RestoreStartupAndRemoveTask;
+        Exit(True);
+      end;
       if Data.Strings['state'] = StateNames[tsPrecheck] then CheckRelayInactivity(Data);
       Result := RunLocalOrchestrator(Timeout, nil, nil, RequestRollback);
     finally
@@ -2136,6 +2354,12 @@ begin
       lraAbandonBackup: Exit(AbandonInterruptedBackup('WAPTService'));
       lraActivate:
         begin
+          Data := Load;
+          try
+            RequireStartupSuspension(Data, True);
+          finally
+            Data.Free;
+          end;
           CompleteLocalVerification;
           Exit(ActivateInstalledTransition);
         end;
@@ -2288,6 +2512,7 @@ begin
         Backup.Free;
       end;
       Result := CommitState(tsCompleted);
+      RestoreStartupAndRemoveTask;
       try
         RetireHistoricalRelay(FRoot, UnicodeString(ID), True);
       except
@@ -2425,6 +2650,12 @@ begin
           TryLog('Inno setup log: ' + LogName);
           Arguments := TransitionSetupArguments(InstallDir, ConfigPath, PackagesDir, HTTPSCA, PackageCA,
             UTF8Decode(Metadata.TargetURL), UTF8Decode(RepositoryURL), LogPath, MapPath, MapDigest);
+          Data := Load;
+          try
+            RequireStartupSuspension(Data, True);
+          finally
+            Data.Free;
+          end;
           Marker := OpenStorageFile(MarkerPath, GENERIC_WRITE, 0, CREATE_NEW);
           if Marker = INVALID_HANDLE_VALUE then RaiseNTFSError(MarkerPath, 'create installer marker');
           MarkerOwned := True;
@@ -2459,6 +2690,7 @@ begin
         ReleasePayload(Locks);
       end;
     except
+      on E: EStartupNotSuspended do raise;
       on E: Exception do
       begin
         TryLog('ERROR LOCAL CUTOVER: ' + E.Message);
@@ -2486,10 +2718,11 @@ begin
           try
             RestoreHistoricalService(Service, InitialState);
           except
-            CommitState(tsRecoveryRequired, 'Cannot restore historical service after pre-launch failure');
+            CommitState(tsRecoveryRequired, 'Cannot restore historical service or Startup shortcuts after pre-launch failure');
             raise;
           end;
           CommitState(tsAborted);
+          RestoreStartupAndRemoveTask;
         end;
         raise;
       end;
@@ -2695,6 +2928,8 @@ function TTransitionStore.RestoreSettledTransition(const RestoreScope, Installed
 var
   Data, Source, Manifest, Plan: TJSONObject;
   ActiveScope, ActiveAdditions: TBackupPaths;
+  StartupFiles: TStringList;
+  StartupDir: UnicodeString;
   Previous: TTransitionState;
   BackupRoot, InstallDir, ConfigPath, Database, Cache, Service, Edition, Path,
     FixtureRoot: UnicodeString;
@@ -2784,6 +3019,7 @@ begin
         CheckRestorePaths(Manifest, ActiveScope, ExcludeTrailingPathDelimiter(FRoot), InstallDir, Cache, ActiveAdditions);
         Lines := TStringList.Create;
         Ini := TMemIniFile.Create('');
+        StartupFiles := nil;
         try
           if not FIsolated then RequireScheduledWaptIdle(InstallDir);
           Status := BackupServiceState(Service, True);
@@ -2792,6 +3028,14 @@ begin
           else RequireWaptIdle(Port, Status);
           StartedJournal := True;
           if Previous <> tsRollingBack then StartedJournal := CommitState(tsRollingBack);
+          if not FIsolated then
+          begin
+            SetStartupSuspended(True);
+            StartupFiles := TStringList.Create;
+            StartupDir := GetWindowsSpecialDirUnicode(CSIDL_COMMON_STARTUP, False);
+            SetWaptStartupSuspended(StartupDir, InstallDir, UnicodeString(TransitionID),
+              Manifest.Arrays['entries'], True, StartupFiles, False, False);
+          end;
           if Status <> 0 then StopBackupService(Service);
           RequireWaptIdle(Port, SERVICE_STOPPED);
           if not FIsolated then
@@ -2819,7 +3063,8 @@ begin
               Plan.Free;
             end;
           end;
-          RestoreVerifiedFiles(BackupRoot, InstallDir, Cache, TransitionID, Digest, ActiveScope, ActiveAdditions);
+          RestoreVerifiedFiles(BackupRoot, InstallDir, Cache, TransitionID, Digest,
+            ActiveScope, ActiveAdditions, StartupFiles);
           if not FIsolated then
           begin
             StopInstallationTray(InstallDir);
@@ -2854,6 +3099,7 @@ begin
           RestoreBackupService(Service, InitialState);
           if InitialState = SERVICE_RUNNING then RequireWaptIdle(Port, BackupServiceState(Service));
           Result := CommitState(tsRolledBack) and StartedJournal;
+          RestoreStartupAndRemoveTask;
           if not FIsolated then
             try
               RetireHistoricalRelay(FRoot, UnicodeString(TransitionID), True);
@@ -2862,6 +3108,7 @@ begin
                 Result := TryLog('ERROR rollback task cleanup: ' + E.Message) and False;
             end;
         finally
+          StartupFiles.Free;
           Ini.Free;
           Lines.Free;
         end;
@@ -2874,7 +3121,7 @@ begin
         Diagnostic := 'Rollback failed while restoring or verifying historical WAPT';
         if (E is ETransitionBackup) or (E is ETransitionNTFS) or (E is ETransitionState) or (E is ELocalPrecheck) or
           (E is ESecurityPrecheck) then Diagnostic := Copy(E.Message, 1, 500);
-        if ReadState in [tsRecoveryRequired, tsCompleted] then TryLog('ERROR explicit rollback: ' + Diagnostic)
+        if ReadState in [tsRecoveryRequired, tsCompleted, tsRolledBack] then TryLog('ERROR explicit rollback: ' + Diagnostic)
         else CommitState(tsRecoveryRequired, Diagnostic);
         raise;
       end;

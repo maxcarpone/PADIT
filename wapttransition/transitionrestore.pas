@@ -8,7 +8,8 @@ uses Windows, SysUtils, Classes, fpjson, transitionbackup;
 
 // The caller owns the trusted destination scope, recorded installer additions and service quiescence.
 procedure RestoreVerifiedFiles(const BackupRoot, InstallDir, CacheDir: UnicodeString;
-  const TransitionID, Digest: string; const Scope, InstalledFiles: TBackupPaths);
+  const TransitionID, Digest: string; const Scope, InstalledFiles: TBackupPaths;
+  DeferredFiles: TStrings = nil);
 procedure CheckRestorePaths(Manifest: TJSONObject; const Scope: TBackupPaths;
   const StoreRoot, InstallDir, CacheDir: UnicodeString; const InstalledFiles: TBackupPaths);
 function BuildLocalRestorePlan(Inventory, Backup: TJSONObject; const StoreRoot, InstallDir,
@@ -2155,7 +2156,7 @@ begin
 end;
 
 procedure RestoreFiles(Manifest: TJSONObject; const BackupRoot: UnicodeString;
-  const InstalledFiles: TBackupPaths);
+  const InstalledFiles: TBackupPaths; DeferredFiles: TStrings);
 var
   Entries: TJSONArray;
   Entry: TJSONObject;
@@ -2182,7 +2183,9 @@ begin
       for I := 0 to Entries.Count - 1 do
       begin
         Entry := Entries.Objects[I];
-        if Entry.Find('artifact') = nil then RestoreEntry(Entry, BackupRoot, False);
+        if (Entry.Find('artifact') = nil) and
+          ((DeferredFiles = nil) or (DeferredFiles.IndexOf(Entry.Strings['source']) < 0)) then
+          RestoreEntry(Entry, BackupRoot, False);
       end;
       for Path in InstalledFiles do RemoveInstalledFile(Path);
       for I := Entries.Count - 1 downto 0 do
@@ -2200,7 +2203,8 @@ begin
 end;
 
 procedure RestoreVerifiedFiles(const BackupRoot, InstallDir, CacheDir: UnicodeString;
-  const TransitionID, Digest: string; const Scope, InstalledFiles: TBackupPaths);
+  const TransitionID, Digest: string; const Scope, InstalledFiles: TBackupPaths;
+  DeferredFiles: TStrings);
 var
   Manifest: TJSONObject;
 begin
@@ -2208,7 +2212,7 @@ begin
   try
     CheckRestorePaths(Manifest, Scope, ExcludeTrailingPathDelimiter(
       ExtractFileDir(ExcludeTrailingPathDelimiter(BackupRoot))), InstallDir, CacheDir, InstalledFiles);
-    RestoreFiles(Manifest, BackupRoot, InstalledFiles);
+    RestoreFiles(Manifest, BackupRoot, InstalledFiles, DeferredFiles);
   finally
     Manifest.Free;
   end;

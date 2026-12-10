@@ -6,12 +6,18 @@ interface
 
 uses SysUtils, Classes, Windows, fpjson;
 
+type EStartupNotSuspended = class(Exception);
+
 procedure RequireRestorableServiceAccount(const Name: UnicodeString);
 function BackupServiceState(const Name: UnicodeString; MissingAllowed: Boolean = False): DWORD;
 procedure StopBackupService(const Name: UnicodeString);
 procedure RestoreBackupService(const Name: UnicodeString; InitialState: DWORD);
 procedure RequireScheduledWaptIdle(const InstallDir: UnicodeString);
-procedure DiscoverWaptShortcuts(const InstallDir: UnicodeString; Paths: TStrings);
+procedure DiscoverWaptShortcuts(const InstallDir: UnicodeString; Paths: TStrings;
+  StartupOnly: Boolean = False; const StartupDir: UnicodeString = '');
+procedure SetWaptStartupSuspended(const StartupDir, InstallDir, TransitionID: UnicodeString;
+  Entries: TJSONArray; Suspend: Boolean; Paths: TStrings = nil; VerifyOnly: Boolean = False;
+  RequireExpected: Boolean = True);
 function MergeWaptPath(const Current, InstallDir: UnicodeString; Saved: TJSONArray): UnicodeString;
 procedure RestoreWaptPath(const BackupRoot, InstallDir: UnicodeString; Entries: TJSONArray);
 procedure RestoreWaptServiceConfig(const BackupRoot, ServiceName: UnicodeString; Entries: TJSONArray);
@@ -300,15 +306,37 @@ begin
   CollectTasks(InstallDir, '', '\', nil);
 end;
 
-procedure DiscoverWaptShortcuts(const InstallDir: UnicodeString; Paths: TStrings);
+function GetLongPathNameW(ShortPath, LongPath: PWideChar; BufferLength: DWORD): DWORD; stdcall;
+  external 'kernel32.dll' name 'GetLongPathNameW';
+
+function CanonicalShortcutPath(const Path: UnicodeString): UnicodeString;
+var
+  Expanded, Buffer: UnicodeString;
+  Size: DWORD;
+begin
+  if Path = '' then Exit('');
+  Expanded := ExpandFileName(Path);
+  Result := Expanded;
+  SetLength(Buffer, 32768);
+  Size := GetLongPathNameW(PWideChar(Expanded), PWideChar(Buffer), Length(Buffer));
+  if (Size <> 0) and (Size < DWORD(Length(Buffer))) then
+  begin
+    SetLength(Buffer, Size);
+    Result := Buffer;
+  end;
+end;
+
+procedure DiscoverWaptShortcuts(const InstallDir: UnicodeString; Paths: TStrings;
+  StartupOnly: Boolean; const StartupDir: UnicodeString);
 var
   Shell: OleVariant;
+  CanonicalInstall, Tray, CLI: UnicodeString;
 
   procedure Scan(const Folder: UnicodeString);
   var
     Search: THandle;
     Info: TWin32FindDataW;
-    Name, Path: UnicodeString;
+    Name, Path, Target: UnicodeString;
     Shortcut: OleVariant;
     Code: DWORD;
   begin
@@ -327,11 +355,24 @@ var
         if (Name = '.') or (Name = '..') or
            ((Info.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0) then Continue;
         Path := IncludeTrailingPathDelimiter(Folder) + Name;
-        if (Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then Scan(Path)
+        if (Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        begin
+          if not StartupOnly then Scan(Path);
+        end
         else if UnicodeSameText(ExtractFileExt(Name), '.lnk') then
         begin
           Shortcut := Shell.CreateShortcut(WideString(Path));
-          if IsWaptExecutable(UnicodeString(Shortcut.TargetPath), InstallDir) then
+          Target := UnicodeString(Shortcut.TargetPath);
+          if (Length(Target) < 3) or (Target[2] <> ':') or (Target[3] <> '\') then Continue;
+          Target := CanonicalShortcutPath(Target);
+          if StartupOnly then
+          begin
+            if UnicodeSameText(Target, Tray) or
+              (UnicodeSameText(Target, CLI) and
+              UnicodeSameText(Trim(UnicodeString(Shortcut.Arguments)), 'session-setup ALL')) then
+              Paths.Add(UTF8Encode(Path));
+          end
+          else if IsWaptExecutable(Target, CanonicalInstall) then
             Paths.Add(UTF8Encode(Path));
         end;
       until not FindNextFileW(Search, Info);
@@ -342,12 +383,19 @@ var
   end;
 
 begin
+  CanonicalInstall := CanonicalShortcutPath(InstallDir);
+  Tray := CanonicalShortcutPath(IncludeTrailingPathDelimiter(CanonicalInstall) + 'wapttray.exe');
+  CLI := CanonicalShortcutPath(IncludeTrailingPathDelimiter(CanonicalInstall) + 'wapt-get.exe');
   Require(Succeeded(CoInitialize(nil)), 'Cannot initialize shortcut discovery COM');
   try
     try
       Shell := CreateOleObject('WScript.Shell');
-      Scan(GetWindowsSpecialDirUnicode(CSIDL_COMMON_STARTUP, False));
-      Scan(GetWindowsSpecialDirUnicode(CSIDL_COMMON_PROGRAMS, False));
+      if StartupOnly then Scan(StartupDir)
+      else
+      begin
+        Scan(GetWindowsSpecialDirUnicode(CSIDL_COMMON_STARTUP, False));
+        Scan(GetWindowsSpecialDirUnicode(CSIDL_COMMON_PROGRAMS, False));
+      end;
     except
       on E: ETransitionBackup do raise;
       on E: Exception do raise ETransitionBackup.Create('Cannot inspect WAPT shortcuts');
@@ -355,6 +403,95 @@ begin
   finally
     VarClear(Shell);
     CoUninitialize;
+  end;
+end;
+
+
+procedure SetWaptStartupSuspended(const StartupDir, InstallDir, TransitionID: UnicodeString;
+  Entries: TJSONArray; Suspend: Boolean; Paths: TStrings; VerifyOnly, RequireExpected: Boolean);
+var
+  I: Integer;
+  Entry: TJSONObject;
+  Original, Parked, FromPath, ToPath, Startup: UnicodeString;
+  Active: TStringList;
+  Handle: THandle;
+  Info: TByHandleFileInformation;
+
+  function Exists(const Path: UnicodeString): Boolean;
+  var
+    Attr, Code: DWORD;
+  begin
+    Attr := GetFileAttributesW(PWideChar(Path));
+    if Attr <> INVALID_FILE_ATTRIBUTES then
+    begin
+      Require((Attr and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) = 0,
+        'Unsafe Startup shortcut: ' + UTF8Encode(Path));
+      Exit(True);
+    end;
+    Code := GetLastError;
+    if Code <> ERROR_FILE_NOT_FOUND then
+      RaiseNTFSError(Path, 'inspect Startup shortcut');
+    Result := False;
+  end;
+
+begin
+  Startup := ExcludeTrailingPathDelimiter(CanonicalShortcutPath(StartupDir));
+  if Startup = '' then Exit;
+  CheckLocalPath(Startup);
+  Active := TStringList.Create;
+  try
+    if Suspend then DiscoverWaptShortcuts(InstallDir, Active, True, Startup);
+    for I := 0 to Entries.Count - 1 do
+    begin
+      Entry := Entries.Objects[I];
+      if (Entry.Find('artifact') <> nil) or Entry.Booleans['directory'] then Continue;
+      Original := UTF8Decode(Entry.Strings['source']);
+      if not UnicodeSameText(CanonicalShortcutPath(ExtractFileDir(Original)), Startup) or
+        not UnicodeSameText(ExtractFileExt(Original), '.lnk') then Continue;
+      Original := CanonicalShortcutPath(IncludeTrailingPathDelimiter(Startup) + ExtractFileName(Original));
+      Parked := IncludeTrailingPathDelimiter(ExtractFileDir(Startup)) +
+        'padit-' + TransitionID + '-' + ExtractFileName(Original) + '.disabled';
+      if Exists(Parked) then
+      begin
+        Require(not Exists(Original), 'Startup shortcut was recreated during transition: ' + UTF8Encode(Original));
+        if Paths <> nil then Paths.Add(Entry.Strings['source']);
+        if Suspend and not VerifyOnly then Continue;
+        FromPath := Parked;
+        ToPath := Original;
+      end
+      else
+      begin
+        if VerifyOnly then raise EStartupNotSuspended.Create('Startup shortcut was not suspended: ' + UTF8Encode(Original));
+        if not Suspend then Continue;
+        if Active.IndexOf(UTF8Encode(Original)) < 0 then
+        begin
+          Require(not RequireExpected, 'Expected Startup shortcut was not discovered: ' + UTF8Encode(Original));
+          Continue;
+        end;
+        Active.Delete(Active.IndexOf(UTF8Encode(Original)));
+        FromPath := Original;
+        ToPath := Parked;
+        if Paths <> nil then Paths.Add(Entry.Strings['source']);
+      end;
+      Handle := CreateFileW(PWideChar(FromPath), GENERIC_READ, FILE_SHARE_READ or FILE_SHARE_DELETE,
+        nil, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, 0);
+      if Handle = INVALID_HANDLE_VALUE then RaiseNTFSError(FromPath, 'open Startup shortcut');
+      try
+        Require(GetFileInformationByHandle(Handle, Info) and (Info.nNumberOfLinks = 1) and
+          ((Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) = 0) and
+          (FileSHA256(Handle) = Entry.Strings['sha256']),
+          'Startup shortcut differs from verified backup: ' + UTF8Encode(Original));
+        if not VerifyOnly and not MoveFileExW(PWideChar(FromPath), PWideChar(ToPath), $00000008) then
+          RaiseNTFSError(FromPath, 'move Startup shortcut');
+      finally
+        CloseHandle(Handle);
+      end;
+    end;
+    if VerifyOnly and (Active.Count <> 0) then
+      raise EStartupNotSuspended.Create('An active WAPT Startup shortcut remains');
+    Require(Active.Count = 0, 'WAPT Startup shortcut has no verified backup: ' + Trim(Active.Text));
+  finally
+    Active.Free;
   end;
 end;
 

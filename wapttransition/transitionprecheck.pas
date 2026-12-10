@@ -59,6 +59,7 @@ function InspectLocalAgent(const InstallDir, ConfigPath, WorkingDir,
 function FileSizeRequired(const Path: UnicodeString; const Diagnostic: string): QWord;
 function WaptExitIsActive: Boolean;
 procedure StopInstallationTray(const InstallDir: UnicodeString);
+procedure WaitInstallationCLI(const InstallDir: UnicodeString; Timeout: DWORD);
 procedure RequireRollbackProcessesIdle(const InstallDir: UnicodeString);
 procedure WaitForOperationalWapt(const Service: UnicodeString; Port: Integer);
 procedure RequireWaptIdle(Port: Integer; ServiceState: DWORD);
@@ -700,16 +701,19 @@ end;
 function QueryTrayImage(Process: THandle; Flags: DWORD; Path: PWideChar; var Size: DWORD): BOOL; stdcall;
   external 'kernel32.dll' name 'QueryFullProcessImageNameW';
 
-procedure CheckInstallationTray(const InstallDir: UnicodeString; Stop: Boolean);
+procedure CheckInstallationProcess(const InstallDir, ExeName: UnicodeString; Stop: Boolean;
+  WaitMS: DWORD);
 const
   QueryLimited = $1000;
 var
   Snapshot, Process: THandle;
   Entry: TProcessEntry;
   Image, Expected: UnicodeString;
-  Size, Access: DWORD;
+  Size, Access, Remaining: DWORD;
+  Deadline, NowTick: QWord;
 begin
-  Expected := IncludeTrailingPathDelimiter(InstallDir) + 'wapttray.exe';
+  Deadline := GetTickCount64 + WaitMS;
+  Expected := IncludeTrailingPathDelimiter(InstallDir) + ExeName;
   Access := QueryLimited or SYNCHRONIZE;
   if Stop then Access := Access or PROCESS_TERMINATE;
   Snapshot := CreateToolhelp32Snapshot($00000002, 0);
@@ -718,7 +722,7 @@ begin
     Entry.Size := SizeOf(Entry);
     if not Process32First(Snapshot, Entry) then RaiseLastOSError;
     repeat
-      if not UnicodeSameText(UnicodeString(PWideChar(@Entry.ExeFile[0])), 'wapttray.exe') then Continue;
+      if not UnicodeSameText(UnicodeString(PWideChar(@Entry.ExeFile[0])), ExeName) then Continue;
       Process := OpenProcess(Access, False, Entry.ProcessId);
       if (Process = 0) and (GetLastError = ERROR_INVALID_PARAMETER) then Continue;
       Require(Process <> 0, 'Cannot inspect tray process');
@@ -733,6 +737,15 @@ begin
         end;
         SetLength(Image, Size);
         if not UnicodeSameText(ExpandFileName(Image), Expected) then Continue;
+        if WaitMS <> 0 then
+        begin
+          NowTick := GetTickCount64;
+          Remaining := 0;
+          if Deadline > NowTick then Remaining := DWORD(Deadline - NowTick);
+          Require(WaitForSingleObject(Process, Remaining) = WAIT_OBJECT_0,
+            'Timed out waiting for the installation command-line process');
+          Continue;
+        end;
         Require(Stop, 'The installation tray is still running');
         if not TerminateProcess(Process, 0) then
           Require(WaitForSingleObject(Process, 0) = WAIT_OBJECT_0, 'Cannot stop the installation tray');
@@ -750,14 +763,19 @@ end;
 
 procedure StopInstallationTray(const InstallDir: UnicodeString);
 begin
-  CheckInstallationTray(InstallDir, True);
-  CheckInstallationTray(InstallDir, False);
+  CheckInstallationProcess(InstallDir, 'wapttray.exe', True, 0);
+  CheckInstallationProcess(InstallDir, 'wapttray.exe', False, 0);
+end;
+
+procedure WaitInstallationCLI(const InstallDir: UnicodeString; Timeout: DWORD);
+begin
+  CheckInstallationProcess(InstallDir, 'wapt-get.exe', False, Timeout);
 end;
 
 procedure RequireRollbackProcessesIdle(const InstallDir: UnicodeString);
 begin
   CheckCommandLineAgent(0, True, False, False);
-  CheckInstallationTray(InstallDir, False);
+  CheckInstallationProcess(InstallDir, 'wapttray.exe', False, 0);
 end;
 
 procedure WaitForOperationalWapt(const Service: UnicodeString; Port: Integer);
