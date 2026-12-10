@@ -589,11 +589,13 @@ def _with_verified_payload(wapt, entry, package_dir, protected_payload_dir, use_
 
 
 def _prepare_authenticated_payload(wapt, entry, package_dir, config_path, install_dir, working_dir,
-                                   invoke, **snapshot_options):
+                                   invoke, before_snapshot=None, **snapshot_options):
     """Authenticate and stage without scheduling or changing the historical installation."""
     package_dir = os.path.abspath(package_dir)
 
     def prepare(engine, digest):
+        if before_snapshot is not None:
+            before_snapshot(engine)
         snapshot = collect_historical_snapshot(config_path, install_dir, working_dir, **snapshot_options)
         return invoke(engine, package_dir, digest, snapshot)
 
@@ -601,8 +603,8 @@ def _prepare_authenticated_payload(wapt, entry, package_dir, config_path, instal
 
 
 def prepare_authenticated_transition(wapt, entry, package_dir, config_path, install_dir, working_dir,
-                                     **snapshot_options):
-    """Internal preparation entry point. The package install hook remains closed."""
+                                     before_snapshot=None, **snapshot_options):
+    """Authenticate and stage the historical preparation."""
     import subprocess
 
     def invoke(engine, source, digest, snapshot):
@@ -633,7 +635,7 @@ def prepare_authenticated_transition(wapt, entry, package_dir, config_path, inst
         return output
 
     return _prepare_authenticated_payload(wapt, entry, package_dir, config_path, install_dir, working_dir,
-                                          invoke, **snapshot_options)
+                                          invoke, before_snapshot, **snapshot_options)
 
 
 def record_verified_transition_payload(wapt, entry, package_dir, protected_payload_dir):
@@ -670,7 +672,17 @@ def install_fixture(wapt, entry, package_dir, fixture, config_path, install_dir,
 
 def install():
     """Stage the transition, suspend Startup shortcuts and arm the boot relay."""
+    import ctypes
     import subprocess
+
+    # Both deployment checks share the system monotonic clock and deadline.
+    ticks = ctypes.windll.kernel32.GetTickCount64
+    ticks.restype = ctypes.c_uint64
+    deadline = str(ticks() + 5 * 60 * 1000)
+
+    def before_snapshot(engine):
+        subprocess.check_call([engine.encode('mbcs'), '--check-historical-upgrade', deadline],
+                              cwd=basedir, shell=False)
 
     rows = WAPT.waptdb.query(
         "SELECT id FROM wapt_localstatus WHERE package_uuid = ? AND package = ? AND version = ? "
@@ -680,11 +692,11 @@ def install():
         raise RuntimeError('Cannot identify the running transition package installation')
     install_dir = os.path.abspath(WAPT.wapt_base_dir)
     transition_id = prepare_authenticated_transition(WAPT, control, basedir,
-        WAPT.config_filename, install_dir, install_dir,
+        WAPT.config_filename, install_dir, install_dir, before_snapshot=before_snapshot,
         preparation_row_id=rows[0]['id'], preparation_package=control.package,
         preparation_version=control.version)
     engine = os.path.join(basedir, 'patchs', 'wapttransition.exe')
-    subprocess.check_call([engine.encode('mbcs'), '--program-historical-relay', transition_id],
+    subprocess.check_call([engine.encode('mbcs'), '--program-historical-relay', transition_id, deadline],
                           cwd=basedir, shell=False)
 
 

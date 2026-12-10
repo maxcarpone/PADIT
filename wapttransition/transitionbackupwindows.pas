@@ -6,12 +6,17 @@ interface
 
 uses SysUtils, Classes, Windows, fpjson;
 
-type EStartupNotSuspended = class(Exception);
+type
+  EStartupNotSuspended = class(Exception);
+  THistoricalUpgradeTask = (hutNone, hutPending, hutAtBoot, hutActive);
 
 procedure RequireRestorableServiceAccount(const Name: UnicodeString);
 function BackupServiceState(const Name: UnicodeString; MissingAllowed: Boolean = False): DWORD;
 procedure StopBackupService(const Name: UnicodeString);
 procedure RestoreBackupService(const Name: UnicodeString; InitialState: DWORD);
+function ClassifyHistoricalUpgradeTask(Enabled: Boolean; State: Integer;
+  BootOnly: Boolean): THistoricalUpgradeTask;
+function HistoricalUpgradeTask: THistoricalUpgradeTask;
 procedure RequireScheduledWaptIdle(const InstallDir: UnicodeString);
 procedure DiscoverWaptShortcuts(const InstallDir: UnicodeString; Paths: TStrings;
   StartupOnly: Boolean = False; const StartupDir: UnicodeString = '');
@@ -296,6 +301,57 @@ begin
       on E: Exception do raise ETransitionBackup.Create('Cannot inspect or export WAPT scheduled tasks');
     end;
   finally
+    VarClear(Scheduler);
+    CoUninitialize;
+  end;
+end;
+
+function ClassifyHistoricalUpgradeTask(Enabled: Boolean; State: Integer;
+  BootOnly: Boolean): THistoricalUpgradeTask;
+begin
+  if State in [2, 4] then Exit(hutActive); // queued or running
+  if not Enabled then Exit(hutNone);
+  if BootOnly then Exit(hutAtBoot);
+  Result := hutPending;
+end;
+
+function HistoricalUpgradeTask: THistoricalUpgradeTask;
+var
+  Scheduler, Folder, Task, Triggers, Trigger: OleVariant;
+  I, State: Integer;
+  Enabled, HasBoot, HasOther: Boolean;
+begin
+  OleCheck(CoInitialize(nil));
+  try
+    Scheduler := CreateOleObject('Schedule.Service');
+    Scheduler.Connect;
+    Folder := Scheduler.GetFolder(WideString('\'));
+    try
+      Task := Folder.GetTask(WideString('fullwaptupgrade'));
+    except
+      on E: EOleSysError do
+        if DWORD(E.ErrorCode) = $80070002 then Exit(hutNone) else raise;
+    end;
+    Enabled := Boolean(Task.Enabled);
+    State := Integer(Task.State);
+    Result := ClassifyHistoricalUpgradeTask(Enabled, State, False);
+    if Result <> hutPending then Exit;
+    HasBoot := False;
+    HasOther := False;
+    Triggers := Task.Definition.Triggers;
+    for I := 1 to Integer(Triggers.Count) do
+    begin
+      Trigger := Triggers.Item[I];
+      if not Boolean(Trigger.Enabled) then Continue;
+      if Integer(Trigger.&Type) = 8 then HasBoot := True
+      else HasOther := True;
+    end;
+    Result := ClassifyHistoricalUpgradeTask(Enabled, State, HasBoot and not HasOther);
+  finally
+    VarClear(Trigger);
+    VarClear(Triggers);
+    VarClear(Task);
+    VarClear(Folder);
     VarClear(Scheduler);
     CoUninitialize;
   end;

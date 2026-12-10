@@ -31,7 +31,7 @@ type
   private
     FRoot: UnicodeString;
     FLock: THandle;
-    FIsolated: Boolean;
+    FIsolated, FBootPackageNotOK: Boolean;
     FDirectoryPins: TDirectoryPins;
     procedure Log(const MessageText: string);
     function TryLog(const MessageText: string): Boolean;
@@ -43,7 +43,7 @@ type
       VerifyOnly: Boolean = False);
     procedure RequireStartupSuspension(Data: TJSONObject; Quiesce: Boolean);
     procedure RestoreStartup;
-    procedure ArmPreparedStartupRelay(Data: TJSONObject; Resume: Boolean);
+    procedure ArmPreparedStartupRelay(Data: TJSONObject; Resume: Boolean; UpgradeDeadline: QWord = 0);
     function InstallApprovedPayload(Timeout: DWORD;
       const RestoreScope, InstalledFiles: TBackupPaths): Boolean;
     function AbandonInterruptedBackup(const ServiceName: UnicodeString; FixtureProcess: THandle = 0): Boolean;
@@ -53,7 +53,7 @@ type
     function HistoricalSnapshotDigest: string;
     procedure CheckClaimedRelayPrecheck(Data: TJSONObject; AllowFailed: Boolean = False);
     procedure ArchiveFailedPreparation(Data: TJSONObject; const Snapshot: UTF8String);
-    procedure CheckRelayInactivity(Data: TJSONObject);
+    function CheckRelayInactivity(Data: TJSONObject; Deadline: QWord = 0): Boolean;
     procedure Save(Data: TJSONObject);
     procedure EnsureLocalRestorePlan(const PackagesDir: UnicodeString);
     function ReadLocalRestorePlan(Data: TJSONObject): TJSONObject;
@@ -111,9 +111,9 @@ type
       FixtureIdle: TProcedure = nil);
     function StartupReadyAtBoot(const TransitionID: string): Boolean;
     function ProgramPreparedRelay(const TransitionID: string; FixtureScheduler: TRelayScheduler = nil;
-      FixtureAtStartup: Boolean = False): string;
+      FixtureAtStartup: Boolean = False; UpgradeDeadline: QWord = 0): string;
     function ProgramHistoricalRelay(FixtureScheduler: TRelayScheduler = nil;
-      FixtureAtStartup: Boolean = False; const ExpectedID: string = ''): string;
+      FixtureAtStartup: Boolean = False; const ExpectedID: string = ''; UpgradeDeadline: QWord = 0): string;
     function VerifyHistoricalRelay(const TransitionID: string;
       FixtureScheduler: TRelayScheduler = nil; FixtureIdle: TProcedure = nil;
       FirstClaimOnly: Boolean = False): TRelayEntryAction;
@@ -805,11 +805,13 @@ begin
     MOVEFILE_WRITE_THROUGH) then RaiseNTFSError(StartupTemp, 'publish Startup backup');
 end;
 
-procedure TTransitionStore.ArmPreparedStartupRelay(Data: TJSONObject; Resume: Boolean);
+procedure TTransitionStore.ArmPreparedStartupRelay(Data: TJSONObject; Resume: Boolean; UpgradeDeadline: QWord);
 var
   ID: UnicodeString;
 begin
   ID := UnicodeString(Data.Strings['transition_id']);
+  if UpgradeDeadline = 0 then UpgradeDeadline := GetTickCount64 + HistoricalUpgradeWaitMS;
+  WaitForHistoricalUpgrade(UpgradeDeadline, True);
   PrepareStartupBackup(Data);
   try
     SetStartupSuspended(True, False);
@@ -884,6 +886,8 @@ end;
 function TTransitionStore.StartupReadyAtBoot(const TransitionID: string): Boolean;
 var
   Data: TJSONObject;
+  Deadline: QWord;
+  Locks: TPayloadLocks;
 begin
   RequireStagedRelayImage;
   Data := Load;
@@ -900,6 +904,25 @@ begin
       begin
         SetStartupSuspended(False);
         TryLog('Historical migration deferred: ' + E.Message);
+        Exit(False);
+      end;
+    end;
+    Deadline := GetTickCount64 + HistoricalUpgradeWaitMS;
+    try
+      WaitForHistoricalUpgrade(Deadline, False);
+      LockVerifiedPayload(FRoot + 'staging\payload', Data.Strings['payload_sha256'], Locks);
+      try
+        FBootPackageNotOK := not CheckRelayInactivity(Data, Deadline);
+        // Close the observation window after the queue and runtime probes.
+        WaitForHistoricalUpgrade(GetTickCount64, False);
+      finally
+        ReleasePayload(Locks);
+      end;
+    except
+      on E: Exception do
+      begin
+        TryLog('Historical migration deferred before relay consumption: ' + E.Message);
+        WriteLn(StdErr, 'Historical migration deferred: ', E.Message);
         Exit(False);
       end;
     end;
@@ -973,13 +996,26 @@ begin
     raise ETransitionState.Create('Claimed relay cannot be resolved in the current state');
 end;
 
-procedure TTransitionStore.CheckRelayInactivity(Data: TJSONObject);
+function TTransitionStore.CheckRelayInactivity(Data: TJSONObject; Deadline: QWord): Boolean;
 var
   Snapshot: THandle;
   Path, Runtime, Payload: UnicodeString;
   Details: TJSONObject;
   Body: UTF8String;
   Code: DWORD;
+
+  function Remaining(Limit: DWORD): DWORD;
+  var
+    Now: QWord;
+  begin
+    if Deadline = 0 then Exit(Limit);
+    Now := GetTickCount64;
+    if Now >= Deadline then
+      raise ELocalPrecheck.Create('Historical readiness deadline exceeded before relay consumption');
+    if Deadline - Now < Limit then Exit(DWORD(Deadline - Now));
+    Result := Limit;
+  end;
+
 begin
   Path := FRoot + 'staging\historical.json';
   Snapshot := OpenStorageFile(Path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING);
@@ -991,17 +1027,20 @@ begin
       raise ETransitionState.Create('Protected historical snapshot SHA256 mismatch');
     try
       Body := ReadDocument(Path);
-      VerifyHistoricalPreparationIdle(Body, 15 * 60 * 1000);
+      VerifyHistoricalPreparationIdle(Body, Remaining(15 * 60 * 1000));
       Details := ParseHistoricalSnapshot(Body);
       try
         Runtime := IncludeTrailingPathDelimiter(UTF8Decode(Details.Strings['install_dir'])) +
           'waptpython.exe';
         CheckLocalPath(Runtime);
+        if Deadline <> 0 then RequireHealthyHistoricalRuntime(Runtime, Remaining(15000));
         Payload := FRoot + 'staging\payload';
         Code := RunLockedInstaller(Runtime, '-B -E "' + Payload + '\setup.py" --verify-package-ok "' + Path + '"',
-          60000);
+          Remaining(60000));
         if Code = 3 then
         begin
+          // Keep the existing terminal path, which requires an attributed relay claim.
+          if Deadline <> 0 then Exit(False);
           RecordPrecheckFailure('Historical transition package did not finish with OK');
           raise ETransitionState.Create('Historical transition package did not finish with OK');
         end;
@@ -1010,6 +1049,7 @@ begin
         Details.Free;
       end;
       TryLog('PRECHECK historical package finished with OK and WAPT is idle');
+      Result := True;
     except
       on E: Exception do
       begin
@@ -1067,14 +1107,14 @@ begin
 end;
 
 function TTransitionStore.ProgramPreparedRelay(const TransitionID: string;
-  FixtureScheduler: TRelayScheduler; FixtureAtStartup: Boolean): string;
+  FixtureScheduler: TRelayScheduler; FixtureAtStartup: Boolean; UpgradeDeadline: QWord): string;
 begin
   if TransitionID = '' then raise ETransitionState.Create('Transition identifier is required');
-  Result := ProgramHistoricalRelay(FixtureScheduler, FixtureAtStartup, TransitionID);
+  Result := ProgramHistoricalRelay(FixtureScheduler, FixtureAtStartup, TransitionID, UpgradeDeadline);
 end;
 
 function TTransitionStore.ProgramHistoricalRelay(FixtureScheduler: TRelayScheduler;
-  FixtureAtStartup: Boolean; const ExpectedID: string): string;
+  FixtureAtStartup: Boolean; const ExpectedID: string; UpgradeDeadline: QWord): string;
 var
   Data: TJSONObject;
 begin
@@ -1097,7 +1137,21 @@ begin
         EnsureRelay(FixtureScheduler, FRoot, UnicodeString(Result), FixtureAtStartup);
       end
       else
-        ArmPreparedStartupRelay(Data, False);
+        try
+          ArmPreparedStartupRelay(Data, False, UpgradeDeadline);
+        except
+          on E: EHistoricalUpgrade do
+          begin
+            // The package hook supplied the deadline and has not armed a task.
+            if UpgradeDeadline <> 0 then
+              try
+                AbandonPreparation(Result);
+              except
+                on CleanupError: Exception do TryLog('ERROR abandoning unarmed preparation: ' + CleanupError.Message);
+              end;
+            raise;
+          end;
+        end;
     except
       on E: Exception do
       begin
@@ -1162,8 +1216,17 @@ begin
         raise ETransitionState.Create('Historical relay requires recovery; disabled task and data preserved');
       if (Action in [reaClaim, reaResume]) and (Current = tsPrecheck) then
       begin
-        if not FIsolated then CheckRelayInactivity(Data)
-        else if Assigned(FixtureIdle) then FixtureIdle();
+        if FIsolated then
+        begin
+          if Assigned(FixtureIdle) then FixtureIdle();
+        end
+        else if not FirstClaimOnly then CheckRelayInactivity(Data)
+        else if FBootPackageNotOK then
+        begin
+          RecordPrecheckFailure('Historical transition package did not finish with OK');
+          raise ETransitionState.Create('Historical transition package did not finish with OK');
+        end;
+        // The first production boot already checked inactivity before consuming the relay.
       end;
       if (Action = reaCleanup) and (Data.Find('finalizing') = nil) then RestoreStartup;
       Result := Action;
@@ -1957,6 +2020,7 @@ begin
       end
       else
         InitialServiceState := WaitForHistoricalIdle(HistoricalService, 15 * 60 * 1000);
+      if not FIsolated then WaitForHistoricalUpgrade(GetTickCount64, False);
       StartedJournal := CommitState(tsBackupInProgress, '', '', InitialServiceState);
       try
         if not FIsolated and DirectoryExists(FRoot + 'staging\startup') then

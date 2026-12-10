@@ -90,11 +90,35 @@ class StartupReportSourceTest(unittest.TestCase):
         arm = arm.split('procedure TTransitionStore.SetStartupSuspended', 1)[0]
         self.assertLess(arm.index('PrepareStartupBackup(Data)'), arm.index('try'))
         prepare, failure = arm.split('except', 1)
+        self.assertLess(prepare.index('WaitForHistoricalUpgrade'),
+                        prepare.index('SetStartupSuspended(True, False)'))
         self.assertLess(prepare.index('SetStartupSuspended(True, False)'),
                         prepare.index('RequireStartupSuspension(Data, False)'))
         self.assertLess(prepare.index('RequireStartupSuspension(Data, False)'),
                         prepare.index('ScheduleHistoricalRelay('))
         self.assertLess(failure.index('RestoreStartup;'), failure.index('raise;'))
+
+    def test_conflict_and_unhealthy_runtime_defer_before_claim(self):
+        state = self.source('transitionstate.pas')
+        preboot = state.split('function TTransitionStore.StartupReadyAtBoot', 1)[1]
+        preboot = preboot.split('procedure TTransitionStore.RequireStagedRelayImage', 1)[0]
+        self.assertLess(preboot.index('WaitForHistoricalUpgrade(Deadline, False)'),
+                        preboot.index('CheckRelayInactivity(Data, Deadline)'))
+        report = preboot.rsplit('except', 1)[1]
+        self.assertIn('Exit(False)', report)
+        handler = self.source('wapttransition.lpr').split('else if Store.StartupReadyAtBoot', 1)[1]
+        self.assertIn('BeginHistoricalRelayAttempt', handler.split('else ExitCode := RelayStartupDeferredCode', 1)[0])
+        self.assertIn('else ExitCode := RelayStartupDeferredCode', handler)
+
+    def test_prepare_probes_before_snapshot_and_reuses_deadline(self):
+        with open(TEMPLATE, 'r') as stream:
+            template = stream.read()
+        snapshot = template.split('def prepare(engine, digest):', 1)[1]
+        self.assertLess(snapshot.index('before_snapshot(engine)'), snapshot.index('collect_historical_snapshot'))
+        hook = template.split('def install():', 1)[1]
+        self.assertEqual(hook.count('ticks() + 5 * 60 * 1000'), 1)
+        self.assertIn("'--check-historical-upgrade', deadline", hook)
+        self.assertIn("'--program-historical-relay', transition_id, deadline", hook)
 
     def test_install_checks_suspension_without_trying_to_move_links(self):
         state = self.source('transitionstate.pas')

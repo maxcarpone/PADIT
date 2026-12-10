@@ -11,6 +11,12 @@ type
   ELocalPrecheck = class(Exception);
 
   EWaptTasksBusy = class(ELocalPrecheck);
+  EHistoricalUpgrade = class(ELocalPrecheck);
+  THistoricalUpgradeProbe = function(Preparing: Boolean): string;
+
+const HistoricalUpgradeWaitMS = 5 * 60 * 1000;
+
+type
 
   THistoricalService = class
     function State: DWORD; virtual; abstract;
@@ -35,6 +41,11 @@ type
     procedure CheckDatabase; override;
   end;
 
+procedure WaitForHistoricalUpgrade(Deadline: QWord; Preparing: Boolean;
+  Probe: THistoricalUpgradeProbe = nil);
+function HistoricalUpgradeProcess: UnicodeString;
+procedure RequireHealthyHistoricalService(State: DWORD);
+procedure RequireHealthyHistoricalRuntime(const Runtime: UnicodeString; Timeout: DWORD);
 procedure WaitForPreparationProducer(PID, ServicePID, TaskID: DWORD; Created: QWord;
   const Image: UnicodeString; Timeout: DWORD);
 procedure RequireHistoricalQuiescence(Service: THistoricalService; Timeout: DWORD);
@@ -79,7 +90,7 @@ procedure CheckTransitionSecurity(const PackageDir: UnicodeString;
 implementation
 
 uses Classes, IniFiles, jsonparser, jsonscanner,
-  WinHttp, ShellApi, transitionstorage, transitionbackup, transitionhandoff, transitionbackupwindows;
+  WinHttp, ShellApi, transitionstorage, transitionbackup, transitionhandoff, transitionbackupwindows, transitioninstall;
 
 const
   UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\';
@@ -677,10 +688,11 @@ begin
   end;
 end;
 
-function WaptExitIsActive: Boolean;
+function FindProcessImage(const Names: array of UnicodeString): UnicodeString;
 var
   Snapshot: THandle;
   Entry: TProcessEntry;
+  Name: UnicodeString;
 begin
   Snapshot := CreateToolhelp32Snapshot($00000002, 0);
   if Snapshot = INVALID_HANDLE_VALUE then RaiseLastOSError;
@@ -688,14 +700,90 @@ begin
     Entry.Size := SizeOf(Entry);
     if not Process32First(Snapshot, Entry) then RaiseLastOSError;
     repeat
-      if UnicodeSameText(UnicodeString(PWideChar(@Entry.ExeFile[0])), 'waptexit.exe') then
-        Exit(True);
+      for Name in Names do
+        if UnicodeSameText(UnicodeString(PWideChar(@Entry.ExeFile[0])), Name) then Exit(Name);
     until not Process32Next(Snapshot, Entry);
     if GetLastError <> ERROR_NO_MORE_FILES then RaiseLastOSError;
-    Result := False;
+    Result := '';
   finally
     CloseHandle(Snapshot);
   end;
+end;
+
+function WaptExitIsActive: Boolean;
+begin
+  Result := FindProcessImage(['waptexit.exe']) <> '';
+end;
+
+function HistoricalUpgradeProcess: UnicodeString;
+begin
+  // Inno can continue in its extracted worker after the bootstrap image exits.
+  Result := FindProcessImage(['waptdeploy.exe', 'waptagent.exe', 'waptagent.tmp']);
+end;
+
+function ProbeHistoricalUpgrade(Preparing: Boolean): string;
+var
+  Activity: THistoricalUpgradeTask;
+  Image: UnicodeString;
+begin
+  Activity := HistoricalUpgradeTask;
+  if Preparing and (Activity = hutAtBoot) then
+    raise EHistoricalUpgrade.Create('fullwaptupgrade is scheduled for the next Windows boot');
+  Image := HistoricalUpgradeProcess;
+  if Image <> '' then Exit('historical upgrade process active: ' + UTF8Encode(Image));
+  if Activity <> hutNone then Exit('fullwaptupgrade is scheduled, queued or running');
+  Result := '';
+end;
+
+procedure WaitForHistoricalUpgrade(Deadline: QWord; Preparing: Boolean;
+  Probe: THistoricalUpgradeProbe);
+var
+  Conflict: string;
+  Now: QWord;
+begin
+  if not Assigned(Probe) then Probe := @ProbeHistoricalUpgrade;
+  repeat
+    try
+      Conflict := Probe(Preparing);
+    except
+      on E: EHistoricalUpgrade do raise;
+      on E: Exception do
+        raise EHistoricalUpgrade.Create('Cannot inspect historical upgrade activity: ' + E.Message);
+    end;
+    if Conflict = '' then Exit;
+    Now := GetTickCount64;
+    if Now >= Deadline then Break;
+    if Deadline - Now > 250 then Sleep(250) else Sleep(DWORD(Deadline - Now));
+  until GetTickCount64 >= Deadline;
+  raise EHistoricalUpgrade.Create('Historical upgrade still busy: ' + Conflict +
+    '; let waptupgrade finish before retrying or restarting');
+end;
+
+procedure RequireHealthyHistoricalService(State: DWORD);
+begin
+  if State = SERVICE_PAUSED then
+    raise ELocalPrecheck.Create('Historical WAPTService is PAUSED; check the historical installation before retrying');
+  Require(State in [SERVICE_RUNNING, SERVICE_STOPPED], 'Historical WAPT service is not stable');
+end;
+
+procedure RequireHealthyHistoricalRuntime(const Runtime: UnicodeString; Timeout: DWORD);
+const
+  ImportProbe = '-B -E -s -c "import os, sys; del sys.path[0]; import requests; ' +
+    'root = os.path.join(os.path.dirname(sys.executable), ''lib'', ''site-packages'', ''''); ' +
+    'assert os.path.normcase(os.path.abspath(requests.__file__)).startswith(os.path.normcase(root))"';
+var
+  Code: DWORD;
+begin
+  if not DirectoryExists(ExtractFilePath(Runtime) + 'lib\site-packages') then
+    raise ELocalPrecheck.Create('Historical Python runtime incomplete: lib\site-packages is missing');
+  try
+    Code := RunLockedInstaller(Runtime, ImportProbe, Timeout);
+  except
+    on E: Exception do
+      raise ELocalPrecheck.Create('Historical Python runtime probe failed: ' + E.Message);
+  end;
+  if Code <> 0 then
+    raise ELocalPrecheck.CreateFmt('Historical Python runtime unhealthy: import requests failed (exit %d)', [Code]);
 end;
 
 function QueryTrayImage(Process: THandle; Flags: DWORD; Path: PWideChar; var Size: DWORD): BOOL; stdcall;
@@ -821,7 +909,7 @@ begin
       Sleep(250);
       Continue;
     end;
-    Require(Result in [SERVICE_RUNNING, SERVICE_STOPPED], 'Historical WAPT service is not stable');
+    RequireHealthyHistoricalService(Result);
     if Result = SERVICE_STOPPED then Exit;
     try
       Service.CheckQueue(Deadline);
@@ -857,8 +945,8 @@ begin
     if Service = 0 then RaiseLastOSError;
     try
       if not QueryServiceProcessStatus(Service, 0, @Status, SizeOf(Status), @Needed) then RaiseLastOSError;
-      Require(Status.Basic.dwCurrentState in [SERVICE_RUNNING, SERVICE_STOPPED, SERVICE_START_PENDING, SERVICE_STOP_PENDING],
-        'Historical WAPT service is not stable');
+      if not (Status.Basic.dwCurrentState in [SERVICE_START_PENDING, SERVICE_STOP_PENDING]) then
+        RequireHealthyHistoricalService(Status.Basic.dwCurrentState);
       Result := Status.PID;
     finally
       CloseServiceHandle(Service);

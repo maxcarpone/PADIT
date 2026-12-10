@@ -112,6 +112,18 @@ begin
   end;
 end;
 
+function ReadUpgradeDeadline(Index: Integer): QWord;
+begin
+  if not TryStrToQWord(ParamStr(Index), Result) or (Result = 0) or
+    (Result > GetTickCount64 + HistoricalUpgradeWaitMS) then
+    raise EHistoricalUpgrade.Create('Invalid historical upgrade wait deadline');
+end;
+
+procedure HandleUpgradePreflight;
+begin
+  WaitForHistoricalUpgrade(ReadUpgradeDeadline(2), True);
+end;
+
 procedure HandlePreparationRecovery;
 var
   Store: TTransitionStore;
@@ -119,7 +131,11 @@ begin
   Store := TTransitionStore.Create;
   try
     if ParamStr(1) = '--verify-preparation' then Store.ReopenPreparation(ParamStr(2))
-    else if ParamStr(1) = '--program-historical-relay' then Store.ProgramPreparedRelay(ParamStr(2))
+    else if ParamStr(1) = '--program-historical-relay' then
+    begin
+      if ParamCount = 3 then Store.ProgramPreparedRelay(ParamStr(2), nil, False, ReadUpgradeDeadline(3))
+      else Store.ProgramPreparedRelay(ParamStr(2));
+    end
     else if ParamStr(1) = '--resume-historical-relay' then Store.ResumePreparedRelay(ParamStr(2))
     else Store.AbandonPreparation(ParamStr(2));
     WriteLn(ParamStr(2));
@@ -185,6 +201,10 @@ begin
     end
     else if (ParamCount = 3) and (ParamStr(1) = '--prepare-authenticated-payload') then
       TransitionCommand := @HandlePreparation
+    else if (ParamCount = 2) and (ParamStr(1) = '--check-historical-upgrade') then
+      TransitionCommand := @HandleUpgradePreflight
+    else if (ParamCount = 3) and (ParamStr(1) = '--program-historical-relay') then
+      TransitionCommand := @HandlePreparationRecovery
     else if (ParamCount = 2) and ((ParamStr(1) = '--verify-preparation') or
       (ParamStr(1) = '--abandon-preparation') or
       (ParamStr(1) = '--program-historical-relay') or
