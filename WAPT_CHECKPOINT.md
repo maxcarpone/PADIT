@@ -5566,3 +5566,52 @@ Prochain chantier : W109-283.
 Base officielle produit : 1c5b6399.
 Build nominal de référence : 1.8.3.7796.
 Ne pas refaire les validations déjà acquises.
+
+## W109-292 — Simplification radicale de la transition (2026-12-11)
+
+### Integration
+
+- Reference historique : 560bce2d / build 1.8.3.7799.
+- Etudes W109-290A/B : PASS.
+- Implementation W109-291A et corrections W109-291B.
+- Diff cumulatif : W109-291B.diff.
+- SHA256 : D42BEEA01BEEF67DC78AAB4DABF73094C25A9C52F835092D4A9470452D260976
+- Commit officiel : 70ad7903.
+- Integration et push : PASS.
+- 30 fichiers, 1108 ajouts, 15554 suppressions.
+
+### Architecture retenue
+
+- wapttransition.exe autonome et simplifie.
+- Installation Inno classique, inspiree de waptupgrade.
+- Une seule tache ONSTART sous SYSTEM.
+- Aucune modification de waptexit, des GPO ou des raccourcis.
+- Conservation des donnees et de l'identite historiques.
+- Authentification du paquet et verification de l'installateur.
+- Trois tentatives d'installation au maximum.
+- Trois reprises d'enregistrement au maximum.
+- Une tentative par demarrage naturel.
+- Report sans consommation de tentative si waptupgrade actif.
+- Rearmement par redeploiement du meme paquet authentifie.
+- Aucun rollback ni sauvegarde integrale.
+- Journalisation locale et conservation des donnees en cas d'echec.
+
+### Qualification
+
+- Compilation ciblee Win32 et tests Codex : PASS.
+- Migration reelle du nouveau moteur : a qualifier.
+- VM101 conserve une ancienne preparation 7799 bloquee.
+- Construction produit suivante sans reconstruction du runtime.
+
+### Post-RC1
+
+- Reporting et supervision centralises cote serveur.
+- Alertes administrateur par mail.
+- Detection des postes sans connexion ou inventaire recent.
+
+### Principe directeur
+
+Privilegier les mecanismes natifs WAPT, la simplicite,
+la rapidite et la maintenabilite.
+Traiter les echecs par des nouvelles tentatives plutot
+que par une architecture transactionnelle complexe.
