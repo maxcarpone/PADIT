@@ -1065,6 +1065,7 @@ type
     procedure ActSoftwaresNormalizationExecute(Sender: TObject);
   private
     { private declarations }
+    procedure ApplyAdvancedMode;
     FCurrentVisLoading: TVisLoading;
     FCurrentPackageForGridHostsForPackage: ISuperObject;
     SelectedHostsPackagesStatus: ISuperObject;
@@ -2583,7 +2584,7 @@ begin
 
     ShowLoadWait('Génération du paquet de transition en cours...', 0, 100);
     try
-      BuildResult := DMPython.waptdevutils.build_transition_package_from_repository(
+      BuildResult := DMPython.waptdevutils.export_transition_package_from_console(
         wapt := WaptContext, mainrepo := TargetRepository, source_server_url := SourceURLArg,
         target_server_url := TargetServerURLArg, target_repo_url := TargetRepoURLArg,
         target_directory := OutputDirectoryArg, key_password := KeyPassword,
@@ -2591,6 +2592,17 @@ begin
     finally
       VisLoading.StopRequired := False;
       HideLoadWait(False);
+    end;
+    if VarPythonAsString(BuildResult.get('status')) = 'cancelled' then
+    begin
+      ShowMessage('Génération du paquet de transition interrompue.');
+      Exit;
+    end;
+    if VarPythonAsString(BuildResult.get('status')) = 'error' then
+    begin
+      ShowMessageFmt('Génération du paquet de transition impossible : %s',
+        [UTF8Encode(VarPythonAsString(BuildResult.get('message')))]);
+      Exit;
     end;
     ShowMessageFmt('Paquet de transition exporté : %s',
       [UTF8Encode(VarPythonAsString(BuildResult.get('localpath')))]);
@@ -3294,18 +3306,7 @@ begin
         inifile.WriteBool('global', 'advanced_mode',cbDebugWindow.Checked);
 
         AdvancedMode := cbDebugWindow.Checked;
-        pgSources.TabVisible := AdvancedMode;
-        PanDebug.Visible := AdvancedMode;
-        SplitBottomDebug.Visible:= AdvancedMode;
-        if AdvancedMode then
-            cbAdvancedMode.State:=cbChecked
-        else
-            cbAdvancedMode.State:=cbUnchecked;
-
-        Gridhosts.ShowAdvancedColumnsCustomize:= AdvancedMode;
-        GridGroups.ShowAdvancedColumnsCustomize:=AdvancedMode;
-        GridPackages.ShowAdvancedColumnsCustomize:=AdvancedMode;
-        GridHostPackages.ShowAdvancedColumnsCustomize:=AdvancedMode;
+        ApplyAdvancedMode;
 
 
         EnableExternalTools := cbEnableExternalTools.Checked;
@@ -4673,25 +4674,7 @@ begin
   dmpython.WaptConfigFileName:='';
   waptcommon.ReadWaptConfig(AppIniFilename);
   dmpython.WaptConfigFileName:=AppIniFilename;
-  pgSources.TabVisible := AdvancedMode;
-  PanDebug.Visible := AdvancedMode;
-  SplitBottomDebug.Visible := AdvancedMode;
-  if AdvancedMode then
-      cbAdvancedMode.State:=cbChecked
-  else
-      cbAdvancedMode.State:=cbUnchecked;
-  Gridhosts.ShowAdvancedColumnsCustomize:= AdvancedMode;
-  GridGroups.ShowAdvancedColumnsCustomize:=AdvancedMode;
-  GridPackages.ShowAdvancedColumnsCustomize:=AdvancedMode;
-  GridHostPackages.ShowAdvancedColumnsCustomize:=AdvancedMode;
-  GridHostsForPackage.ShowAdvancedColumnsCustomize:=AdvancedMode;
-
-  if IsEnterpriseEdition then
-  begin
-    GridHostWinUpdates.ShowAdvancedColumnsCustomize:=AdvancedMode;
-    GridWUUpdates.ShowAdvancedColumnsCustomize:=AdvancedMode;
-    GridHostsForPackage.ShowAdvancedColumnsCustomize:=AdvancedMode;
-  end;
+  ApplyAdvancedMode;
 
   //ActPackagesUpdate.Execute;
   GridPackages.Data := Nil;
@@ -4706,6 +4689,35 @@ begin
   end;
 end;
 
+procedure TVisWaptGUI.ApplyAdvancedMode;
+var
+  AdvancedModeClick: TNotifyEvent;
+begin
+  pgSources.TabVisible := AdvancedMode;
+  PanDebug.Visible := AdvancedMode;
+  SplitBottomDebug.Visible := AdvancedMode;
+
+  // LCL triggers OnClick when a programmatic state change updates the checkbox.
+  AdvancedModeClick := cbAdvancedMode.OnClick;
+  cbAdvancedMode.OnClick := nil;
+  try
+    cbAdvancedMode.Checked := AdvancedMode;
+  finally
+    cbAdvancedMode.OnClick := AdvancedModeClick;
+  end;
+
+  GridHosts.ShowAdvancedColumnsCustomize := AdvancedMode;
+  GridGroups.ShowAdvancedColumnsCustomize := AdvancedMode;
+  GridPackages.ShowAdvancedColumnsCustomize := AdvancedMode;
+  GridHostPackages.ShowAdvancedColumnsCustomize := AdvancedMode;
+  GridHostsForPackage.ShowAdvancedColumnsCustomize := AdvancedMode;
+  if IsEnterpriseEdition then
+  begin
+    GridHostWinUpdates.ShowAdvancedColumnsCustomize := AdvancedMode;
+    GridWUUpdates.ShowAdvancedColumnsCustomize := AdvancedMode;
+  end;
+end;
+
 procedure TVisWaptGUI.ActDisplayDebugExecute(Sender: TObject);
 var
   inifile:TIniFile;
@@ -4714,25 +4726,7 @@ begin
     inifile := TIniFile.Create(AppIniFilename);
     AdvancedMode:=not(AdvancedMode);
     inifile.WriteBool('global', 'advanced_mode',AdvancedMode);
-    pgSources.TabVisible := AdvancedMode;
-      PanDebug.Visible := AdvancedMode;
-      SplitBottomDebug.Visible := AdvancedMode;
-      if AdvancedMode then
-          cbAdvancedMode.State:=cbChecked
-      else
-          cbAdvancedMode.State:=cbUnchecked;
-      Gridhosts.ShowAdvancedColumnsCustomize:= AdvancedMode;
-      GridGroups.ShowAdvancedColumnsCustomize:=AdvancedMode;
-      GridPackages.ShowAdvancedColumnsCustomize:=AdvancedMode;
-      GridHostPackages.ShowAdvancedColumnsCustomize:=AdvancedMode;
-      GridHostsForPackage.ShowAdvancedColumnsCustomize:=AdvancedMode;
-
-      if IsEnterpriseEdition then
-      begin
-        GridHostWinUpdates.ShowAdvancedColumnsCustomize:=AdvancedMode;
-        GridWUUpdates.ShowAdvancedColumnsCustomize:=AdvancedMode;
-        GridHostsForPackage.ShowAdvancedColumnsCustomize:=AdvancedMode;
-      end;
+    ApplyAdvancedMode;
   finally
     FreeAndNil(inifile);
   end;
@@ -5317,18 +5311,7 @@ begin
 
         Self.AutoHidePanels := ini.ReadBool(self.Name,'AutoHidePanels',AutoHidePanels);
 
-        pgSources.TabVisible := AdvancedMode;
-        PanDebug.Visible := AdvancedMode;
-        SplitBottomDebug.Visible := AdvancedMode;
-        if AdvancedMode then
-            cbAdvancedMode.State:=cbChecked
-        else
-            cbAdvancedMode.State:=cbUnchecked;
-        Gridhosts.ShowAdvancedColumnsCustomize:= AdvancedMode;
-        GridGroups.ShowAdvancedColumnsCustomize:=AdvancedMode;
-        GridPackages.ShowAdvancedColumnsCustomize:=AdvancedMode;
-        GridHostPackages.ShowAdvancedColumnsCustomize:=AdvancedMode;
-        GridHostsForPackage.ShowAdvancedColumnsCustomize:=AdvancedMode;
+        ApplyAdvancedMode;
 
         {$ifdef ENTERPRISE}
         {$include ..\waptenterprise\includes\uwaptconsole.formshow.inc}

@@ -132,7 +132,7 @@ interface
 
   function WAPTServerJsonMultipartFilePost(waptserver,action: String;args:Array of const;
       FileArg,FileName:String;
-      user:AnsiString='';password:AnsiString='';OnHTTPWork:TWorkEvent=Nil;VerifyCertificateFilename:String=''):ISuperObject;
+      user:AnsiString='';password:AnsiString='';OnHTTPWork:TWorkEvent=Nil;VerifyCertificateFilename:String=''; SecondFileArg: String=''; SecondFileName: String=''):ISuperObject;
 
   function CreateWaptSetup(default_public_cert:Utf8String='';default_repo_url:Utf8String='';
             default_wapt_server:Utf8String='';BuildDir:Utf8String='';company:Utf8String='';OnProgress:TNotifyEvent = Nil;WaptEdition:Utf8String='waptagent';
@@ -2605,7 +2605,8 @@ end;
 
 function WAPTServerJsonMultipartFilePost(waptserver, action: String;
   args: array of const; FileArg, FileName: String;
-  user: AnsiString; password: AnsiString; OnHTTPWork: TWorkEvent;VerifyCertificateFilename:String=''): ISuperObject;
+  user: AnsiString; password: AnsiString; OnHTTPWork: TWorkEvent;VerifyCertificateFilename:String='';
+  SecondFileArg: String=''; SecondFileName: String=''): ISuperObject;
 var
   res:String;
   http:TIdHTTP;
@@ -2670,6 +2671,8 @@ begin
     http.OnWork:=OnHTTPWork;
 
     St.AddFile(FileArg,FileName);
+    if SecondFileName <> '' then
+      St.AddFile(SecondFileArg, SecondFileName);
     res := HTTP.Post(waptserver+action,St);
     result := SO(res);
   finally

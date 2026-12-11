@@ -38,6 +38,35 @@ class TransitionInnoTest(unittest.TestCase):
         self.assertNotIn('Check:', tray)
         self.assertNotIn('Check:', session)
 
+    def test_vc9_precedes_install_and_private_cleanup_precedes_python(self):
+        agent = source('waptsetup/wapt.iss')
+        common = source('waptsetup/common.iss')
+        vc9 = agent.split('function PrepareVc9', 1)[1].split('function TransitionWaptStopped', 1)[0]
+        self.assertLess(vc9.index('if Vc9Available() then Exit'), vc9.index('vcredist_x86.exe'))
+        self.assertIn("'/q /norestart'", vc9)
+        self.assertIn('NeedsRestart := True', vc9)
+        prepare = common.split('function PrepareToInstall', 1)[1].split('function InstallCertCheck', 1)[0]
+        self.assertEqual(prepare.count('PrepareVc9(NeedsRestart)'), 2)
+        self.assertLess(prepare.rindex('PrepareVc9(NeedsRestart)'), prepare.index('RuntimeCleanupApproved := True'))
+        for filename in ('msvcr90.dll', 'msvcp90.dll', 'msvcm90.dll', 'Microsoft.VC90.CRT.manifest'):
+            self.assertIn('Type: files; Name: "{app}\\%s"; Check: CleanAgentRuntime()' % filename, agent)
+        self.assertIn('BeforeInstall: RequirePrivateVc9Removed', agent)
+
+    def test_prerequisite_restart_preserves_installation_phase(self):
+        engine = source('wapttransition/transitionstate.pas')
+        boot = engine.rsplit('procedure RunUpgrade;', 1)[1]
+        before = boot.index('if Code = PrerequisiteRestartRequired')
+        installed = boot.index("Plan.Booleans['installed'] := True")
+        after = boot.index('if Code = RestartRequired')
+        self.assertLess(before, installed)
+        refund = boot[before:installed]
+        self.assertIn("if Plan.Get('prerequisite_restart_refunded', False)", refund)
+        self.assertIn("Plan.Integers['attempts'] := Plan.Integers['attempts'] - 1", refund)
+        self.assertLess(refund.index("Plan.Booleans['prerequisite_restart_refunded'] := True"),
+                        refund.index('SaveObject(Root + PlanName, Plan)'))
+        self.assertIn('Exit;', refund)
+        self.assertLess(installed, after)
+
     def test_authenticated_upgrade_can_resume_registration_without_inno(self):
         engine = source('wapttransition/transitionstate.pas')
         boot = engine.rsplit('procedure RunUpgrade;', 1)[1]

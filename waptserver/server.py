@@ -96,6 +96,8 @@ from waptserver.common import get_secured_token_generator,get_server_uuid
 from waptserver.common import make_response,make_response_from_exception
 
 from waptserver.app import app
+from waptserver.agent_publication import (AGENT, INVENTORY, GENERATIONS, HASH,
+                                          current_agent_directory, publish_agent_pair)
 from waptserver.auth import check_auth,change_admin_password,get_user_acls
 from waptserver.decorators import requires_auth,authenticate,gzipped,require_wapt_db,wapt_db_readonly
 
@@ -176,7 +178,7 @@ def lang(language=None):
 
 @app.route('/')
 def index():
-    waptagent = os.path.join(app.conf['wapt_folder'], 'waptagent.exe')
+    waptagent = os.path.join(current_agent_directory(app.conf['wapt_folder']), AGENT)
     waptsetup = os.path.join(app.conf['wapt_folder'], 'waptsetup-tis.exe')
     waptdeploy = os.path.join(app.conf['wapt_folder'], 'waptdeploy.exe')
     signing_root_ca = os.path.join(
@@ -1094,41 +1096,33 @@ def upload_host():
 @app.route('/upload_waptsetup',methods=['HEAD','POST'])
 @requires_auth(['admin'])
 def upload_waptsetup():
-    """Handle the upload of customized waptagent.exe into wapt repository
-    """
+    """Accept an agent and its inventory in one authenticated upload."""
     if request.method == 'HEAD':
         return ''
-    waptagent = os.path.join(app.conf['wapt_folder'], 'waptagent.exe')
-    logger.debug(u'Entering upload_waptsetup')
-    tmp_target = None
+    files = request.files
+    agents = files.getlist('file')
+    inventories = files.getlist('inventory')
+    if (set(files) != set(('file', 'inventory')) or len(agents) != 1 or len(inventories) != 1
+            or agents[0].filename != AGENT or inventories[0].filename != INVENTORY):
+        return Response(ujson.dumps(dict(status='ERROR', message='Both agent and inventory are required')),
+                        status=400, mimetype='application/json')
     try:
-        if request.method == 'POST':
-            file = request.files['file']
-            if file and 'waptagent.exe' in file.filename:
-                filename = secure_filename(file.filename)
-                tmp_target = os.path.join(app.conf['wapt_folder'], secure_filename('.' + filename))
-                target = os.path.join(app.conf['wapt_folder'], secure_filename(filename))
-                file.save(tmp_target)
-                if not os.path.isfile(tmp_target):
-                    result = dict(status='ERROR', message=_('Problem during upload'))
-                else:
-                    shutil.move(tmp_target, target)
-                    result = dict(status='OK', message=_('{} uploaded').format((filename,)))
-
-                    if repositories and app.conf.get('remote_repo_support'):
-                        repositories.update_file_tree_of_files(username=request.authorization.username)
-            else:
-                result = dict(status='ERROR', message=_('Wrong file name (version conflict?)'))
-        else:
-            result = dict(status='ERROR', message=_('Unsupported method'))
-    except:
-        e = sys.exc_info()
-        if tmp_target and os.path.isfile(tmp_target):
-            os.unlink(tmp_target)
-        result = dict(status='ERROR', message=_('unexpected: {}').format((e,)))
-    return Response(response=ujson.dumps(result),
-                    status=200,
-                    mimetype='application/json')
+        generation = publish_agent_pair(app.conf['wapt_folder'], agents[0].stream, inventories[0].stream,
+                                        app.conf.get('agent_signing_certificate'),
+                                        app.conf.get('agent_timestamp_ca'))
+    except ValueError as error:
+        return Response(ujson.dumps(dict(status='ERROR', message=str(error))),
+                        status=400, mimetype='application/json')
+    except Exception:
+        logger.exception('Agent publication failed')
+        return Response(ujson.dumps(dict(status='ERROR', message='Agent publication failed; check the server log')),
+                        status=500, mimetype='application/json')
+    if repositories and app.conf.get('remote_repo_support'):
+        try:
+            repositories.update_file_tree_of_files(username=request.authorization.username)
+        except Exception:
+            logger.exception('Agent committed locally; repository synchronization failed')
+    return Response(ujson.dumps(dict(status='OK', generation=generation)), mimetype='application/json')
 
 
 @app.route('/api/v3/change_password',methods=['HEAD','POST'])
@@ -1378,11 +1372,20 @@ def wapt_listing():
 @app.route('/wapt/<string:input_package_name>')
 def get_wapt_package(input_package_name):
     package_name = secure_filename(input_package_name)
-    r = send_from_directory(app.conf['wapt_folder'], package_name)
+    directory = app.conf['wapt_folder']
+    if package_name in (AGENT, INVENTORY):
+        directory = current_agent_directory(directory)
+    r = send_from_directory(directory, package_name)
     if 'content-length' not in r.headers:
-        r.headers.add_header(
-            'content-length', int(os.path.getsize(os.path.join(app.conf['wapt_folder'], package_name))))
+        r.headers.add_header('content-length', int(os.path.getsize(os.path.join(directory, package_name))))
     return r
+
+
+@app.route('/wapt/agent-generations/<string:generation>/<string:filename>')
+def get_wapt_agent_generation(generation, filename):
+    if not HASH.match(generation) or filename not in (AGENT, INVENTORY):
+        return Response(status=404)
+    return send_from_directory(os.path.join(app.conf['wapt_folder'], GENERATIONS, generation), filename)
 
 
 @app.route('/wapt/icons/<string:iconfilename>')
@@ -1569,7 +1572,7 @@ def trigger_wakeonlan():
 def waptagent_version():
     try:
         start = time.time()
-        waptagent = os.path.join(app.conf['wapt_folder'], 'waptagent.exe')
+        waptagent = os.path.join(current_agent_directory(app.conf['wapt_folder']), AGENT)
         agent_present, agent_version = get_wapt_exe_version(waptagent)
         waptagent_timestamp = None
         agent_sha256 = None

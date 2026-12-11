@@ -61,6 +61,8 @@ _defaults = {
     'secret_key': None,
     'server_uuid': None,
     'wapt_folder': DEFAULT_WAPT_FOLDER,
+    'agent_signing_certificate': None,
+    'agent_timestamp_ca': '/etc/ssl/certs/ca-certificates.crt',
     'wapt_huey_db': None,
     'wapt_password': None,
     'wapt_user': 'admin',
@@ -165,6 +167,10 @@ def load_config(cfgfile=DEFAULT_CONFIG_FILE):
     if _config.has_option('options', 'wapt_folder'):
         conf['wapt_folder'] = _config.get('options', 'wapt_folder').rstrip('/').rstrip('\\')
 
+
+    for option in ('agent_signing_certificate', 'agent_timestamp_ca'):
+        if _config.has_option('options', option):
+            conf[option] = _config.get('options', option)
 
     if _config.has_option('options', 'wapt_password'):
         conf['wapt_password'] = _config.get('options', 'wapt_password')

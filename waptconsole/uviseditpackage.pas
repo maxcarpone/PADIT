@@ -475,6 +475,7 @@ begin
   if FisAdvancedMode = AValue then
     Exit;
   FisAdvancedMode := AValue;
+  ActAdvancedMode.Checked := AValue;
   // Advance mode in mainWindow -> tools => advance
   PanelDevlop.Visible := isAdvancedMode;
   LabSection.Visible := isAdvancedMode;

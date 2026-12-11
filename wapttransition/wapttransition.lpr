@@ -13,6 +13,77 @@ const
   ExitUsage = 2;
   MaxExecutablePath = 32768;
 
+function FindDllBinding(Flags: DWORD; Extension: Pointer; Section: ULONG;
+  Name: PWideChar; Data: PActCtxSectionKeyedData): BOOL; stdcall;
+  external 'kernel32.dll' name 'FindActCtxSectionStringW';
+
+procedure CheckVc9(const Manifest: UnicodeString);
+const
+  AssemblyDetail = 3;
+var
+  Context: ACTCTXW;
+  Binding: TActCtxSectionKeyedData;
+  Details: PActivationContextAssemblyDetailedInformation;
+  Buffer: array of Byte;
+  Size: SIZE_T;
+  Handle, LibraryHandle: THandle;
+  Cookie: ULONG_PTR;
+  WindowsPath: array[0..MAX_PATH] of WideChar;
+  LoadedPath: array[0..MaxExecutablePath - 1] of WideChar;
+  WinSxS, Directory, Runtime: UnicodeString;
+  PathLength: UINT;
+begin
+  PathLength := GetWindowsDirectoryW(@WindowsPath[0], Length(WindowsPath));
+  if (PathLength = 0) or (PathLength >= Length(WindowsPath)) then RaiseLastOSError;
+  WinSxS := UnicodeString(PWideChar(@WindowsPath[0])) + '\WinSxS\';
+  FillChar(Context, SizeOf(Context), 0);
+  Context.cbSize := SizeOf(Context);
+  Context.lpSource := PWideChar(Manifest);
+  Handle := CreateActCtxW(Context);
+  if Handle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  try
+    if not ActivateActCtx(Handle, Cookie) then RaiseLastOSError;
+    try
+      FillChar(Binding, SizeOf(Binding), 0);
+      Binding.cbSize := SizeOf(Binding);
+      if not FindDllBinding(0, nil, ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION,
+        'msvcr90.dll', @Binding) then RaiseLastOSError;
+      Size := 0;
+      if QueryActCtxW(0, Handle, @Binding.ulAssemblyRosterIndex, AssemblyDetail, nil, 0, @Size)
+        or (GetLastError <> ERROR_INSUFFICIENT_BUFFER) or
+        (Size < SizeOf(TActivationContextAssemblyDetailedInformation)) or (Size > 65536) then
+        raise Exception.Create('Cannot identify the VC9 side-by-side assembly');
+      SetLength(Buffer, Size);
+      if not QueryActCtxW(0, Handle, @Binding.ulAssemblyRosterIndex, AssemblyDetail,
+        @Buffer[0], Size, @Size) then RaiseLastOSError;
+      Details := PActivationContextAssemblyDetailedInformation(@Buffer[0]);
+      Directory := UnicodeString(Details^.lpAssemblyDirectoryName);
+      if (Pos('x86_microsoft.vc90.crt_', LowerCase(Directory)) <> 1) or
+        (ExtractFileName(Directory) <> Directory) or (Pos('/', Directory) <> 0) or
+        not UnicodeSameText(Copy(UnicodeString(Details^.lpAssemblyManifestPath), 1,
+          Length(WinSxS)), WinSxS) then
+        raise Exception.Create('VC9 x86 did not resolve to WinSxS');
+      Runtime := WinSxS + Directory + '\msvcr90.dll';
+      // Do not load a DLL from the executable directory or PATH as a fallback.
+      LibraryHandle := LoadLibraryW(PWideChar(Runtime));
+      if LibraryHandle = 0 then RaiseLastOSError;
+      try
+        PathLength := GetModuleFileNameW(LibraryHandle, @LoadedPath[0], Length(LoadedPath));
+        if (PathLength = 0) or (PathLength >= Length(LoadedPath)) then RaiseLastOSError;
+        if not UnicodeSameText(UnicodeString(PWideChar(@LoadedPath[0])), Runtime) then
+          raise Exception.Create('VC9 x86 was loaded outside the selected WinSxS assembly');
+        WriteLn('PASS VC9 x86 from ', UTF8Encode(Runtime));
+      finally
+        FreeLibrary(LibraryHandle);
+      end;
+    finally
+      DeactivateActCtx(0, Cookie);
+    end;
+  finally
+    ReleaseActCtx(Handle);
+  end;
+end;
+
 function FileVersion: string;
 var
   Executable: UnicodeString;
@@ -129,6 +200,8 @@ begin
       PrintHelp
     else if (ParamCount = 1) and (ParamStr(1) = '--version') then
       WriteLn('wapttransition ', FileVersion)
+    else if (ParamCount = 2) and (ParamStr(1) = '--check-vc9') then
+      CheckVc9(UnicodeString(ParamStr(2)))
     else if (ParamCount = 5) and (ParamStr(1) = '--verify-isolated-installer') then
     begin
       CheckIsolatedInstallerFiles(UnicodeString(ParamStr(2)), UnicodeString(ParamStr(3)),

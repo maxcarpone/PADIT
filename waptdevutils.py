@@ -104,7 +104,7 @@ _AGENT_INVENTORY = 'agent-inventory.json'
 _INVENTORY_MARKER = 'PI1-'
 _UPGRADE_INSTALLER_CONTRACT = 'PADIT upgrade retains the historical service and configuration'
 _INVENTORY_LIMIT = 4 * 1024 * 1024
-_INVENTORY_CODE_SHA256 = '1facd11e0c12b2e453ab3619f12e7a5f597a274a993ba7a4281cbacd1abaaf85'
+_INVENTORY_CODE_SHA256 = 'c29332fa75ca52f0e64fd7d68aa1fb091110ea2090a5b35cb95d2c5512d06a29'
 
 _INVENTORY_DYNAMIC_EFFECTS = [
     r'Inno transition trust: install {app}\padit-transition-https.cabundle',
@@ -155,6 +155,18 @@ _CLASSIC_INVENTORY_CHECKS = frozenset((
     'ClassicInstall() and CopyPackagesTrustedCACheck()', 'ClassicInstall() and CopyServersTrustedCACheck()',
     'ClassicInstall() and MustChangeServerConfig',
     'ClassicInstall() and MustChangeHostUUID', 'ClassicInstall() and Not IsWaptAgent()',
+))
+
+
+_STARTUP_ICONS = {
+    r'{commonstartup}\PADIT tray helper': dict(filename=r'{app}\wapttray.exe',
+        tasks='autorunTray', flags='excludefromshowinnewinstall'),
+    r'{commonstartup}\PADIT session setup': dict(filename=r'{app}\wapt-get.exe',
+        parameters='session-setup ALL', flags='runminimized excludefromshowinnewinstall'),
+}
+_LEGACY_STARTUP_LINKS = frozenset((
+    r'{commonstartup}\WAPT tray helper.lnk',
+    r'{commonstartup}\WAPT session setup.lnk',
 ))
 
 
@@ -285,6 +297,17 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
             check = fields.get('check', '')
             flags = fields.get('flags', '').lower().split()
             classic = check in _CLASSIC_INVENTORY_CHECKS
+            name = fields.get('name', '')
+            if section == 'installdelete' and name in _LEGACY_STARTUP_LINKS:
+                if fields != dict(name=name, type='files'):
+                    raise ValueError('Uncovered Inno Startup cleanup effect')
+                effects.append(dict(section='startupdelete', mode='both', destination=name, operation='files'))
+                continue
+            if section == 'icons' and name in _STARTUP_ICONS and not classic:
+                if fields != dict(_STARTUP_ICONS[name], name=name):
+                    raise ValueError('Uncovered Inno Startup icon effect')
+                effects.append(dict(section='icons', mode='both', subject=name, tasks=fields.get('tasks', '')))
+                continue
             if section in ('ini', 'registry', 'run', 'icons', 'uninstallrun'):
                 tray = (section == 'run' and fields.get('filename') == r'{app}\wapttray.exe'
                         and 'skipifsilent' in flags)
@@ -312,7 +335,7 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
                 if (set(fields) - allowed_fields or set(flags) - allowed_flags or
                         (check and not classic and check != 'TransitionMode()') or
                         fields.get('beforeinstall', '') not in ('', "killtask('wapttray.exe')",
-                            "killtask('waptself.exe')", "killtask('waptmessage.exe')") or
+                            "killtask('waptself.exe')", "killtask('waptmessage.exe')", 'RequirePrivateVc9Removed') or
                         (('restartreplace' in flags or 'external' in flags) and not classic)):
                     raise ValueError('Uncovered Inno file effect')
                 if 'dontcopy' in flags:
@@ -326,6 +349,10 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
                         lock_input(temporary_source)
                     continue
                 dest = _inventory_destination(fields['destdir'].rstrip('\\'))
+                if fields.get('beforeinstall') == 'RequirePrivateVc9Removed' and (
+                        dest.lower() != r'{app}' or os.path.basename(fields['source']).lower() != 'waptpython.exe'
+                        or set(fields) != set(('source', 'destdir', 'beforeinstall'))):
+                    raise ValueError('Uncovered Inno VC9 cleanup guard')
                 pattern = os.path.basename(fields['source'])
                 rename = fields.get('destname', '')
                 for name in (pattern, rename):
@@ -478,22 +505,13 @@ def _compile_agent_inventory(compiler, recipe, frozen, agent):
         locks.append(context)
         locked.add(key)
 
-    selected = recipe
     _, pending = _inventory_paths(agent)
     try:
-        try:
-            inventory = _prepare_agent_inventory(compiler, recipe, frozen, agent, pin)
-            pin(frozen)
-            selected = frozen
-        except (ValueError, RuntimeError, IOError, OSError, subprocess.CalledProcessError) as exc:
-            if os.path.isfile(pending):
-                os.unlink(pending)
-            print('Transition inventory unavailable: %s' % exc)
-        if selected == frozen:
-            subprocess.check_call([compiler, frozen])
-            with open(pending, 'wb') as stream:
-                stream.write(inventory)
-            return
+        inventory = _prepare_agent_inventory(compiler, recipe, frozen, agent, pin)
+        pin(frozen)
+        subprocess.check_call([compiler, frozen])
+        with open(pending, 'wb') as stream:
+            stream.write(inventory)
     except Exception:
         if os.path.isfile(pending):
             os.unlink(pending)
@@ -501,8 +519,6 @@ def _compile_agent_inventory(compiler, recipe, frozen, agent):
     finally:
         for context in reversed(locks):
             context.__exit__(None, None, None)
-    # Classic compilation uses the original recipe and makes no inventory claim.
-    subprocess.check_call([compiler, recipe])
 
 
 def _agent_inventory_store(digest):
@@ -573,6 +589,16 @@ def _read_agent_inventory(agent, properties, digest):
         raise ValueError('Agent inventory differs from the signed PE reference')
     return raw
 
+
+
+def validate_agent_inventory(agent):
+    """Require the publishable sidecar alongside its signed PE."""
+    sidecar, _ = _inventory_paths(agent)
+    if not os.path.isfile(sidecar):
+        raise ValueError('Signed agent inventory is required for publication')
+    with _lock_transition_input(agent), _lock_transition_input(sidecar):
+        _read_agent_inventory(agent, get_file_properties(agent), sha256_for_file(agent))
+    return True
 
 
 def create_wapt_setup(wapt,default_public_cert='',default_repo_url='',default_wapt_server='',destination='',company=''):
@@ -1156,26 +1182,45 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
         server_verify = effective_verification(server.verify_cert)
         try:
             with mainrepo.get_requests_session() as session:
-                def download(path, start, span):
+                def download(path, start, span, resource=None):
                     def update(received, total, speed, url):
                         progress(start + min(span, int(span * received / max(1, total))))
-                    wget(target_repo_url.rstrip('/')+'/'+os.path.basename(path), path,
+                    wget(target_repo_url.rstrip('/') + '/' + (resource or os.path.basename(path)), path,
                          printhook=update, connect_timeout=mainrepo.timeout, requests_session=session)
 
-                download(agent, 2, 45)
+                pinned_digest = None
                 try:
-                    download(inventory, 48, 7)
+                    download(inventory, 2, 7)
                 except requests.HTTPError as error:
                     if error.response is None or error.response.status_code != 404:
                         raise
                     # Older repositories can use the existing digest-indexed console cache.
+                if os.path.isfile(inventory):
+                    with open(inventory, 'rb') as stream:
+                        envelope = json.loads(stream.read(_INVENTORY_LIMIT + 1))
+                    if not isinstance(envelope, dict):
+                        raise ValueError('Invalid agent inventory')
+                    pinned_digest = envelope.get('agent_sha256')
+                    if not isinstance(pinned_digest, basestring) or not re.match(r'\A[0-9a-f]{64}\Z', pinned_digest):
+                        raise ValueError('Invalid agent inventory SHA256')
+                    try:
+                        download(agent, 9, 46, 'agent-generations/%s/waptagent.exe' % pinned_digest)
+                    except requests.HTTPError as error:
+                        if error.response is None or error.response.status_code != 404:
+                            raise
+                        # Legacy server. The downloaded EXE must still match the pinned digest.
+                        download(agent, 9, 46)
+                else:
+                    download(agent, 9, 46)
             progress(56)
-            properties = get_file_properties(agent)
-            if not re.match(r'\A1\.8\.3\.[0-9]+\Z', properties.get('FileVersion') or ''):
-                raise ValueError('Invalid PADIT agent version')
             with _lock_transition_input(engine), _lock_transition_input(agent), _lock_transition_input(installer_certificate):
-                verified_engine = _verify_transition_executable(engine)
                 agent_digest = sha256_for_file(agent)
+                if pinned_digest is not None and agent_digest != pinned_digest:
+                    raise ValueError('Downloaded agent does not match the selected inventory generation')
+                properties = get_file_properties(agent)
+                if not re.match(r'\A1\.8\.3\.[0-9]+\Z', properties.get('FileVersion') or ''):
+                    raise ValueError('Invalid PADIT agent version')
+                verified_engine = _verify_transition_executable(engine)
                 _verify_isolated_transition_installer(engine, agent, installer_certificate,
                     agent_digest, installer_pin)
             raw_inventory = _read_agent_inventory(agent, properties, agent_digest)
@@ -1230,6 +1275,17 @@ def build_transition_package_from_repository(wapt, mainrepo, source_server_url,
     finally:
         mainrepo.verify_cert = previous_repo_verify
         shutil.rmtree(work)
+
+
+def export_transition_package_from_console(**kwargs):
+    # Keep Unicode diagnostics intact when crossing the Python4Delphi variant bridge.
+    try:
+        result = build_transition_package_from_repository(**kwargs)
+    except common.EWaptCancelled:
+        return dict(status='cancelled')
+    except Exception as error:
+        return dict(status='error', message=ensure_unicode(error))
+    return dict(status='ok', localpath=result['localpath'])
 
 
 def build_transition_package(wapt, mainrepo, agent_path, source_server_url, target_server_url,

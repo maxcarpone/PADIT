@@ -599,29 +599,26 @@ var
   SORes: ISuperObject;
   InventoryFilename: String;
 begin
-  if FileExistsUTF8(SetupFilename) then
-    With CurrentVisLoading do
-    try
-      Screen.Cursor := crHourGlass;
-      ProgressTitle(rsUploadInProgressTitle);
-      SORes := WAPTServerJsonMultipartFilePost(
-        GetWaptServerURL, 'upload_waptsetup', [], 'file', SetupFilename,
-        WaptServerUser, WaptServerPassword, @IdHTTPWork,GetWaptServerCertificateFilename);
-      InventoryFilename := SetupFilename + '.inventory.json';
-      if (SORes.S['status'] = 'OK') and FileExistsUTF8(InventoryFilename) then
-        SORes := WAPTServerJsonMultipartFilePost(
-          GetWaptServerURL, 'upload_waptsetup', [], 'file', InventoryFilename,
-          WaptServerUser, WaptServerPassword, @IdHTTPWork,GetWaptServerCertificateFilename);
-      Finish;
-      if SORes.S['status'] = 'OK' then
-        ShowMessage(format(rsWaptSetupUploadSuccess, []))
-      else
-        ShowMessage(format(rsWaptUploadError, [SORes.S['message']]));
-    finally
-      Screen.Cursor := crDefault;
-    end
-  else
+  if not FileExistsUTF8(SetupFilename) then
     raise Exception.CreateFmt(rsWaptSetupfileNotFound,[SetupFilename]);
+  InventoryFilename := SetupFilename + '.inventory.json';
+  DMPython.waptdevutils.validate_agent_inventory(PyUTF8Decode(SetupFilename));
+
+  with CurrentVisLoading do
+  try
+    Screen.Cursor := crHourGlass;
+    ProgressTitle(rsUploadInProgressTitle);
+    SORes := WAPTServerJsonMultipartFilePost(
+      GetWaptServerURL, 'upload_waptsetup', [], 'file', SetupFilename,
+      WaptServerUser, WaptServerPassword, @IdHTTPWork,GetWaptServerCertificateFilename,
+      'inventory', InventoryFilename);
+    if SORes.S['status'] <> 'OK' then
+      raise Exception.CreateFmt(rsWaptUploadError, [SORes.S['message']]);
+    Finish;
+    ShowMessage(format(rsWaptSetupUploadSuccess, []));
+  finally
+    Screen.Cursor := crDefault;
+  end
 end;
 
 // Return base filename of built package. Empty string if no package built.

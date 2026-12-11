@@ -4,12 +4,22 @@
 
 ; offer the install of vcredist.exe
 ;#define vcredist
+#if (edition == "waptsetup" || edition == "waptagent") && !Defined(waptenterprise)
+#ifndef FastDebug
+#define paditvc9
+#endif
+#else
 #define msvcrt90
+#endif
 
 #ifndef FastDebug
 [Files]
 ; local python interpreter
+#ifdef paditvc9
+Source: "{#wapt_base_dir}waptpython.exe"; DestDir: "{app}"; BeforeInstall: RequirePrivateVc9Removed
+#else
 Source: "{#wapt_base_dir}waptpython.exe"; DestDir: "{app}";
+#endif
 Source: "{#wapt_base_dir}waptpythonw.exe"; DestDir: "{app}";
 Source: "{#wapt_base_dir}waptpython.exe"; DestDir: "{app}\Scripts"; DestName: "python.exe"
 Source: "{#wapt_base_dir}waptpythonw.exe"; DestDir: "{app}\Scripts"; DestName: "pythonw.exe"
@@ -121,8 +131,13 @@ Source: "{#wapt_base_dir}languages\*"; DestDir: "{app}\languages\"; Flags: creat
 Source: "{#wapt_base_dir}cache\icons\unknown.png"; DestDir: "{app}\cache\icons"; Check: ClassicInstall()
 
 ; for python : Visual C++ 2008 redistributable
+#ifdef paditvc9
+; Keep the original Microsoft EXE available to customize an agent on this console.
+Source: "{#wapt_base_dir}vc_redist\vcredist_x86.exe"; DestDir: "{app}\vc_redist"; Flags: ignoreversion
+#else
 #ifdef vcredist
 Source: "{#wapt_base_dir}vc_redist\*"; DestDir: "{app}\vc_redist";
+#endif
 #endif
 #ifdef msvcrt90
 Source: "{#wapt_base_dir}msvc*90.dll"; DestDir: "{app}";
@@ -240,6 +255,12 @@ Name: EnableWaptServiceNoPassword; Description: "{cm:EnableWaptServiceNoPassword
 #endif
 
 [InstallDelete]
+#ifdef paditvc9
+Type: files; Name: "{app}\msvcr90.dll"; Check: CleanAgentRuntime()
+Type: files; Name: "{app}\msvcp90.dll"; Check: CleanAgentRuntime()
+Type: files; Name: "{app}\msvcm90.dll"; Check: CleanAgentRuntime()
+Type: files; Name: "{app}\Microsoft.VC90.CRT.manifest"; Check: CleanAgentRuntime()
+#endif
 Type: files; Name: "{commonstartup}\WAPT tray helper.lnk";
 Type: files; Name: "{commonstartup}\WAPT session setup.lnk";
 #ifndef FastDebug
@@ -432,6 +453,63 @@ begin
 end;
 
 
+#ifdef paditvc9
+function IsPrivateVc9File(const Name: String): Boolean;
+begin
+  Result := (CompareText(Name, 'msvcr90.dll') = 0) or
+    (CompareText(Name, 'msvcp90.dll') = 0) or
+    (CompareText(Name, 'msvcm90.dll') = 0) or
+    (CompareText(Name, 'Microsoft.VC90.CRT.manifest') = 0);
+end;
+
+procedure RequirePrivateVc9Removed();
+var
+  FindRec: TFindRec;
+begin
+  if FindFirst(ExpandConstant('{app}\*'), FindRec) then
+  try
+    repeat
+      if IsPrivateVc9File(FindRec.Name) then
+        RaiseException('Cannot replace the runtime while private VC9 remains: ' + FindRec.Name);
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+function Vc9Available(): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{tmp}\wapttransition.exe'),
+    '--check-vc9 "' + ExpandConstant('{tmp}\waptconsole.exe.manifest') + '"',
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function PrepareVc9(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  ExtractTemporaryFile('wapttransition.exe');
+  ExtractTemporaryFile('waptconsole.exe.manifest');
+  if Vc9Available() then Exit;
+  ExtractTemporaryFile('vcredist_x86.exe');
+  if not Exec(ExpandConstant('{tmp}\vcredist_x86.exe'), '/q /norestart',
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := 'Cannot start the Microsoft VC9 x86 redistributable: ' + IntToStr(Code)
+  else if (Code = 3010) or (Code = 1641) then
+  begin
+    NeedsRestart := True;
+    Result := 'Windows must restart to complete the VC9 prerequisite before PADIT can be installed.';
+  end
+  else if Code <> 0 then
+    Result := 'Microsoft VC9 x86 redistributable failed (exit ' + IntToStr(Code) + ').'
+  else if not Vc9Available() then
+    Result := 'Microsoft VC9 x86 could not be resolved from WinSxS after installation.';
+end;
+#endif
+
 function TransitionWaptStopped(): Boolean; forward;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -471,6 +549,12 @@ begin
     Exec('taskkill', '/t /im "waptexit.exe" /f', '', SW_HIDE,
        ewWaitUntilTerminated, ResultCode);
 
+#ifdef paditvc9
+    Exec('taskkill', '/t /im "wapt-get.exe" /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec('taskkill', '/t /im "waptself.exe" /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec('taskkill', '/t /im "waptmessage.exe" /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec('taskkill', '/t /im "waptpythonw.exe" /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+#endif
     // terminate additional waptpython
     Exec('taskkill', '/t /im "waptpython.exe" /f', '', SW_HIDE,
        ewWaitUntilTerminated, ResultCode);

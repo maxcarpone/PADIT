@@ -175,7 +175,7 @@ Write-Host ""
 # Controlled inputs
 # ----------------------------------------------------------------------
 
-$Vc90 = Join-Path $BuildKit 'runtime\vc90-crt'
+$Vc9Redist = Join-Path $BuildKit 'runtime\vc_redist\vcredist_x86.exe'
 $Tools = Join-Path $BuildKit 'runtime\tools'
 $Nssm = Join-Path $BuildKit 'runtime\nssm'
 
@@ -188,17 +188,12 @@ Assert-File $BuildPython
 Assert-File (Join-Path $Lazarus 'lazbuild.exe')
 Assert-File (Join-Path $Runtime 'waptpython.exe')
 
-Assert-File (Join-Path $Vc90 'msvcr90.dll') `
-    '8E7FE1A1F3550C479FFD86A77BC9D10686D47F8727025BB891D8F4F0259354C8'
-
-Assert-File (Join-Path $Vc90 'msvcp90.dll') `
-    '06918CF99AD26CD6CF106881C0D5BDB212DC0BAC4549805C9F5906E3D03D152C'
-
-Assert-File (Join-Path $Vc90 'msvcm90.dll') `
-    '7A74DA389FBD10A710C294C2E914DC6F18E05F028F07958A2FA53AC44F0E4B90'
-
-Assert-File (Join-Path $Vc90 'Microsoft.VC90.CRT.manifest') `
-    '0C838C4262F99F27495A7C2A1BF4EC8F482D1C9BC2493C3C19B9360F1A06B8EB'
+Assert-File $Vc9Redist '8742BCBF24EF328A72D2A27B693CC7071E38D3BB4B9B44DEC42AA3D2C8D61D92'
+$Vc9Signature = Get-AuthenticodeSignature -LiteralPath $Vc9Redist
+if ($Vc9Signature.Status -ne 'Valid' -or
+    $Vc9Signature.SignerCertificate.Subject -notmatch '(?:^|, )CN=Microsoft Corporation(?:,|$)') {
+    throw 'The VC9 x86 redistributable must have a valid Microsoft signature.'
+}
 
 Assert-File (Join-Path $Tools 'dmidecode.exe') `
     '7E14292571834665F0788C1BDE495421F704FAB74679127CBE35AF65714587F2'
@@ -938,10 +933,16 @@ Install-ProductPythonSources -Source $ProductSource -Commit $SourceCommit -Desti
 # Controlled external binaries.
 Write-Host "Installing controlled external binaries..."
 
-Copy-Item (Join-Path $Vc90 'msvcr90.dll') $Output
-Copy-Item (Join-Path $Vc90 'msvcp90.dll') $Output
-Copy-Item (Join-Path $Vc90 'msvcm90.dll') $Output
-Copy-Item (Join-Path $Vc90 'Microsoft.VC90.CRT.manifest') $Output
+# The autonomous runtime and reused product output can both carry the old private VC9.
+foreach ($file in 'msvcr90.dll', 'msvcp90.dll', 'msvcm90.dll', 'Microsoft.VC90.CRT.manifest') {
+    $privateVc9 = Join-Path $Output $file
+    if (Test-Path -LiteralPath $privateVc9 -PathType Leaf) {
+        Remove-Item -LiteralPath $privateVc9 -Force
+    }
+}
+$Vc9Target = Join-Path $Output 'vc_redist'
+New-Item -ItemType Directory -Path $Vc9Target -Force | Out-Null
+Copy-Item -LiteralPath $Vc9Redist -Destination (Join-Path $Vc9Target 'vcredist_x86.exe') -Force
 
 Copy-Item (Join-Path $Tools 'dmidecode.exe') $Output
 

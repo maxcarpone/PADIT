@@ -549,7 +549,11 @@ begin
     TransitionPathBelow(AppPath + '\lib\site-packages', ProtectedPath) or
     TransitionPathBelow(AppPath + '\waptenterprise', ProtectedPath) or
     (CompareText(ProtectedPath, AppPath + '\waptservice') = 0) or
-    ((CompareText(Parent, AppPath) = 0) and (Lowercase(ExtractFileExt(Name)) = '.pyc')) or
+    ((CompareText(Parent, AppPath) = 0) and ((Lowercase(ExtractFileExt(Name)) = '.pyc')
+#ifdef paditvc9
+      or IsPrivateVc9File(Name)
+#endif
+    )) or
     ((CompareText(Parent, AppPath + '\waptservice') = 0) and
       ((Lowercase(ExtractFileExt(Name)) = '.pyc') or (Pos('waptservice.py', LowerName) = 1)));
 end;
@@ -661,7 +665,13 @@ var
   AppPath, ConfigPath, PackagesDir, WorkingDir, Application, Arguments: String;
 begin
   Result := '';
-  if ClassicInstall() then Exit;
+  if ClassicInstall() then
+  begin
+#ifdef paditvc9
+    Result := PrepareVc9(NeedsRestart);
+#endif
+    Exit;
+  end;
   Result := 'PADIT upgrade requires the agent installer, silent mode and no forced restart.';
   if (ExpandConstant('{param:PADITUPGRADE|}') <> '1') or
     ('{#edition}' <> 'waptagent') or not runningSilently() or
@@ -699,6 +709,10 @@ begin
   if not VCVersionInstalled(VC_2008_SP1_MFC_SEC_UPD_REDIST_X86) then Exit;
 #endif
 
+#ifdef paditvc9
+  Result := PrepareVc9(NeedsRestart);
+  if Result <> '' then Exit;
+#endif
   RuntimeCleanupApproved := True;
   Result := '';
 end;

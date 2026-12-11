@@ -72,7 +72,36 @@ server {
         }
         {% endif %}
 
-        location ~ ^/(wapt/waptsetup-tis.exe|wapt/waptagent.exe|wapt/waptdeploy.exe|sync.json|rules.json)$ {
+        # Private staging and the selector must never be directly downloadable.
+        location ^~ /wapt/.agent- {
+            return 404;
+        }
+
+        location = /wapt/waptagent.exe {
+            open_file_cache off;
+            add_header Cache-Control "no-cache, must-revalidate";
+            root "{{ wapt_repository_path }}";
+            try_files /wapt/.agent-current/waptagent.exe $uri =404;
+        }
+
+        location = /wapt/waptagent.exe.inventory.json {
+            open_file_cache off;
+            add_header Cache-Control "no-cache, must-revalidate";
+    {% if use_ssl_client_auth %}
+            if ($ssl_client_verify != SUCCESS) {
+               return 401;
+            }
+    {% endif %}
+            root "{{ wapt_repository_path }}";
+            try_files /wapt/.agent-current/waptagent.exe.inventory.json $uri =404;
+        }
+
+        location ~ "^/wapt/agent-generations/[0-9a-f]{64}/waptagent\.exe$" {
+            root "{{ wapt_repository_path }}";
+            try_files $uri =404;
+        }
+
+        location ~ ^/(wapt/waptsetup-tis.exe|wapt/waptdeploy.exe|sync.json|rules.json)$ {
             add_header Cache-Control "store, no-cache, must-revalidate, post-check=0, pre-check=0";
             add_header Pragma "no-cache";
             root "{{ wapt_repository_path }}";

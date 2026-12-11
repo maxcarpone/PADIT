@@ -28,6 +28,7 @@ const
   MaxRegistrationAttempts = 3;
   MoveFileWriteThrough = $00000008;
   RestartRequired = 3010;
+  PrerequisiteRestartRequired = 8;
 
 type
   TProcessEntry = record
@@ -900,6 +901,16 @@ begin
                   ' /repo_url=' + Quote(W(Manifest, 'target_repo_url'));
                 Code := RunLockedInstaller(Payload + 'waptagent.exe', Args, 15 * 60 * 1000);
                 Log(Root, Format('Inno exit code %d', [Code]));
+                if Code = PrerequisiteRestartRequired then
+                begin
+                  if Plan.Get('prerequisite_restart_refunded', False) then
+                    raise Exception.Create('Inno repeatedly requires a prerequisite restart (exit 8)');
+                  Plan.Integers['attempts'] := Plan.Integers['attempts'] - 1;
+                  Plan.Booleans['prerequisite_restart_refunded'] := True;
+                  SaveObject(Root + PlanName, Plan);
+                  Log(Root, 'Deferred: Windows must restart before Inno can install PADIT; attempt restored');
+                  Exit;
+                end;
                 if (Code <> 0) and (Code <> RestartRequired) then
                   raise Exception.CreateFmt('Inno failed (exit %d)', [Code]);
                 Plan.Booleans['installed'] := True;

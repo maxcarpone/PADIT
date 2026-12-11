@@ -133,7 +133,7 @@ interface
 
   function WAPTServerJsonMultipartFilePost(waptserver,action: String;args:Array of const;
       FileArg,FileName:String;
-      user:AnsiString='';password:AnsiString='';OnHTTPWork:TWorkEvent=Nil;VerifyCertificateFilename:String=''):ISuperObject;
+      user:AnsiString='';password:AnsiString='';OnHTTPWork:TWorkEvent=Nil;VerifyCertificateFilename:String=''; SecondFileArg: String=''; SecondFileName: String=''):ISuperObject;
 
   function CreateWaptSetup(default_public_cert:Utf8String='';default_repo_url:Utf8String='';
             default_wapt_server:Utf8String='';BuildDir:Utf8String='';company:Utf8String='';OnProgress:TNotifyEvent = Nil;WaptEdition:Utf8String='waptagent';
@@ -2680,7 +2680,8 @@ end;
 
 function WAPTServerJsonMultipartFilePost(waptserver, action: String;
   args: array of const; FileArg, FileName: String;
-  user: AnsiString; password: AnsiString; OnHTTPWork: TWorkEvent;VerifyCertificateFilename:String=''): ISuperObject;
+  user: AnsiString; password: AnsiString; OnHTTPWork: TWorkEvent;VerifyCertificateFilename:String='';
+  SecondFileArg: String=''; SecondFileName: String=''): ISuperObject;
 var
   res:String;
   http:TIdHTTP;
@@ -2745,6 +2746,8 @@ begin
     http.OnWork:=OnHTTPWork;
 
     St.AddFile(FileArg,FileName);
+    if SecondFileName <> '' then
+      St.AddFile(SecondFileArg, SecondFileName);
     res := HTTP.Post(waptserver+action,St);
     result := SO(res);
   finally
@@ -2958,9 +2961,12 @@ begin
         raise;
       end;
     end;
-    if (inventory_command <> '') and FileExistsUTF8(Result + '.inventory-pending.json') and
-      FileExists(signtool) and FileExists(p12keypath) then
+    if inventory_command <> '' then
+    begin
+      if not FileExists(signtool) or not FileExists(p12keypath) then
+        raise Exception.Create('The PADIT agent requires SignTool and a signing P12 file');
       Run(Format('%s --finish-agent-inventory "%s"',[inventory_command,Result]),'',3600000,'','','',OnProgress);
+    end;
     // Create waptagent.sha256
     StringToFile(AppendPathDelim(BuildDir) + 'waptupgrade\waptagent.sha256',SHA256Hash(Result)+'  waptagent.exe');
   except

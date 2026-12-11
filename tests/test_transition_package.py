@@ -154,7 +154,8 @@ class TransitionPackageTest(unittest.TestCase):
         arguments = dict(self.arguments, **options)
         return waptdevutils.build_transition_package(**arguments)
 
-    def build_from_repository(self, cancel_at=None, missing_inventory=False, verify_cert=None, probe_status=200):
+    def build_from_repository(self, cancel_at=None, missing_inventory=False, verify_cert=None, probe_status=200,
+                              legacy_server=False, switch_during_download=False):
         import waptutils
 
         self.inventory['dynamic'] = list(waptdevutils._INVENTORY_DYNAMIC_EFFECTS)
@@ -214,11 +215,16 @@ class TransitionPackageTest(unittest.TestCase):
             filename = os.path.basename(path)
             downloads.append((url, path))
             self.assertEqual(kwargs['requests_session'].verify, expected_verify)
-            if filename.endswith('.json') and missing_inventory:
+            if ((filename.endswith('.json') and missing_inventory)
+                    or (legacy_server and '/agent-generations/' in url)):
                 response = waptdevutils.requests.Response()
                 response.status_code = 404
                 raise waptdevutils.requests.HTTPError(response=response)
-            shutil.copyfile(self.agent if filename == 'waptagent.exe' else self.inventory_file, path)
+            if filename == 'waptagent.exe' and switch_during_download and '/agent-generations/' not in url:
+                with open(path, 'wb') as stream:
+                    stream.write('different agent after publication')
+            else:
+                shutil.copyfile(self.agent if filename == 'waptagent.exe' else self.inventory_file, path)
             printhook(1, 1, 0, url)
 
         self.console.progress_hook = progress
@@ -234,8 +240,10 @@ class TransitionPackageTest(unittest.TestCase):
     def test_repository_transition_export(self):
         arguments, downloads, steps = self.build_from_repository()
         exported = waptdevutils.build_transition_package_from_repository(**arguments)
-        self.assertEqual([url.rsplit('/', 1)[-1] for url, path in downloads],
-                         ['waptagent.exe', 'waptagent.exe.inventory.json'])
+        self.assertEqual([url for url, path in downloads], [
+            self.repo.repo_url + '/waptagent.exe.inventory.json',
+            self.repo.repo_url + '/agent-generations/' + self.inventory_envelope['agent_sha256'] + '/waptagent.exe',
+        ])
         self.assertEqual(steps, sorted(steps))
         self.assertEqual(self.signature_checks, ['wapttransition.exe', 'wapttransition.exe'])
         self.assertEqual(len(self.repository_native_calls), 2)
@@ -250,6 +258,24 @@ class TransitionPackageTest(unittest.TestCase):
             self.assertEqual(self.repository_probes, [
                 (arguments['target_server_url'] + '/ping', bundle),
                 (arguments['target_repo_url'] + '/Packages', bundle)])
+
+    def test_repository_switch_while_downloading_uses_the_pinned_generation(self):
+        arguments, downloads, _ = self.build_from_repository(switch_during_download=True)
+        result = waptdevutils.build_transition_package_from_repository(**arguments)
+        with zipfile.ZipFile(result['localpath']) as package:
+            self.assertEqual(hashlib.sha256(package.read('waptagent.exe')).hexdigest(),
+                             self.inventory_envelope['agent_sha256'])
+        self.assertIn('/agent-generations/', downloads[-1][0])
+
+    def test_legacy_repository_fallback_still_requires_the_inventory_digest(self):
+        arguments, downloads, _ = self.build_from_repository(legacy_server=True)
+        self.assertTrue(waptdevutils.build_transition_package_from_repository(**arguments)['localpath'])
+        self.assertIn('/agent-generations/', downloads[-2][0])
+        self.assertEqual(downloads[-1][0], self.repo.repo_url + '/waptagent.exe')
+        arguments, downloads, _ = self.build_from_repository(legacy_server=True, switch_during_download=True)
+        with self.assertRaises(ValueError) as error:
+            waptdevutils.build_transition_package_from_repository(**arguments)
+        self.assertIn(u'does not match the selected inventory generation', error.exception.args[0])
 
     def test_repository_reuses_console_server_certificate(self):
         arguments, downloads, steps = self.build_from_repository(verify_cert=False)
@@ -394,7 +420,15 @@ class TransitionPackageTest(unittest.TestCase):
         approved = self.write('wrong.der', 'different public certificate')
         original = subprocess.check_output
         self.addCleanup(setattr, subprocess, 'check_output', original)
-        for failure in (subprocess.CalledProcessError(1, 'verifier'), OSError('cannot start'), None):
+        elevation_required = OSError('elevation required')
+        elevation_required.winerror = 740
+        failures = (
+            (subprocess.CalledProcessError(1, 'verifier'), RuntimeError, 'refused the installer'),
+            (OSError('cannot start'), OSError, 'cannot start'),
+            (elevation_required, RuntimeError, 'requires an elevated console'),
+            (None, RuntimeError, 'Unexpected isolated Authenticode verifier response'),
+        )
+        for failure, exception_type, message in failures:
             self.signature_checks[:] = []
             def child(argv, **kwargs):
                 self.assertEqual(self.signature_checks, ['wapttransition.exe'])
@@ -403,10 +437,11 @@ class TransitionPackageTest(unittest.TestCase):
                     raise failure
                 return 'unexpected output'
             subprocess.check_output = child
-            self.assertRaises(RuntimeError, self.build, installer_trust='isolated',
-                              approved_installer_der_path=approved)
+            with self.assertRaisesRegexp(exception_type, message):
+                self.build(installer_trust='isolated', approved_installer_der_path=approved)
             self.assertEqual(self.signature_checks, ['wapttransition.exe'])
             self.assertEqual(os.listdir(self.output), [])
+            self.assertEqual(self.console.uploads, [])
 
     def test_isolated_installer_engine_authentication_precedes_launch(self):
         approved = self.write('approved.der', 'public DER fixture')
@@ -718,6 +753,35 @@ class TransitionPackageTest(unittest.TestCase):
             self.build()
         self.assertEqual(os.listdir(self.output), [])
 
+    def test_publication_requires_matching_sidecar_and_pe_reference(self):
+        properties = dict(FileVersion=self.inventory_envelope['agent_version'],
+                          OriginalFilename=waptdevutils._inventory_pe_reference(self.inventory))
+        waptdevutils.get_file_properties = lambda path: properties
+        self.assertTrue(waptdevutils.validate_agent_inventory(self.agent))
+        self.write('fixture.exe.inventory.json', waptdevutils._inventory_json(
+            dict(self.inventory_envelope, agent_version='1.8.3.7802')))
+        with self.assertRaisesRegexp(ValueError, 'does not match'):
+            waptdevutils.validate_agent_inventory(self.agent)
+        self.write('fixture.exe.inventory.json', waptdevutils._inventory_json(self.inventory_envelope))
+        properties['OriginalFilename'] = ''
+        with self.assertRaisesRegexp(ValueError, 'signed PE reference'):
+            waptdevutils.validate_agent_inventory(self.agent)
+        os.unlink(self.inventory_file)
+        with self.assertRaisesRegexp(ValueError, 'required for publication'):
+            waptdevutils.validate_agent_inventory(self.agent)
+
+    def test_console_export_preserves_failure_message_and_cancellation(self):
+        original = waptdevutils.build_transition_package_from_repository
+        self.addCleanup(setattr, waptdevutils, 'build_transition_package_from_repository', original)
+        errors = [(ValueError(u'Invalid installer inventory'), dict(status='error',
+                   message=u'ValueError: Invalid installer inventory')),
+                  (waptdevutils.common.EWaptCancelled('cancelled'), dict(status='cancelled'))]
+        for error, expected in errors:
+            def fail(**kwargs):
+                raise error
+            waptdevutils.build_transition_package_from_repository = fail
+            self.assertEqual(waptdevutils.export_transition_package_from_console(), expected)
+
     def test_inventory_compile_holds_source_and_ancestor_locks(self):
         import subprocess
         source = os.path.join(self.root, 'payload', 'agent.dll')
@@ -767,11 +831,12 @@ class TransitionPackageTest(unittest.TestCase):
             waptdevutils._prepare_agent_inventory = prepare
             subprocess.check_call = lambda command: runs.append(command)
             with open(source, 'r+b'):
-                waptdevutils._compile_agent_inventory('fixture ISCC', recipe, frozen, agent)
+                with self.assertRaisesRegexp(RuntimeError, 'Cannot lock the staged transition input'):
+                    waptdevutils._compile_agent_inventory('fixture ISCC', recipe, frozen, agent)
         finally:
             waptdevutils._prepare_agent_inventory = original_prepare
             subprocess.check_call = original_compile
-        self.assertEqual(runs, [['fixture ISCC', recipe]])
+        self.assertEqual(runs, [])
         self.assertFalse(os.path.exists(agent + '.inventory-pending.json'))
 
     def test_frozen_agent_inventory_entries(self):
@@ -801,6 +866,19 @@ Name: "{app}\private"
 Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
 [Code]
 '''
+        source_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        startup = dict(installdelete=[], icons=[])
+        for filename in ('wapt.iss', 'common.iss'):
+            with open(os.path.join(source_root, 'waptsetup', filename), 'rb') as stream:
+                for line in stream:
+                    if '{commonstartup}' in line and line.startswith('Type:'):
+                        startup['installdelete'].append(line)
+                    if '{commonstartup}' in line and line.startswith('Name:'):
+                        startup['icons'].append(line)
+        self.assertEqual(len(startup['installdelete']), 2)
+        self.assertEqual(len(startup['icons']), 2)
+        recipe += '[InstallDelete]\n' + ''.join(startup['installdelete'])
+        recipe += '[Icons]\n' + ''.join(startup['icons'])
         original = waptdevutils._INVENTORY_CODE_SHA256
         try:
             waptdevutils._INVENTORY_CODE_SHA256 = waptdevutils._inventory_code_digest([])
@@ -808,6 +886,17 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
             result = waptdevutils._describe_agent_recipe(recipe, self.root, frozen)
             self.write('inputs/nested/late.dll', 'appears after expansion')
             effective = '\n'.join(frozen)
+            effects = result['effects']
+            self.assertEqual(len([effect for effect in effects if effect['section'] == 'startupdelete']), 2)
+            self.assertEqual(len([effect for effect in effects if effect['section'] == 'icons'
+                                  and effect['mode'] == 'both']), 2)
+            with self.assertRaisesRegexp(ValueError, 'Uncovered Inno Startup cleanup effect'):
+                waptdevutils._describe_agent_recipe(recipe.replace(
+                    'Type: files; Name: "{commonstartup}', 'Type: filesandordirs; Name: "{commonstartup}'),
+                    self.root, [])
+            with self.assertRaisesRegexp(ValueError, 'Uncovered Inno Startup icon effect'):
+                waptdevutils._describe_agent_recipe(recipe.replace('session-setup ALL', 'session-setup'),
+                                                    self.root, [])
             self.assertNotIn('late.dll', effective)
             self.assertNotIn('*.dll', effective)
             self.assertNotIn('skip.dll', effective)
@@ -839,7 +928,7 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
             self.assertEqual(result['effects'][2]['mode'], 'transition')
             self.assertIn(waptdevutils._UPGRADE_INSTALLER_CONTRACT, result['dynamic'])
             with self.assertRaisesRegexp(ValueError, 'Unreviewed Inno code'):
-                waptdevutils._describe_agent_recipe(recipe + 'procedure new_effect;', self.root)
+                waptdevutils._describe_agent_recipe(recipe + '\n[Code]\nprocedure new_effect;', self.root)
             with self.assertRaisesRegexp(ValueError, 'Uncovered Inno file effect'):
                 waptdevutils._describe_agent_recipe(recipe.replace('Flags: recursesubdirs',
                                                                   'Flags: regserver recursesubdirs'), self.root)
@@ -1011,6 +1100,7 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         sources = os.path.join(self.root, 'upgrade')
         shutil.copytree(os.path.join(root, 'waptupgrade'), sources)
+        self.write('waptdeploy.exe', 'inert waptdeploy fixture')
         waptdevutils.get_file_properties = lambda path: {'FileVersion': '1.8.3.7759'}
         result = waptdevutils.build_waptupgrade_package(
             self.console, self.repo, sources_directory=sources,
@@ -1020,6 +1110,8 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
         self.assertEqual(result['version'], '1.8.3.7759-1')
         self.assertEqual(len(self.console.uploads), 1)
         self.assertEqual(self.repo.updates, 2)
+        with open(os.path.join(self.root, 'verified-upload', 'patchs', 'waptdeploy.exe'), 'rb') as stream:
+            self.assertEqual(stream.read(), 'inert waptdeploy fixture')
 
 if __name__ == '__main__':
     unittest.main()
