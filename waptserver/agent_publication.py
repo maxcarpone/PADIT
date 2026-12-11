@@ -54,7 +54,7 @@ def _stage_file(stream, path, limit):
     return digest.hexdigest()
 
 
-def _validate_pair(directory, digest, signing_certificate, timestamp_ca):
+def _validate_pair(directory, digest, signing_certificate, signing_ca, timestamp_ca):
     exe = os.path.join(directory, AGENT)
     with open(os.path.join(directory, INVENTORY), 'rb') as stream:
         raw = stream.read(INVENTORY_LIMIT + 1)
@@ -97,7 +97,7 @@ def _validate_pair(directory, digest, signing_certificate, timestamp_ca):
     finally:
         pe.close()
 
-    if not signing_certificate or not timestamp_ca:
+    if not signing_certificate or not signing_ca or not timestamp_ca:
         raise ValueError('Server Authenticode trust is not configured for agent publication')
     with open(signing_certificate, 'rb') as stream:
         pem = stream.read()
@@ -113,12 +113,15 @@ def _validate_pair(directory, digest, signing_certificate, timestamp_ca):
     pin = binascii.hexlify(cert.fingerprint(hashes.SHA256())).decode('ascii')
     try:
         verified = subprocess.check_output(
-            ['/usr/bin/osslsigncode', 'verify', '-CAfile', signing_certificate, '-TSA-CAfile',
+            ['/usr/bin/osslsigncode', 'verify', '-CAfile', signing_ca, '-TSA-CAfile',
              timestamp_ca, '-require-leaf-hash', 'sha256:' + pin, '-in', exe],
             stderr=subprocess.STDOUT, env=dict(os.environ, LC_ALL='C'))
     except OSError:
         raise ValueError('Server Authenticode verifier osslsigncode is unavailable')
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as error:
+        logging.getLogger(__name__).warning(
+            'osslsigncode rejected the agent (exit %s): %r', error.returncode,
+            error.output[-8192:].decode('utf-8', 'replace').strip())
         raise ValueError('Agent Authenticode verification failed')
     # The Bookworm verifier reports the digest of each embedded signature.
     if re.findall(br'(?m)^Message digest algorithm\s*:\s*([A-Z0-9-]+)\s*$', verified) != [b'SHA256']:
@@ -161,7 +164,7 @@ def _publication_lock(path):
         yield
 
 
-def publish_agent_pair(repository, agent_stream, inventory_stream, signing_certificate, timestamp_ca):
+def publish_agent_pair(repository, agent_stream, inventory_stream, signing_certificate, signing_ca, timestamp_ca):
     if os.name != 'posix':
         raise ValueError('Agent pair publication requires a Linux repository')
     staging = os.path.join(repository, STAGING)
@@ -172,7 +175,7 @@ def publish_agent_pair(repository, agent_stream, inventory_stream, signing_certi
     try:
         digest = _stage_file(agent_stream, os.path.join(stage, AGENT), AGENT_LIMIT)
         _stage_file(inventory_stream, os.path.join(stage, INVENTORY), INVENTORY_LIMIT)
-        _validate_pair(stage, digest, signing_certificate, timestamp_ca)
+        _validate_pair(stage, digest, signing_certificate, signing_ca, timestamp_ca)
         with _publication_lock(os.path.join(staging, 'publish.lock')):
             previous = current_agent_directory(repository)
             destination = os.path.join(generations, digest)

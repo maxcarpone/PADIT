@@ -21,11 +21,15 @@ signé au hachage Authenticode du PE. Pour la publication, prévoir
 la section [options] de waptserver.ini :
 
     agent_signing_certificate = /chemin/administratif/certificat-signataire.pem
+    agent_signing_ca = /chemin/administratif/ca-racine-signature.pem
     agent_timestamp_ca = /etc/ssl/certs/ca-certificates.crt
 
 Le premier PEM contient uniquement le certificat public du signataire
-Authenticode approuvé, avec l'usage de signature de code. Le second fichier
-contient les ancres de confiance TSA. Laisser ces fichiers sous contrôle de
+Authenticode approuvé, avec l'usage de signature de code. Son empreinte SHA256
+est épinglée. Le deuxième PEM contient les ancres de confiance de sa chaîne
+Authenticode. Sur waptworm, utiliser la Thouet Software Signing Root CA dans
+ce fichier. Le troisième PEM contient les ancres propres à l'horodatage TSA.
+Laisser ces fichiers sous contrôle de
 l'administrateur. Aucun certificat fourni par le POST n'est utilisé comme
 ancre de confiance. Le serveur refuse la publication si le vérificateur ou
 la configuration de confiance manque.
@@ -47,10 +51,12 @@ Sur Bookworm avec le venv du serveur, lancer :
 Sur Linux cette suite utilise flock, symlink et rename réels. Pour activer le
 test Authenticode avec la commande ci-dessus, définir PADIT_TEST_SIGNED_AGENT
 sur un EXE Community signé qui possède son JSON adjacent, et
-PADIT_TEST_AGENT_SIGNER sur le certificat PEM du signataire. Pour un EXE
-horodaté, indiquer PADIT_TEST_TSA_CA. Le test vérifie l'agent intact, puis
-altère une copie du PE et recalcule le SHA256 du JSON : le contrôle
-Authenticode doit refuser cette copie.
+PADIT_TEST_AGENT_SIGNER sur le certificat PEM du signataire.
+Indiquer la racine distincte dans PADIT_TEST_AGENT_SIGNING_CA. Pour un EXE
+horodaté, indiquer PADIT_TEST_TSA_CA. Le test vérifie l'agent intact avec la
+racine et exige le refus si la CA manque ou si le certificat signataire est
+fourni à sa place. Il altère ensuite une copie du PE et recalcule le SHA256
+du JSON pour vérifier le refus Authenticode.
 
 En complément,
 depuis un dépôt jetable servi par Nginx, publier deux agents Community signés,

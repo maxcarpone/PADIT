@@ -73,7 +73,7 @@ class AgentPublicationTest(unittest.TestCase):
         self.addCleanup(setattr, publication, name, getattr(publication, name))
         setattr(publication, name, value)
 
-    def verify_fixture(self, directory, digest, signing_certificate, timestamp_ca):
+    def verify_fixture(self, directory, digest, signing_certificate, signing_ca, timestamp_ca):
         with open(os.path.join(directory, publication.INVENTORY), 'rb') as stream:
             if stream.read().decode('ascii') != digest:
                 raise ValueError('rejected pair')
@@ -82,7 +82,7 @@ class AgentPublicationTest(unittest.TestCase):
         digest = hashlib.sha256(payload).hexdigest()
         if inventory is None:
             inventory = digest.encode('ascii')
-        return publication.publish_agent_pair(self.repo, io.BytesIO(payload), io.BytesIO(inventory), None, None)
+        return publication.publish_agent_pair(self.repo, io.BytesIO(payload), io.BytesIO(inventory), None, None, None)
 
     def assert_pair(self, directory, content):
         with open(os.path.join(directory, publication.AGENT), 'rb') as stream:
@@ -101,8 +101,8 @@ class AgentPublicationTest(unittest.TestCase):
         gate, first_ready = threading.Event(), threading.Event()
         results, errors = [], []
 
-        def validate(directory, digest, cert, tsa):
-            self.verify_fixture(directory, digest, cert, tsa)
+        def validate(directory, digest, cert, ca, tsa):
+            self.verify_fixture(directory, digest, cert, ca, tsa)
             if digest == hashlib.sha256(b'first').hexdigest():
                 first_ready.set()
                 if not gate.wait(5):
@@ -211,11 +211,13 @@ class AgentPublicationTest(unittest.TestCase):
 
 class AgentAuthenticodeTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('PADIT_TEST_SIGNED_AGENT') and
-                         os.environ.get('PADIT_TEST_AGENT_SIGNER'), 'signed agent fixture required')
+                         os.environ.get('PADIT_TEST_AGENT_SIGNER') and
+                         os.environ.get('PADIT_TEST_AGENT_SIGNING_CA'), 'CA-signed agent fixture required')
     def test_signed_pair_and_tampered_pe_with_recomputed_envelope(self):
         agent = os.environ['PADIT_TEST_SIGNED_AGENT']
         signer = os.environ['PADIT_TEST_AGENT_SIGNER']
-        timestamp_ca = os.environ.get('PADIT_TEST_TSA_CA', signer)
+        signing_ca = os.environ['PADIT_TEST_AGENT_SIGNING_CA']
+        timestamp_ca = os.environ.get('PADIT_TEST_TSA_CA', signing_ca)
         verifier = os.environ.get('PADIT_TEST_VERIFIER')
         if verifier:
             original = publication.subprocess.check_output
@@ -234,7 +236,20 @@ class AgentAuthenticodeTest(unittest.TestCase):
         shutil.copyfile(agent + '.inventory.json', inventory)
         with open(inventory, 'rb') as stream:
             envelope = json.load(stream)
-        publication._validate_pair(directory, envelope['agent_sha256'], signer, timestamp_ca)
+        publication._validate_pair(directory, envelope['agent_sha256'], signer, signing_ca, timestamp_ca)
+
+        with self.assertRaisesRegexp(ValueError, 'trust is not configured'):
+            publication._validate_pair(directory, envelope['agent_sha256'], signer, None, timestamp_ca)
+
+        records = []
+        handler = publication.logging.Handler()
+        handler.emit = records.append
+        logger = publication.logging.getLogger(publication.__name__)
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        with self.assertRaisesRegexp(ValueError, 'Authenticode verification failed'):
+            publication._validate_pair(directory, envelope['agent_sha256'], signer, signer, timestamp_ca)
+        self.assertIn('unable to get local issuer certificate', records[-1].getMessage().lower())
 
         pe = pefile.PE(exe, fast_load=True)
         try:
@@ -252,7 +267,7 @@ class AgentAuthenticodeTest(unittest.TestCase):
         with open(inventory, 'wb') as stream:
             stream.write(publication._canonical(envelope))
         with self.assertRaisesRegexp(ValueError, 'Authenticode verification failed'):
-            publication._validate_pair(directory, envelope['agent_sha256'], signer, timestamp_ca)
+            publication._validate_pair(directory, envelope['agent_sha256'], signer, signing_ca, timestamp_ca)
 
 
 if __name__ == '__main__':
