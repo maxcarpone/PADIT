@@ -35,8 +35,6 @@ begin
 end;
 
 var
-  Boot: string;
-  ID: TGUID;
   Fixture: TStringList;
   Destination: UnicodeString;
 begin
@@ -56,16 +54,11 @@ begin
     WriteLn('PASS full frozen Inno inventory preserves standard historical paths');
     Halt(0);
   end;
-  Boot := BootIdentity;
-  if not TryStringToGUID(Boot, ID) or (Boot <> BootIdentity) then
-    raise Exception.Create('Unstable Windows boot identity');
-  Check(DecideUpgrade(Boot, Boot, '', 0, False, False), uaDefer, 'preparation boot');
-  Check(DecideUpgrade(Boot, 'previous', Boot, 1, False, False), uaDefer, 'one attempt per boot');
-  Check(DecideUpgrade(Boot, 'previous', '', 0, False, True), uaDefer, 'historical upgrade conflict');
-  Check(DecideUpgrade(Boot, 'previous', '', 2, False, False), uaInstall, 'third installation attempt');
-  Check(DecideUpgrade(Boot, 'previous', '', 3, False, False), uaExhausted, 'stop after three attempts');
-  Check(DecideUpgrade(Boot, 'previous', '', 3, True, False), uaRegister, 'resume confirmed installation without reinstall');
-
+  Check(DecideUpgrade(False, False), uaInstall, 'ONSTART selects installation without a boot identity');
+  Check(DecideUpgrade(False, True), uaDefer, 'historical upgrade conflict');
+  Check(DecideUpgrade(True, True), uaDefer, 'historical conflict also defers registration');
+  Check(DecideUpgrade(True, False), uaRegister, 'resume confirmed installation without reinstall');
+  Verify(not RetryExhausted(False, 2, 0), 'third installation attempt is allowed');
   Verify(RetryExhausted(False, 3, 0), 'installation exhausted can be explicitly rearmed');
   Verify(RetryExhausted(True, 1, 3), 'registration exhausted can be rearmed without reinstalling');
   Verify(not RetryExhausted(True, 3, 0), 'installation budget never applies to registration');

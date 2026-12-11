@@ -35,6 +35,18 @@ class TransitionInnoTest(unittest.TestCase):
         self.assertIn('/NORESTART', boot)
 
 
+    def test_onstart_does_not_consult_legacy_boot_guid_fields(self):
+        engine = source('wapttransition/transitionstate.pas')
+        boot = engine.rsplit('procedure RunUpgrade;', 1)[1]
+        self.assertIn('Definition.Triggers.Create(8)', engine)
+        self.assertIn('Settings.AllowDemandStart := False', engine)
+        self.assertNotIn('prepared_boot', engine)
+        self.assertNotIn('last_boot', engine)
+        self.assertLess(boot.index('UpgradeLock(Root, True)'), boot.index('DecideUpgrade'))
+        self.assertLess(boot.index('RetryExhausted'), boot.index('DecideUpgrade'))
+        self.assertIn('Deferred: another PADIT transition operation', boot)
+        self.assertIn('Deferred: Inno requires a Windows restart', boot)
+
     def test_explicit_rearm_reuses_authenticated_plan_and_retained_identity(self):
         engine = source('wapttransition/transitionstate.pas')
         prepare = engine.rsplit('procedure PrepareUpgrade(', 1)[1].split('procedure PublishReceipt', 1)[0]

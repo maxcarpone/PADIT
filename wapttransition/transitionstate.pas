@@ -8,15 +8,13 @@ uses Windows, SysUtils;
 
 procedure PrepareUpgrade(const Source, Digest: UnicodeString; const PlanText: UTF8String);
 procedure RunUpgrade;
-type TUpgradeAction = (uaDefer, uaExhausted, uaInstall, uaRegister);
-function BootIdentity: string;
+type TUpgradeAction = (uaDefer, uaInstall, uaRegister);
 function HistoricalTaskBlocks(Enabled: Boolean; State: Integer;
   HasInputs, FutureRun, BootPending: Boolean): Boolean;
 function RetryExhausted(Installed: Boolean; Attempts, RegistrationAttempts: Integer): Boolean;
 procedure CheckRetainedInventory(const Inventory: RawByteString; const InstallDir: UnicodeString;
   const Files: array of UnicodeString; const PersistentDir: UnicodeString);
-function DecideUpgrade(const Boot, PreparedBoot, LastBoot: string;
-  Attempts: Integer; Installed, Conflict: Boolean): TUpgradeAction;
+function DecideUpgrade(Installed, Conflict: Boolean): TUpgradeAction;
 
 implementation
 
@@ -32,11 +30,6 @@ const
   RestartRequired = 3010;
 
 type
-  TBootEnvironment = record
-    Id: TGUID;
-    Reserved: array[0..111] of Byte;
-  end;
-
   TProcessEntry = record
     Size, Usage, ProcessId: DWORD;
     DefaultHeap: PtrUInt;
@@ -58,27 +51,13 @@ function ReplaceFileW(Replaced, Replacement, Backup: PWideChar; Flags: DWORD;
 
 function PathMatchSpecW(const Path, Spec: PWideChar): BOOL; stdcall; external 'shlwapi.dll';
 
-function NtQuerySystemInformation(InfoClass: ULONG; Info: Pointer; Size: ULONG;
-  Returned: Pointer): LongInt; stdcall; external 'ntdll.dll';
-
 procedure Require(OK: Boolean; const Diagnostic: string);
 begin
   if not OK then raise Exception.Create(Diagnostic);
 end;
 
-function BootIdentity: string;
-var
-  Info: TBootEnvironment;
+function DecideUpgrade(Installed, Conflict: Boolean): TUpgradeAction;
 begin
-  Require(NtQuerySystemInformation(90, @Info, SizeOf(Info), nil) = 0, 'Cannot identify the Windows boot');
-  Result := GUIDToString(Info.Id);
-end;
-
-function DecideUpgrade(const Boot, PreparedBoot, LastBoot: string;
-  Attempts: Integer; Installed, Conflict: Boolean): TUpgradeAction;
-begin
-  if (Boot = PreparedBoot) or (Boot = LastBoot) then Exit(uaDefer);
-  if not Installed and (Attempts >= MaxAttempts) then Exit(uaExhausted);
   if Conflict then Exit(uaDefer);
   if Installed then Exit(uaRegister);
   Result := uaInstall;
@@ -363,10 +342,12 @@ begin
   end;
 end;
 
-function UpgradeLock(const Root: UnicodeString): THandle;
+function UpgradeLock(const Root: UnicodeString; DeferIfBusy: Boolean = False): THandle;
 begin
   Result := OpenStorageFile(Root + 'upgrade.lock', GENERIC_READ or GENERIC_WRITE, 0, OPEN_ALWAYS);
-  if Result = INVALID_HANDLE_VALUE then RaiseNTFSError(Root, 'acquire upgrade lock');
+  if Result = INVALID_HANDLE_VALUE then
+    if not DeferIfBusy or (GetLastError <> ERROR_SHARING_VIOLATION) then
+      RaiseNTFSError(Root, 'acquire upgrade lock');
 end;
 
 function RetryExhausted(Installed: Boolean; Attempts, RegistrationAttempts: Integer): Boolean;
@@ -604,7 +585,6 @@ begin
               if Rearm then
               begin
                 RemoveBootTask(Payload + 'patchs\wapttransition.exe');
-                Existing.Strings['prepared_boot'] := BootIdentity;
                 if Existing.Booleans['installed'] then Existing.Integers['registration_attempts'] := 0
                 else
                 begin
@@ -635,7 +615,6 @@ begin
         OleCheck(CreateGUID(Id));
         Plan.Add('transition_id', UTF8Encode(UnicodeString(GUIDToString(Id))));
         Plan.Add('digest', UTF8Encode(Digest));
-        Plan.Add('prepared_boot', BootIdentity);
         Plan.Add('attempts', 0);
         Plan.Add('installed', False);
         Payload := Root + W(Plan, 'transition_id') + '\';
@@ -843,7 +822,7 @@ var
   Locks: TPayloadLocks;
   Plan, Manifest: TJSONObject;
   Id: TGUID;
-  Boot: string;
+  LogID: TGUID;
   Inventory: RawByteString;
   Mode: TUpgradeAction;
   Code: DWORD;
@@ -851,9 +830,18 @@ var
 begin
   Root := SecureTransitionRoot('', Pins);
   try
-    Lock := UpgradeLock(Root);
+    Lock := UpgradeLock(Root, True);
+    if Lock = INVALID_HANDLE_VALUE then
+    begin
+      Log(Root, 'Deferred: another PADIT transition operation holds the upgrade lock');
+      Exit;
+    end;
     try
-      if not FileExists(Root + PlanName) then Exit;
+      if not FileExists(Root + PlanName) then
+      begin
+        Log(Root, 'Skipped: no prepared PADIT upgrade');
+        Exit;
+      end;
       Plan := ReadObject(Root + PlanName);
       try
         try
@@ -862,18 +850,15 @@ begin
           Payload := Root + W(Plan, 'transition_id') + '\';
           Engine := Payload + 'patchs\wapttransition.exe';
           Require(UnicodeSameText(UnicodeString(ParamStr(0)), Engine), 'Upgrade must run from its protected payload');
-          Boot := BootIdentity;
-          Mode := DecideUpgrade(Boot, Plan.Strings['prepared_boot'], Plan.Get('last_boot', ''),
-            Plan.Integers['attempts'], Plan.Booleans['installed'], False);
-          if Mode = uaDefer then Exit;
           if RetryExhausted(Plan.Booleans['installed'], Plan.Integers['attempts'],
             Plan.Get('registration_attempts', 0)) then
           begin
             RemoveBootTask(Engine);
+            Log(Root, 'Automatic attempts exhausted; protected payload and journal retained');
             Exit;
           end;
-          Mode := DecideUpgrade(Boot, Plan.Strings['prepared_boot'], Plan.Get('last_boot', ''),
-            Plan.Integers['attempts'], Plan.Booleans['installed'], HistoricalUpgradeActive);
+          // ONSTART under SYSTEM is the execution boundary.
+          Mode := DecideUpgrade(Plan.Booleans['installed'], HistoricalUpgradeActive);
           if Mode = uaDefer then
           begin
             Log(Root, 'Deferred: historical WAPT upgrade or command-line work is pending or active');
@@ -895,17 +880,17 @@ begin
               CheckTrustDestinations(Plan);
               CheckRetainedData(Plan, Inventory);
               InstallDir := IncludeTrailingPathDelimiter(W(Plan, 'install_dir'));
-              Plan.Strings['last_boot'] := Boot;
               if Mode = uaInstall then
               begin
                 Require(DigestFile(W(Plan, 'config_path')) = Plan.Strings['config_sha256'],
                   'Historical configuration changed since preparation');
+                OleCheck(CreateGUID(LogID));
                 Plan.Integers['attempts'] := Plan.Integers['attempts'] + 1;
                 SaveObject(Root + PlanName, Plan);
                 Log(Root, Format('Inno installation attempt %d of %d', [Plan.Integers['attempts'], MaxAttempts]));
                 Args := '/PADITUPGRADE=1 /VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /RESTARTEXITCODE=3010' +
                   ' /DIR=' + Quote(ExcludeTrailingPathDelimiter(InstallDir)) +
-                  ' /LOG=' + Quote(Root + 'inno-' + UnicodeString(Boot) + '.log') +
+                  ' /LOG=' + Quote(Root + 'inno-' + UnicodeString(GUIDToString(LogID)) + '.log') +
                   ' /TRANSITION_INI=' + Quote(W(Plan, 'config_path')) +
                   ' /TRANSITION_CONFIG_SHA256=' + UTF8Decode(Plan.Strings['config_sha256']) +
                   ' /TRANSITION_PACKAGES_DIR=' + Quote(W(Plan, 'packages_dir')) +
@@ -919,10 +904,12 @@ begin
                   raise Exception.CreateFmt('Inno failed (exit %d)', [Code]);
                 Plan.Booleans['installed'] := True;
                 SaveObject(Root + PlanName, Plan);
-                if Code = RestartRequired then Exit;
-              end
-              else
-                SaveObject(Root + PlanName, Plan);
+                if Code = RestartRequired then
+                begin
+                  Log(Root, 'Deferred: Inno requires a Windows restart before registration');
+                  Exit;
+                end;
+              end;
               Plan.Integers['registration_attempts'] := Plan.Get('registration_attempts', 0) + 1;
               SaveObject(Root + PlanName, Plan);
               CheckIdentity(Plan);
