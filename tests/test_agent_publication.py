@@ -12,7 +12,6 @@ import threading
 import time
 import unittest
 
-import pefile
 from contextlib import contextmanager
 
 from flask import Flask, Response, request, send_from_directory
@@ -56,6 +55,7 @@ class AgentPublicationTest(unittest.TestCase):
     def setUp(self):
         self.repo = tempfile.mkdtemp(prefix='agent-publication-')
         self.addCleanup(shutil.rmtree, self.repo)
+        self.validate_pair = publication._validate_pair
         self.replace('_validate_pair', self.verify_fixture)
         if os.name == 'nt':
             mutex = threading.Lock()
@@ -73,7 +73,7 @@ class AgentPublicationTest(unittest.TestCase):
         self.addCleanup(setattr, publication, name, getattr(publication, name))
         setattr(publication, name, value)
 
-    def verify_fixture(self, directory, digest, signing_certificate, signing_ca, timestamp_ca):
+    def verify_fixture(self, directory, digest):
         with open(os.path.join(directory, publication.INVENTORY), 'rb') as stream:
             if stream.read().decode('ascii') != digest:
                 raise ValueError('rejected pair')
@@ -82,7 +82,7 @@ class AgentPublicationTest(unittest.TestCase):
         digest = hashlib.sha256(payload).hexdigest()
         if inventory is None:
             inventory = digest.encode('ascii')
-        return publication.publish_agent_pair(self.repo, io.BytesIO(payload), io.BytesIO(inventory), None, None, None)
+        return publication.publish_agent_pair(self.repo, io.BytesIO(payload), io.BytesIO(inventory))
 
     def assert_pair(self, directory, content):
         with open(os.path.join(directory, publication.AGENT), 'rb') as stream:
@@ -101,8 +101,8 @@ class AgentPublicationTest(unittest.TestCase):
         gate, first_ready = threading.Event(), threading.Event()
         results, errors = [], []
 
-        def validate(directory, digest, cert, ca, tsa):
-            self.verify_fixture(directory, digest, cert, ca, tsa)
+        def validate(directory, digest):
+            self.verify_fixture(directory, digest)
             if digest == hashlib.sha256(b'first').hexdigest():
                 first_ready.set()
                 if not gate.wait(5):
@@ -208,66 +208,50 @@ class AgentPublicationTest(unittest.TestCase):
         self.assertEqual(client.get(url).data, b'next')
         self.assertEqual(client.get('/wapt/agent-generations/%s/%s' % (digest, publication.AGENT)).data, b'pair')
 
-
-class AgentAuthenticodeTest(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get('PADIT_TEST_SIGNED_AGENT') and
-                         os.environ.get('PADIT_TEST_AGENT_SIGNER') and
-                         os.environ.get('PADIT_TEST_AGENT_SIGNING_CA'), 'CA-signed agent fixture required')
-    def test_signed_pair_and_tampered_pe_with_recomputed_envelope(self):
+    @unittest.skipUnless(os.environ.get('PADIT_TEST_SIGNED_AGENT'), 'signed agent fixture required')
+    def test_http_publish_signed_agent_and_reject_inconsistent_inventory(self):
         agent = os.environ['PADIT_TEST_SIGNED_AGENT']
-        signer = os.environ['PADIT_TEST_AGENT_SIGNER']
-        signing_ca = os.environ['PADIT_TEST_AGENT_SIGNING_CA']
-        timestamp_ca = os.environ.get('PADIT_TEST_TSA_CA', signing_ca)
-        verifier = os.environ.get('PADIT_TEST_VERIFIER')
-        if verifier:
-            original = publication.subprocess.check_output
-            self.addCleanup(setattr, publication.subprocess, 'check_output', original)
+        publication._validate_pair = self.validate_pair
+        client = self.http_client()
+        with open(agent + '.inventory.json', 'rb') as stream:
+            inventory = stream.read()
 
-            def portable(argv, **kwargs):
-                self.assertEqual(argv[0], '/usr/bin/osslsigncode')
-                return original([verifier] + argv[1:], **kwargs)
+        def upload(raw_inventory):
+            with open(agent, 'rb') as executable:
+                return client.post('/upload_waptsetup', data={
+                    'file': (executable, publication.AGENT),
+                    'inventory': (io.BytesIO(raw_inventory), publication.INVENTORY),
+                })
 
-            publication.subprocess.check_output = portable
-        directory = tempfile.mkdtemp(prefix='agent-authenticode-')
-        self.addCleanup(shutil.rmtree, directory)
-        exe = os.path.join(directory, publication.AGENT)
-        inventory = os.path.join(directory, publication.INVENTORY)
-        shutil.copyfile(agent, exe)
-        shutil.copyfile(agent + '.inventory.json', inventory)
-        with open(inventory, 'rb') as stream:
-            envelope = json.load(stream)
-        publication._validate_pair(directory, envelope['agent_sha256'], signer, signing_ca, timestamp_ca)
+        response = upload(inventory)
+        self.assertEqual(response.status_code, 200, response.data)
+        envelope = json.loads(inventory)
+        digest = envelope['agent_sha256']
+        self.assertEqual(json.loads(response.data)['generation'], digest)
+        generation = os.path.join(self.repo, publication.GENERATIONS, digest)
+        self.assertEqual(os.path.normpath(publication.current_agent_directory(self.repo)), generation)
 
-        with self.assertRaisesRegexp(ValueError, 'trust is not configured'):
-            publication._validate_pair(directory, envelope['agent_sha256'], signer, None, timestamp_ca)
+        envelope['agent_sha256'] = '0' * 64
+        response = upload(publication._canonical(envelope))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b'Agent inventory does not match the installer', response.data)
 
-        records = []
-        handler = publication.logging.Handler()
-        handler.emit = records.append
-        logger = publication.logging.getLogger(publication.__name__)
-        logger.addHandler(handler)
-        self.addCleanup(logger.removeHandler, handler)
-        with self.assertRaisesRegexp(ValueError, 'Authenticode verification failed'):
-            publication._validate_pair(directory, envelope['agent_sha256'], signer, signer, timestamp_ca)
-        self.assertIn('unable to get local issuer certificate', records[-1].getMessage().lower())
+        envelope = json.loads(inventory)
+        envelope['agent_version'] += '0'
+        response = upload(publication._canonical(envelope))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b'Agent PE metadata differs from its inventory', response.data)
 
-        pe = pefile.PE(exe, fast_load=True)
-        try:
-            section = next(section for section in pe.sections if section.Name.startswith(b'.text'))
-            offset = section.PointerToRawData + 16
-        finally:
-            pe.close()
-        with open(exe, 'r+b') as stream:
-            stream.seek(offset)
-            byte = stream.read(1)
-            stream.seek(offset)
-            stream.write(bytearray([ord(byte) ^ 1]))
-            stream.seek(0)
-            envelope['agent_sha256'] = hashlib.sha256(stream.read()).hexdigest()
-        with open(inventory, 'wb') as stream:
-            stream.write(publication._canonical(envelope))
-        with self.assertRaisesRegexp(ValueError, 'Authenticode verification failed'):
-            publication._validate_pair(directory, envelope['agent_sha256'], signer, signing_ca, timestamp_ca)
+        envelope = json.loads(inventory)
+        envelope['inventory']['effects'].append({})
+        response = upload(publication._canonical(envelope))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b'Agent PE metadata differs from its inventory', response.data)
+
+        self.assertEqual(os.path.normpath(publication.current_agent_directory(self.repo)), generation)
+        self.assertEqual(os.listdir(os.path.dirname(generation)), [digest])
+        with open(os.path.join(generation, publication.INVENTORY), 'rb') as stream:
+            self.assertEqual(stream.read(), inventory)
 
 
 if __name__ == '__main__':

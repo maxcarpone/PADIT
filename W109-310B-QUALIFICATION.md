@@ -14,25 +14,11 @@ Le préfixe privé /wapt/.agent- est bloqué en HTTP. Appliquer le template Ngin
 mis à jour en même temps que le serveur. Sans ce template, Nginx peut continuer
 à servir les fichiers historiques laissés en place durant la reprise.
 
-Authenticode : pefile est déjà fourni par le serveur pour lire les ressources
-PE. Il ne valide pas Authenticode. OpenSSL CMS seul ne relie pas le contenu
-signé au hachage Authenticode du PE. Pour la publication, prévoir
-/usr/bin/osslsigncode (paquet Debian Bookworm 2.5), ainsi que ces options dans
-la section [options] de waptserver.ini :
-
-    agent_signing_certificate = /chemin/administratif/certificat-signataire.pem
-    agent_signing_ca = /chemin/administratif/ca-racine-signature.pem
-    agent_timestamp_ca = /etc/ssl/certs/ca-certificates.crt
-
-Le premier PEM contient uniquement le certificat public du signataire
-Authenticode approuvé, avec l'usage de signature de code. Son empreinte SHA256
-est épinglée. Le deuxième PEM contient les ancres de confiance de sa chaîne
-Authenticode. Sur waptworm, utiliser la Thouet Software Signing Root CA dans
-ce fichier. Le troisième PEM contient les ancres propres à l'horodatage TSA.
-Laisser ces fichiers sous contrôle de
-l'administrateur. Aucun certificat fourni par le POST n'est utilisé comme
-ancre de confiance. Le serveur refuse la publication si le vérificateur ou
-la configuration de confiance manque.
+Le serveur vérifie la cohérence de la paire avant publication. Il compare le
+SHA256 de l'EXE à celui du JSON et contrôle la version et l'empreinte
+d'inventaire dans les ressources PE. La console continue de signer l'agent
+personnalisé avec le certificat WAPT sélectionné. Les vérifications du moteur
+de transition restent applicables à l'installation.
 
 La génération active est désignée par .agent-current. Les fichiers d'une
 génération publiée ne sont jamais réécrits. Une ancienne génération est
@@ -48,22 +34,17 @@ sur les dépôts secondaires.
 Sur Bookworm avec le venv du serveur, lancer :
     python -B -m unittest discover -s tests -p test_agent_publication.py
 
-Sur Linux cette suite utilise flock, symlink et rename réels. Pour activer le
-test Authenticode avec la commande ci-dessus, définir PADIT_TEST_SIGNED_AGENT
-sur un EXE Community signé qui possède son JSON adjacent, et
-PADIT_TEST_AGENT_SIGNER sur le certificat PEM du signataire.
-Indiquer la racine distincte dans PADIT_TEST_AGENT_SIGNING_CA. Pour un EXE
-horodaté, indiquer PADIT_TEST_TSA_CA. Le test vérifie l'agent intact avec la
-racine et exige le refus si la CA manque ou si le certificat signataire est
-fourni à sa place. Il altère ensuite une copie du PE et recalcule le SHA256
-du JSON pour vérifier le refus Authenticode.
+Sur Linux cette suite utilise flock, symlink et rename réels. Pour exercer
+la publication HTTP avec le contrôle réel de la paire, définir
+PADIT_TEST_SIGNED_AGENT sur un EXE Community signé avec le certificat WAPT
+sélectionné et accompagné de son JSON. Le test publie la paire, puis vérifie
+qu'un SHA256, une version ou une empreinte d'inventaire incohérents sont
+refusés et que la génération publiée reste disponible.
 
-En complément,
-depuis un dépôt jetable servi par Nginx, publier deux agents Community signés,
-tenter une signature altérée et une signature d'un autre signataire, puis
-basculer pendant un téléchargement lent. Vérifier les URL historiques, les
-Range, les règles mTLS du dépôt et les URL épinglées. Vérifier aussi la
-signature de production horodatée avec le paquet Debian exact.
+En complément, depuis un dépôt jetable servi par Nginx, publier deux agents
+Community, tenter de publier une paire incohérente, puis basculer pendant un
+téléchargement lent. Vérifier les URL historiques, les requêtes Range, les
+règles mTLS du dépôt et les URL épinglées.
 
 ## Construction de l'archive BuildKit 1.1.0
 

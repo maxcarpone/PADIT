@@ -1107,10 +1107,7 @@ def upload_waptsetup():
         return Response(ujson.dumps(dict(status='ERROR', message='Both agent and inventory are required')),
                         status=400, mimetype='application/json')
     try:
-        generation = publish_agent_pair(app.conf['wapt_folder'], agents[0].stream, inventories[0].stream,
-                                        app.conf.get('agent_signing_certificate'),
-                                        app.conf.get('agent_signing_ca'),
-                                        app.conf.get('agent_timestamp_ca'))
+        generation = publish_agent_pair(app.conf['wapt_folder'], agents[0].stream, inventories[0].stream)
     except ValueError as error:
         return Response(ujson.dumps(dict(status='ERROR', message=str(error))),
                         status=400, mimetype='application/json')

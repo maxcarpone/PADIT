@@ -3,22 +3,17 @@
 from __future__ import absolute_import
 
 import base64
-import binascii
 import hashlib
 import json
 import logging
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
 
 import pefile
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes
-from cryptography.x509.oid import ExtendedKeyUsageOID
 
 AGENT = 'waptagent.exe'
 INVENTORY = AGENT + '.inventory.json'
@@ -54,7 +49,7 @@ def _stage_file(stream, path, limit):
     return digest.hexdigest()
 
 
-def _validate_pair(directory, digest, signing_certificate, signing_ca, timestamp_ca):
+def _validate_pair(directory, digest):
     exe = os.path.join(directory, AGENT)
     with open(os.path.join(directory, INVENTORY), 'rb') as stream:
         raw = stream.read(INVENTORY_LIMIT + 1)
@@ -97,36 +92,6 @@ def _validate_pair(directory, digest, signing_certificate, signing_ca, timestamp
     finally:
         pe.close()
 
-    if not signing_certificate or not signing_ca or not timestamp_ca:
-        raise ValueError('Server Authenticode trust is not configured for agent publication')
-    with open(signing_certificate, 'rb') as stream:
-        pem = stream.read()
-    if pem.count(b'-----BEGIN CERTIFICATE-----') != 1:
-        raise ValueError('Configure one pinned agent signing certificate')
-    cert = x509.load_pem_x509_certificate(pem)
-    try:
-        eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
-    except x509.ExtensionNotFound:
-        raise ValueError('Configured agent certificate lacks the code-signing purpose')
-    if ExtendedKeyUsageOID.CODE_SIGNING not in eku:
-        raise ValueError('Configured agent certificate lacks the code-signing purpose')
-    pin = binascii.hexlify(cert.fingerprint(hashes.SHA256())).decode('ascii')
-    try:
-        verified = subprocess.check_output(
-            ['/usr/bin/osslsigncode', 'verify', '-CAfile', signing_ca, '-TSA-CAfile',
-             timestamp_ca, '-require-leaf-hash', 'sha256:' + pin, '-in', exe],
-            stderr=subprocess.STDOUT, env=dict(os.environ, LC_ALL='C'))
-    except OSError:
-        raise ValueError('Server Authenticode verifier osslsigncode is unavailable')
-    except subprocess.CalledProcessError as error:
-        logging.getLogger(__name__).warning(
-            'osslsigncode rejected the agent (exit %s): %r', error.returncode,
-            error.output[-8192:].decode('utf-8', 'replace').strip())
-        raise ValueError('Agent Authenticode verification failed')
-    # The Bookworm verifier reports the digest of each embedded signature.
-    if re.findall(br'(?m)^Message digest algorithm\s*:\s*([A-Z0-9-]+)\s*$', verified) != [b'SHA256']:
-        raise ValueError('The agent must carry one SHA256 Authenticode signature')
-
 
 def current_agent_directory(repository):
     link = os.path.join(repository, CURRENT)
@@ -164,7 +129,7 @@ def _publication_lock(path):
         yield
 
 
-def publish_agent_pair(repository, agent_stream, inventory_stream, signing_certificate, signing_ca, timestamp_ca):
+def publish_agent_pair(repository, agent_stream, inventory_stream):
     if os.name != 'posix':
         raise ValueError('Agent pair publication requires a Linux repository')
     staging = os.path.join(repository, STAGING)
@@ -175,7 +140,7 @@ def publish_agent_pair(repository, agent_stream, inventory_stream, signing_certi
     try:
         digest = _stage_file(agent_stream, os.path.join(stage, AGENT), AGENT_LIMIT)
         _stage_file(inventory_stream, os.path.join(stage, INVENTORY), INVENTORY_LIMIT)
-        _validate_pair(stage, digest, signing_certificate, signing_ca, timestamp_ca)
+        _validate_pair(stage, digest)
         with _publication_lock(os.path.join(staging, 'publish.lock')):
             previous = current_agent_directory(repository)
             destination = os.path.join(generations, digest)
