@@ -4,8 +4,8 @@ program wapttransition;
 {$apptype console}
 
 uses
-  JwaWinBase, JwaWinNT, SysUtils, Windows, transitionstate, transitionprecheck,
-  transitionauthenticode, transitionrelay, transitionbackupwindows;
+  JwaWinBase, JwaWinNT, SysUtils, Windows, ActiveX, ComObj, transitionstate,
+  transitionauthenticode;
 
 {$R *.res}
 
@@ -46,47 +46,10 @@ begin
     HiWord(Version^.dwFileVersionLS), LoWord(Version^.dwFileVersionLS)]);
 end;
 
-procedure HandleStagedPayload;
-var
-  Store: TTransitionStore;
-  Root: UnicodeString;
-begin
-  if ParamStr(1) = '--historical-relay' then
-  begin
-    BeginHistoricalRelayAttempt(UnicodeString(ParamStr(2)), Root, False);
-    try
-      Store := TTransitionStore.Create('', 30000);
-    except
-      on E: ETransitionLockTimeout do
-      begin
-        WriteLn(StdErr, 'Historical migration deferred: ', E.Message);
-        ExitCode := RelayStartupDeferredCode;
-        Exit;
-      end;
-    end;
-  end
-  else
-    Store := TTransitionStore.Create;
-  try
-    if ParamStr(1) = '--record-authenticated-payload' then
-      Store.RecordAuthenticatedPayload(ParamStr(2))
-    else if Store.StartupReadyAtBoot(ParamStr(2)) then
-    begin
-      BeginHistoricalRelayAttempt(UnicodeString(ParamStr(2)), Root);
-      if Store.VerifyHistoricalRelay(ParamStr(2), nil, nil, True) = reaClaim then
-        Store.RunLocalOrchestrator(15 * 60 * 1000, nil, nil);
-    end
-    else ExitCode := RelayStartupDeferredCode;
-  finally
-    Store.Free;
-  end;
-end;
-
 procedure HandlePreparation;
 const
   MaxSnapshot = 65536;
 var
-  Store: TTransitionStore;
   Snapshot: UTF8String;
   Buffer: array[0..4095] of AnsiChar;
   Block: RawByteString;
@@ -104,58 +67,33 @@ begin
     SetString(Block, PAnsiChar(@Buffer[0]), Count);
     Snapshot := Snapshot + Block;
   until Count = 0;
-  Store := TTransitionStore.Create;
-  try
-    WriteLn(Store.PrepareAuthenticatedPayload(UnicodeString(ParamStr(2)), Snapshot, ParamStr(3)));
-  finally
-    Store.Free;
-  end;
+  PrepareUpgrade(UnicodeString(ParamStr(2)), UnicodeString(ParamStr(3)), Snapshot);
 end;
 
-function ReadUpgradeDeadline(Index: Integer): QWord;
-begin
-  if not TryStrToQWord(ParamStr(Index), Result) or (Result = 0) or
-    (Result > GetTickCount64 + HistoricalUpgradeWaitMS) then
-    raise EHistoricalUpgrade.Create('Invalid historical upgrade wait deadline');
-end;
-
-procedure HandleUpgradePreflight;
-begin
-  WaitForHistoricalUpgrade(ReadUpgradeDeadline(2), True);
-end;
-
-procedure HandlePreparationRecovery;
+procedure RequireSystemProcess;
 var
-  Store: TTransitionStore;
+  Token: THandle;
+  Size: DWORD;
+  Information: array[0..1023] of Byte;
+  SID: array[0..JwaWinNT.SECURITY_MAX_SID_SIZE - 1] of Byte;
+  SIDSize: DWORD;
 begin
-  Store := TTransitionStore.Create;
+  if not OpenProcessToken(GetCurrentProcess, TOKEN_QUERY, @Token) then RaiseLastOSError;
   try
-    if ParamStr(1) = '--verify-preparation' then Store.ReopenPreparation(ParamStr(2))
-    else if ParamStr(1) = '--program-historical-relay' then
-    begin
-      if ParamCount = 3 then Store.ProgramPreparedRelay(ParamStr(2), nil, False, ReadUpgradeDeadline(3))
-      else Store.ProgramPreparedRelay(ParamStr(2));
-    end
-    else if ParamStr(1) = '--resume-historical-relay' then Store.ResumePreparedRelay(ParamStr(2))
-    else Store.AbandonPreparation(ParamStr(2));
-    WriteLn(ParamStr(2));
+    if not GetTokenInformation(Token, TokenUser, @Information[0], SizeOf(Information), Size) then RaiseLastOSError;
+    SIDSize := SizeOf(SID);
+    if not JwaWinBase.CreateWellKnownSid(JwaWinNT.WinLocalSystemSid, nil, @SID[0], SIDSize) then RaiseLastOSError;
+    if not EqualSid(PSID(PPointer(@Information[0])^), @SID[0]) then
+      raise Exception.Create('PADIT startup requires LocalSystem');
   finally
-    Store.Free;
+    CloseHandle(Token);
   end;
 end;
 
-procedure HandleOrchestrationResume;
-var
-  Store: TTransitionStore;
+procedure HandleBoot;
 begin
-  Store := TTransitionStore.Create;
-  try
-    if ParamStr(1) = '--finalize-local-transition' then Store.FinalizeTransition(ParamStr(2))
-    else Store.ResumeClaimedOrchestration(ParamStr(2), 15 * 60 * 1000,
-      ParamStr(1) = '--rollback-local-transition');
-  finally
-    Store.Free;
-  end;
+  RequireSystemProcess;
+  RunUpgrade;
 end;
 
 procedure PrintHelp;
@@ -183,11 +121,9 @@ end;
 
 var
   TransitionCommand: procedure;
-  LogOperation: Boolean;
 
 begin
   TransitionCommand := nil;
-  LogOperation := False;
   try
     if (ParamCount = 1) and (ParamStr(1) = '--help') then
       PrintHelp
@@ -201,22 +137,8 @@ begin
     end
     else if (ParamCount = 3) and (ParamStr(1) = '--prepare-authenticated-payload') then
       TransitionCommand := @HandlePreparation
-    else if (ParamCount = 2) and (ParamStr(1) = '--check-historical-upgrade') then
-      TransitionCommand := @HandleUpgradePreflight
-    else if (ParamCount = 3) and (ParamStr(1) = '--program-historical-relay') then
-      TransitionCommand := @HandlePreparationRecovery
-    else if (ParamCount = 2) and ((ParamStr(1) = '--verify-preparation') or
-      (ParamStr(1) = '--abandon-preparation') or
-      (ParamStr(1) = '--program-historical-relay') or
-      (ParamStr(1) = '--resume-historical-relay')) then
-      TransitionCommand := @HandlePreparationRecovery
-    else if (ParamCount = 2) and ((ParamStr(1) = '--resume-local-transition') or
-      (ParamStr(1) = '--rollback-local-transition') or
-      (ParamStr(1) = '--finalize-local-transition')) then
-      TransitionCommand := @HandleOrchestrationResume
-    else if (ParamCount = 2) and ((ParamStr(1) = '--historical-relay') or
-      (ParamStr(1) = '--record-authenticated-payload')) then
-      TransitionCommand := @HandleStagedPayload
+    else if (ParamCount = 1) and (ParamStr(1) = '--upgrade-at-boot') then
+      TransitionCommand := @HandleBoot
     else
     begin
       if ParamCount = 1 then
@@ -230,25 +152,16 @@ begin
     begin
       if not HasPrivilegedToken then
         raise Exception.Create(ParamStr(1) + ': an elevated administrator or SYSTEM token is required');
-      LogOperation := True;
-      TransitionCommand;
+      OleCheck(CoInitialize(nil));
+      try
+        TransitionCommand;
+      finally
+        CoUninitialize;
+      end;
     end;
   except
-    on E: EStartupNotSuspended do
-    begin
-      if LogOperation then LogTransitionException('Historical migration deferred: ' + E.Message);
-      WriteLn(StdErr, 'Historical migration deferred: ', E.Message);
-      ExitCode := RelayStartupDeferredCode;
-    end;
-    on E: ETransitionLockTimeout do
-    begin
-      if LogOperation then LogTransitionException(E.Message);
-      WriteLn(StdErr, 'wapttransition: ', E.Message);
-      ExitCode := 4;
-    end;
     on E: Exception do
     begin
-      if LogOperation then LogTransitionException(E.Message);
       WriteLn(StdErr, 'wapttransition: ', E.Message);
       ExitCode := 1;
     end;

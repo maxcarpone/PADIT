@@ -102,17 +102,17 @@ def get_private_key_encrypted(certificate_path,password=None):
 
 _AGENT_INVENTORY = 'agent-inventory.json'
 _INVENTORY_MARKER = 'PI1-'
+_UPGRADE_INSTALLER_CONTRACT = 'PADIT upgrade retains the historical service and configuration'
 _INVENTORY_LIMIT = 4 * 1024 * 1024
-_INVENTORY_CODE_SHA256 = 'dd7f6bffb06697cb9c1902e535fc2ed8ec3b5c369ddf6679282d2b582281768c'
+_INVENTORY_CODE_SHA256 = '1facd11e0c12b2e453ab3619f12e7a5f597a274a993ba7a4281cbacd1abaaf85'
 
 _INVENTORY_DYNAMIC_EFFECTS = [
-    'ApplyTransitionConfig: write wapt_server, repo_url and verify_cert in {param:TRANSITION_INI}',
     r'Inno transition trust: install {app}\padit-transition-https.cabundle',
     r'Inno transition trust: install {param:TRANSITION_PACKAGES_DIR}\padit-transition-packages.pem',
     'Inno uninstall: resolve uninstall executable and data file under {app} and WAPT_is1 registry metadata',
     'Inno ChangesEnvironment: environment-change notification',
-    'Classic only: import public Authenticode root and stop WAPT processes',
-    'Transition: require silent, no-close, no-restart and SCM stopped',
+    'Inno stops WAPT processes on both upgrade paths',
+    _UPGRADE_INSTALLER_CONTRACT,
 ]
 
 
@@ -250,7 +250,6 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
     file_lines, dir_lines, directory_entries = [], [], []
     replacements = {}
     destinations = {}
-    route = 0
     lines = []
     for index, line in enumerate(source_lines):
         stripped = line.strip()
@@ -357,7 +356,6 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
                     explicit = []
                     source_root = os.path.dirname(os.path.join(recipe_dir, fields['source']))
                     effect['sha256'] = []
-                    effect['routes'] = []
                     for relative, target in zip(files, effect['files']):
                         source = os.path.join(source_root, relative)
                         if lock_input is not None:
@@ -376,12 +374,7 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
                                 raise ValueError('Conflicting Inno file destinations')
                         destinations.setdefault(key, []).append((target, mode, basename))
                         entry = dict(common, source=os.path.join(source_root, relative), destdir=os.path.dirname(target))
-                        if mode != 'classic':
-                            route += 1
-                            effect['routes'].append(str(route))
-                            entry['destdir'] = '{code:TransitionContentDirectory|%d|%s}' % (route, entry['destdir'])
-                            entry['destname'] = '{code:TransitionContentName|%d|%s}' % (route, rename or os.path.basename(relative))
-                        elif rename:
+                        if rename:
                             entry['destname'] = rename
                         if effective_flags:
                             entry['flags'] = ' '.join(effective_flags)
@@ -1336,6 +1329,8 @@ def build_transition_package(wapt, mainrepo, agent_path, source_server_url, targ
             with open(os.path.join(sources, 'waptagent.sha256'), 'wb') as output:
                 output.write('%s  waptagent.exe\n' % agent_sha256)
             inventory = _read_agent_inventory(agent_path, agent_properties, agent_sha256)
+            if _UPGRADE_INSTALLER_CONTRACT not in json.loads(inventory)['inventory'].get('dynamic', []):
+                raise ValueError('The selected agent installer does not support the simplified PADIT upgrade')
             with open(os.path.join(sources, _AGENT_INVENTORY), 'wb') as output:
                 output.write(inventory)
             transition.update(agent_version=agent_version, agent_sha256=agent_sha256)

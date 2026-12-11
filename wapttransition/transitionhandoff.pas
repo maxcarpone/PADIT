@@ -17,17 +17,10 @@ type
 
 procedure StagePayload(const SourceDir, Destination: UnicodeString; const ManifestDigest: string);
 procedure ReleasePayload(var Locks: TPayloadLocks);
-procedure CheckStagedRunningEngine(const Root, ImagePath: UnicodeString; Image: THandle;
-  const Policy: TTransitionSignerPolicy; const ApprovedDigest: string);
 procedure LockVerifiedPayload(const Directory: UnicodeString; const ApprovedDigest: string;
   out Locks: TPayloadLocks);
-procedure CheckStagedInstallerAuthenticode(const Root: UnicodeString; Installer: THandle;
-  const Policy: TTransitionSignerPolicy; const ApprovedDigest: string);
 procedure CheckStagedPayload(const Directory: UnicodeString; const ApprovedDigest: string);
-function RequireApprovedAgentInventory(const Directory: UnicodeString; const ApprovedDigest: string): RawByteString;
-function OpenProducer(PID: DWORD; Created: QWord; const ImagePath: UnicodeString; AllowExited: Boolean = False): THandle;
-procedure WaitForProducer(Producer: THandle; Timeout: DWORD);
-
+function RequireUpgradeInstallerContract(const Directory: UnicodeString; const Locks: TPayloadLocks): RawByteString;
 implementation
 
 uses Classes, base64, fpjson, jsonparser, jsonscanner, transitionstorage, transitionauthenticode;
@@ -36,7 +29,6 @@ const
   Components: array[0..6] of UnicodeString = ('waptagent.exe', 'patchs/wapttransition.exe',
     'certificates/https.pem', 'certificates/packages.pem',
     'waptagent.sha256', 'signer-policy.json', 'setup.py');
-  QueryLimited = $1000;
 
 procedure Require(Condition: Boolean; const MessageText: string);
 begin
@@ -177,33 +169,6 @@ begin
     CheckAuthenticode(IncludeTrailingPathDelimiter(Root) + 'waptagent.exe', Installer, Policy.InstallerSignerSHA256);
 end;
 
-procedure CheckStagedInstallerAuthenticode(const Root: UnicodeString; Installer: THandle;
-  const Policy: TTransitionSignerPolicy; const ApprovedDigest: string);
-var
-  Locks: TPayloadLocks;
-  Authenticated: TTransitionSignerPolicy;
-begin
-  if ApprovedDigest = '' then
-  begin
-    // Legacy fixture prechecks can supply a Windows policy without staging.
-    Require(not Policy.IsolatedInstaller, 'Isolated installer requires an approved manifest digest');
-    CheckAuthenticode(IncludeTrailingPathDelimiter(Root) + 'waptagent.exe', Installer, Policy.InstallerSignerSHA256);
-    Exit;
-  end;
-  LockPayload(Root, ApprovedDigest, Locks);
-  try
-    Authenticated := LoadTransitionSignerPolicy(Root);
-    Require((Policy.IsolatedInstaller = Authenticated.IsolatedInstaller) and
-      (Policy.PinnedEngine = Authenticated.PinnedEngine) and
-      (Policy.InstallerSignerSHA256 = Authenticated.InstallerSignerSHA256) and
-      (Policy.EngineSignerSHA256 = Authenticated.EngineSignerSHA256),
-      'Installer policy differs from authenticated staging');
-    CheckInstallerWithLocks(Root, Installer, Authenticated, Locks);
-  finally
-    ReleasePayload(Locks);
-  end;
-end;
-
 procedure CheckTransitionEngine(const Path: UnicodeString; Image: THandle;
   const Policy: TTransitionSignerPolicy);
 begin
@@ -216,29 +181,6 @@ begin
     end;
   end
   else CheckAuthenticode(Path, Image, Policy.EngineSignerSHA256);
-end;
-
-procedure CheckStagedRunningEngine(const Root, ImagePath: UnicodeString; Image: THandle;
-  const Policy: TTransitionSignerPolicy; const ApprovedDigest: string);
-var
-  Locks: TPayloadLocks;
-  Authenticated: TTransitionSignerPolicy;
-begin
-  if not Policy.PinnedEngine then
-  begin
-    CheckAuthenticode(ImagePath, Image, Policy.EngineSignerSHA256);
-    Exit;
-  end;
-  LockPayload(Root, ApprovedDigest, Locks);
-  try
-    Authenticated := LoadTransitionSignerPolicy(Root);
-    Require(Authenticated.PinnedEngine and (Authenticated.EngineSignerSHA256 = Policy.EngineSignerSHA256),
-      'Running engine policy differs from authenticated staging');
-    Require(FileSHA256(Image) = FileSHA256(Locks[2]), 'Running engine differs from approved content');
-    CheckTransitionEngine(ImagePath, Image, Authenticated);
-  finally
-    ReleasePayload(Locks);
-  end;
 end;
 
 procedure LockVerifiedPayload(const Directory: UnicodeString; const ApprovedDigest: string;
@@ -304,129 +246,61 @@ begin
   Reference := UTF8Encode(Marker);
 end;
 
-procedure CheckInventoryCoverage(const Body: RawByteString);
-const
-  ExpectedDynamic: array[0..6] of string = (
-    'ApplyTransitionConfig: write wapt_server, repo_url and verify_cert in {param:TRANSITION_INI}',
-    'Inno transition trust: install {app}\padit-transition-https.cabundle',
-    'Inno transition trust: install {param:TRANSITION_PACKAGES_DIR}\padit-transition-packages.pem',
-    'Inno uninstall: resolve uninstall executable and data file under {app} and WAPT_is1 registry metadata',
-    'Inno ChangesEnvironment: environment-change notification',
-    'Classic only: import public Authenticode root and stop WAPT processes',
-    'Transition: require silent, no-close, no-restart and SCM stopped');
-var
-  Parsed: TJSONData;
-  Inventory, Effect: TJSONObject;
-  Effects, Dynamic: TJSONArray;
-  Section, Mode: string;
-  I: Integer;
-  HasFiles, HasDirectories, HasCleanup: Boolean;
-begin
-  Parsed := GetJSON(Body, True);
-  try
-    Require(Parsed is TJSONObject, 'Invalid agent inventory object');
-    Inventory := TJSONObject(Parsed);
-    Require((Inventory.Count = 3) and (Inventory.Find('schema_version', jtNumber) <> nil) and
-      (Inventory.Find('schema_version').AsJSON = '3') and
-      (Inventory.Find('effects', jtArray) <> nil) and (Inventory.Find('dynamic', jtArray) <> nil),
-      'Unsupported agent inventory coverage schema');
-    Effects := Inventory.Arrays['effects'];
-    Dynamic := Inventory.Arrays['dynamic'];
-    Require((Effects.Count > 0) and (Dynamic.Count = Length(ExpectedDynamic)),
-      'Incomplete agent inventory coverage');
-    for I := Low(ExpectedDynamic) to High(ExpectedDynamic) do
-      Require((Dynamic.Items[I].JSONType = jtString) and (Dynamic.Strings[I] = ExpectedDynamic[I]),
-        'Unknown or incomplete dynamic agent inventory coverage');
-    HasFiles := False;
-    HasDirectories := False;
-    HasCleanup := False;
-    for I := 0 to Effects.Count - 1 do
-    begin
-      Require(Effects.Items[I] is TJSONObject, 'Invalid agent inventory entry');
-      Effect := Effects.Objects[I];
-      Section := Effect.Get('section', '');
-      Mode := Effect.Get('mode', '');
-      if Section = 'files' then
-      begin
-        Require((Mode = 'classic') or
-          (((Mode = 'both') or (Mode = 'transition')) and
-           (Effect.Find('files', jtArray) <> nil) and (Effect.Find('directories', jtArray) <> nil) and
-           (Effect.Find('absent', jtBoolean) <> nil) and
-           (Effect.Find('sha256', jtArray) <> nil) and
-           (Effect.Arrays['sha256'].Count = Effect.Arrays['files'].Count)), 'Incomplete file inventory coverage');
-        if Mode <> 'classic' then
-        begin
-          Require(Effect.Booleans['absent'] =
-            ((Effect.Arrays['files'].Count = 0) and (Effect.Arrays['directories'].Count = 0)),
-            'Inconsistent absent inventory source');
-          if Effect.Arrays['files'].Count > 0 then HasFiles := True;
-        end;
-      end
-      else if (Section = 'dirs') or (Section = 'installdelete') then
-      begin
-        Require(((Mode = 'classic') or (Mode = 'both')) and
-          (Effect.Get('destination', '') <> ''), 'Incomplete directory or deletion coverage');
-        if Mode = 'both' then
-          if Section = 'dirs' then HasDirectories := True else HasCleanup := True;
-      end
-      else
-        Require((((Section = 'ini') or (Section = 'registry') or (Section = 'run') or
-          (Section = 'icons')) and (Mode = 'classic')) or
-          ((Section = 'uninstallrun') and (Mode = 'uninstall')), 'Unknown agent inventory effect');
-    end;
-    Require(HasFiles and HasDirectories and HasCleanup, 'Incomplete agent inventory coverage');
-  finally
-    Parsed.Free;
-  end;
-end;
-
-function RequireApprovedAgentInventory(const Directory: UnicodeString; const ApprovedDigest: string): RawByteString;
+function RequireUpgradeInstallerContract(const Directory: UnicodeString; const Locks: TPayloadLocks): RawByteString;
 const
   EndEnvelope = ',"schema_version":1}';
 var
-  Locks: TPayloadLocks;
   Stream: THandleStream;
   Data: TJSONObject;
   Raw, Prefix, Body, BinaryDigest: RawByteString;
   Digest, AgentHash, Version, Reference, Expected: string;
   I: Integer;
+  Parsed: TJSONData;
+  Effects: TJSONArray;
+  Found: Boolean;
 begin
-  LockVerifiedPayload(Directory, ApprovedDigest, Locks);
+  Require(Locks[PayloadInventoryLock] <> INVALID_HANDLE_VALUE, 'An authenticated agent inventory is required');
+  ReadInstallerInventoryReference(IncludeTrailingPathDelimiter(Directory) + 'waptagent.exe', Version, Reference);
+  AgentHash := FileSHA256(Locks[1]);
+  Data := Manifest(Directory);
   try
-    Require(Locks[PayloadInventoryLock] <> INVALID_HANDLE_VALUE, 'An authenticated agent inventory is required');
-    ReadInstallerInventoryReference(IncludeTrailingPathDelimiter(Directory) + 'waptagent.exe', Version, Reference);
-    AgentHash := FileSHA256(Locks[1]);
-    Data := Manifest(Directory);
-    try
-      Require((Data.Get('agent_version', '') = Version) and
-        (Data.Get('agent_sha256', '') = AgentHash), 'Agent inventory installer does not match the approved manifest');
-    finally
-      Data.Free;
-    end;
-    Stream := THandleStream.Create(Locks[PayloadInventoryLock]);
-    try
-      Require((Stream.Size > 0) and (Stream.Size <= 4 * 1024 * 1024), 'Invalid agent inventory size');
-      Stream.Position := 0;
-      SetLength(Raw, Stream.Size);
-      Stream.ReadBuffer(Raw[1], Length(Raw));
-    finally
-      Stream.Free;
-    end;
-    Prefix := '{"agent_sha256":"' + AgentHash + '","agent_version":"' + Version + '","inventory":';
-    Require((Copy(Raw, 1, Length(Prefix)) = Prefix) and
-      (Copy(Raw, Length(Raw) - Length(EndEnvelope) + 1, Length(EndEnvelope)) = EndEnvelope),
-      'Agent inventory envelope does not match the signed installer');
-    Body := Copy(Raw, Length(Prefix) + 1, Length(Raw) - Length(Prefix) - Length(EndEnvelope));
-    Digest := BytesSHA256(Body);
-    SetLength(BinaryDigest, 32);
-    for I := 1 to 32 do BinaryDigest[I] := AnsiChar(StrToInt('$' + Copy(Digest, 2 * I - 1, 2)));
-    Expected := EncodeStringBase64(BinaryDigest);
-    Expected := StringReplace(StringReplace(Expected, '+', '-', [rfReplaceAll]), '/', '_', [rfReplaceAll]);
-    Require(Reference = 'PI1-' + Copy(Expected, 1, 43), 'Agent inventory differs from the signed PE reference');
-    CheckInventoryCoverage(Body);
+    Require((Data.Get('agent_version', '') = Version) and
+      (Data.Get('agent_sha256', '') = AgentHash), 'Agent inventory installer does not match the approved manifest');
+  finally
+    Data.Free;
+  end;
+  Stream := THandleStream.Create(Locks[PayloadInventoryLock]);
+  try
+    Require((Stream.Size > 0) and (Stream.Size <= 4 * 1024 * 1024), 'Invalid agent inventory size');
+    Stream.Position := 0;
+    SetLength(Raw, Stream.Size);
+    Stream.ReadBuffer(Raw[1], Length(Raw));
+  finally
+    Stream.Free;
+  end;
+  Prefix := '{"agent_sha256":"' + AgentHash + '","agent_version":"' + Version + '","inventory":';
+  Require((Copy(Raw, 1, Length(Prefix)) = Prefix) and
+    (Copy(Raw, Length(Raw) - Length(EndEnvelope) + 1, Length(EndEnvelope)) = EndEnvelope),
+    'Agent inventory envelope does not match the signed installer');
+  Body := Copy(Raw, Length(Prefix) + 1, Length(Raw) - Length(Prefix) - Length(EndEnvelope));
+  Digest := BytesSHA256(Body);
+  SetLength(BinaryDigest, 32);
+  for I := 1 to 32 do BinaryDigest[I] := AnsiChar(StrToInt('$' + Copy(Digest, 2 * I - 1, 2)));
+  Expected := EncodeStringBase64(BinaryDigest);
+  Expected := StringReplace(StringReplace(Expected, '+', '-', [rfReplaceAll]), '/', '_', [rfReplaceAll]);
+  Require(Reference = 'PI1-' + Copy(Expected, 1, 43), 'Agent inventory differs from the signed PE reference');
+  Parsed := GetJSON(Body, True);
+  try
+    Require(Parsed is TJSONObject, 'Invalid upgrade inventory');
+    Effects := TJSONArray(TJSONObject(Parsed).Find('dynamic', jtArray));
+    Require(Effects <> nil, 'Upgrade inventory is missing its installer contract');
+    Found := False;
+    for I := 0 to Effects.Count - 1 do
+      if Effects.Strings[I] = 'PADIT upgrade retains the historical service and configuration' then Found := True;
+    Require(Found, 'The installer does not support the simplified PADIT upgrade');
     Result := Body;
   finally
-    ReleasePayload(Locks);
+    Parsed.Free;
   end;
 end;
 
@@ -495,48 +369,6 @@ begin
       CopyVerified('agent-inventory.json', Hashes.Get('agent-inventory.json', ''), 4*1024*1024);
   finally
     Data.Free;
-  end;
-end;
-
-function ProducerImage(Process: THandle; Flags: DWORD; Path: PWideChar; var Size: DWORD): BOOL; stdcall;
-  external 'kernel32.dll' name 'QueryFullProcessImageNameW';
-
-function OpenProducer(PID: DWORD; Created: QWord; const ImagePath: UnicodeString; AllowExited: Boolean): THandle;
-var
-  Image: UnicodeString;
-  Size: DWORD;
-  CreatedTime, ExitTime, KernelTime, UserTime: TFileTime;
-begin
-  Result := OpenProcess(SYNCHRONIZE or QueryLimited, False, PID);
-  if (Result = 0) and AllowExited and (GetLastError = ERROR_INVALID_PARAMETER) then Exit;
-  Require(Result <> 0, 'Cannot open historical producer');
-  try
-    Require(GetProcessTimes(Result, CreatedTime, ExitTime, KernelTime, UserTime),
-      'Cannot read historical producer creation time');
-    if Created <> ((QWord(CreatedTime.dwHighDateTime) shl 32) or CreatedTime.dwLowDateTime) then
-    begin
-      Require(AllowExited, 'Historical producer identity does not match');
-      CloseHandle(Result);
-      Exit(0);
-    end;
-    SetLength(Image, 32768);
-    Size := Length(Image);
-    Require(ProducerImage(Result, 0, PWideChar(Image), Size), 'Cannot identify historical producer image');
-    SetLength(Image, Size);
-    Require(UnicodeSameText(Image, ImagePath), 'Historical producer image does not match');
-  except
-    CloseHandle(Result);
-    raise;
-  end;
-end;
-
-procedure WaitForProducer(Producer: THandle; Timeout: DWORD);
-begin
-  Require((Timeout > 0) and (Timeout <> INFINITE), 'Historical producer wait must be bounded');
-  case WaitForSingleObject(Producer, Timeout) of
-    WAIT_OBJECT_0: Exit;
-    WAIT_TIMEOUT: raise EHandoff.Create('Historical producer is still active at deadline');
-    else raise EHandoff.Create('Cannot determine historical producer completion');
   end;
 end;
 

@@ -241,7 +241,7 @@ Name: EnableWaptServiceNoPassword; Description: "{cm:EnableWaptServiceNoPassword
 
 [InstallDelete]
 #ifndef FastDebug
-Type: filesandordirs; Name: "{app}\lib\site-packages"; Check: ClassicInstall()
+Type: filesandordirs; Name: "{app}\lib\site-packages"; Check: CleanAgentRuntime()
 #endif FastDebug
 Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
 Type: files; Name: "{app}\waptservice\*.pyc"; Check: CleanAgentRuntime()
@@ -348,8 +348,8 @@ var
 begin
   Result := True;
   for I := 1 to ParamCount do
-    if (CompareText(ParamStr(I), '/TRANSITION') = 0) or
-      (CompareText(Copy(ParamStr(I), 1, 12), '/TRANSITION=') = 0) then Exit;
+    if (CompareText(ParamStr(I), '/PADITUPGRADE') = 0) or
+      (CompareText(Copy(ParamStr(I), 1, 14), '/PADITUPGRADE=') = 0) then Exit;
   Result := False;
 end;
 
@@ -429,7 +429,8 @@ begin
   end;
 end;
 
-procedure ApplyTransitionConfig(); forward;
+
+function TransitionWaptStopped(): Boolean; forward;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -437,15 +438,10 @@ var
 
 
 begin
-  if TransitionMode() then
-  begin
-    if CurStep = ssPostInstall then ApplyTransitionConfig();
-    Exit;
-  end;
   if CurStep = ssInstall then
   begin
     // Establish trust before any installed WAPT executable is used.
-    InstallAuthenticodeRootCA();
+    if ClassicInstall() then InstallAuthenticodeRootCA();
 
     // terminate waptconsole
     Exec('taskkill', '/t /im "waptconsole.exe" /f', '', SW_HIDE,
@@ -479,6 +475,11 @@ begin
 
     Exec('taskkill', '/t /im "pyscripter.exe" /f', '', SW_HIDE,
        ewWaitUntilTerminated, ResultCode);
+    if TransitionMode() and not TransitionWaptStopped() then
+    begin
+      Log('WAPTService did not stop before the upgrade');
+      Abort;
+    end;
 
     {
     repeat
@@ -509,7 +510,7 @@ begin
       end;
     until (ConflictingService = '') or (Reply = IDIGNORE);}
   end
-  else if CurStep = ssDone then
+  else if (CurStep = ssDone) and ClassicInstall() then
   begin
     if ServiceExists('waptservice') then
       SimpleStartService('waptservice',True,True);

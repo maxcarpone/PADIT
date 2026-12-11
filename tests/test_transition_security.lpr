@@ -3,8 +3,7 @@ program test_transition_security;
 {$mode objfpc}{$H+}
 
 uses
-  Classes, SysUtils, Windows, fpjson, jsonparser, transitionstate,
-  transitionsecurity, transitionprecheck;
+  Classes, SysUtils, Windows, transitionsecurity;
 
 const
   ZeroHash = '0000000000000000000000000000000000000000000000000000000000000000';
@@ -43,45 +42,6 @@ end;
 procedure ExpectSecurityError(const Expected: string; E: Exception);
 begin
   RequireTest(Pos(Expected, E.Message) > 0, E.Message);
-end;
-
-procedure TestPayload(const Root: UnicodeString; const Version: UTF8String);
-var
-  Handle: THandle;
-  Metadata: TLocalMetadata;
-  Repo: UTF8String;
-  Bundle, Sidecar: RawByteString;
-begin
-  Metadata.SourceURL := 'https://source.example.test';
-  Metadata.TargetURL := 'https://target.example.test';
-  Metadata.TargetVersion := Version;
-  Handle := OpenRead(Root + '\waptagent.exe');
-  try
-    CheckPayload(Root, Handle, Metadata, Repo, Bundle);
-    RequireTest(Repo = 'https://repo.example.test/wapt', 'Incorrect repository endpoint');
-    Sidecar := ReadFixture(Root + '\waptagent.sha256');
-    try
-      CheckInstallerHash(Handle, ZeroHash, ZeroHash + '  waptagent.exe' + #10);
-      raise Exception.Create('Invalid payload hash was accepted');
-    except
-      on E: ESecurityPrecheck do ExpectSecurityError('does not match payload', E);
-    end;
-    try
-      CheckInstallerHash(Handle, ZeroHash, Sidecar);
-      raise Exception.Create('Inconsistent sidecar was accepted');
-    except
-      on E: ESecurityPrecheck do ExpectSecurityError('differs between sidecar and manifest', E);
-    end;
-    Metadata.TargetVersion := '1.8.3.0';
-    try
-      CheckPayload(Root, Handle, Metadata, Repo, Bundle);
-      raise Exception.Create('Inconsistent PE version was accepted');
-    except
-      on E: ELocalPrecheck do ExpectSecurityError('version does not match', E);
-    end;
-  finally
-    CloseHandle(Handle);
-  end;
 end;
 
 procedure TestIdentity(const Root: UnicodeString);
@@ -138,39 +98,6 @@ begin
     end;
 end;
 
-procedure TestGate(const Root: UnicodeString);
-var
-  Store: TTransitionStore;
-  Policy: TTransitionSignerPolicy;
-  Diagnostic: RawByteString;
-begin
-  Policy := Default(TTransitionSignerPolicy);
-  Policy.InstallerSignerSHA256 := ZeroHash;
-  Policy.EngineSignerSHA256 := ZeroHash;
-  Store := TTransitionStore.Create(Root + '\gate');
-  try
-    RequireTest(Store.Initialize, 'Initial journal write failed');
-    try
-      Store.RunFullPrecheck(Policy);
-      raise Exception.Create('Missing staged package was accepted');
-    except
-      on E: EOSError do ;
-    end;
-    RequireTest(Store.ReadState = tsPrecheckFailed, 'Failed precheck was not persisted');
-    Diagnostic := ReadFixture(Store.RootDirectory + 'state.json');
-    RequireTest(Pos('Cannot validate protected transition payload directory', Diagnostic) > 0,
-      'Missing persistent precheck diagnostic');
-    try
-      Store.Advance(tsPrepared);
-      raise Exception.Create('PREPARED bypass was accepted');
-    except
-      on E: ETransitionState do ExpectSecurityError('requires successful full prechecks', E);
-    end;
-  finally
-    Store.Free;
-  end;
-end;
-
 var
   Mode: string;
   Root: UnicodeString;
@@ -180,7 +107,6 @@ begin
     Root := UnicodeString(ParamStr(2));
     if Mode = 'crypto' then
     begin
-      TestPayload(Root, ParamStr(3));
       TestIdentity(Root);
       TestSignature(Root + '\waptagent.exe', ZeroHash, 'Authenticode verification failed');
       TestStatus;
@@ -200,8 +126,6 @@ begin
         end;
       end;
     end
-    else if Mode = 'gate' then
-      TestGate(Root)
     else
       raise Exception.Create('Unknown security test mode');
     WriteLn('PASS ', Mode);

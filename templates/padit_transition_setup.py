@@ -608,15 +608,18 @@ def prepare_authenticated_transition(wapt, entry, package_dir, config_path, inst
     import subprocess
 
     def invoke(engine, source, digest, snapshot):
-        if snapshot_options.get('preparation_version'):
-            from hashlib import sha256
-            with open(os.path.join(source, 'transition.json'), 'rb') as stream:
-                raw = stream.read(65537)
-            if sha256(raw).hexdigest() != digest:
-                raise RuntimeError('Transition manifest changed after authentication')
-            configured = wapt.waptserver.server_url if wapt.waptserver else ''
-            if configured.rstrip('/').lower() != json.loads(raw)['source_server_url'].rstrip('/').lower():
-                raise RuntimeError('The active historical server does not match the transition package')
+        historical = json.loads(snapshot)
+        data = dict((key, historical[key]) for key in
+                    ('config_path', 'install_dir', 'database_path', 'uuid', 'identification_mode'))
+        data.update(source_url=wapt.waptserver.server_url.rstrip('/'),
+                    working_dir=working_dir,
+                    key_path=os.path.abspath(os.path.join(working_dir, wapt.get_host_key_filename())),
+                    certificate_path=os.path.abspath(os.path.join(working_dir, wapt.get_host_certificate_filename())),
+                    persistent_dir=os.path.abspath(os.path.join(working_dir, wapt.persistent_root_dir)),
+                    packages_dir=os.path.abspath(os.path.join(working_dir, wapt.public_certs_dir)),
+                    named_main_repository=wapt.config.has_option('global', 'repositories') and
+                        'wapt' in [name.strip() for name in wapt.config.get('global', 'repositories').split(',')])
+        snapshot = json.dumps(data, ensure_ascii=True)
         paths = []
         for path in (engine, source):
             path = unicode(path)
@@ -630,59 +633,14 @@ def prepare_authenticated_transition(wapt, entry, package_dir, config_path, inst
         output = child.communicate(snapshot)[0].strip()
         if child.returncode:
             raise RuntimeError('Protected preparation refused: %s' % output)
-        if not re.match(r'\A\{[0-9A-Fa-f-]{36}\}\Z', output):
-            raise RuntimeError('Invalid native preparation identifier')
-        return output
 
     return _prepare_authenticated_payload(wapt, entry, package_dir, config_path, install_dir, working_dir,
                                           invoke, before_snapshot, **snapshot_options)
 
 
-def record_verified_transition_payload(wapt, entry, package_dir, protected_payload_dir):
-    """Record staged approval without activating the relay or migration."""
-    import subprocess
-
-    def record(image, digest):
-        return subprocess.check_call([image, '--record-authenticated-payload', digest],
-                                     cwd=protected_payload_dir, shell=False)
-
-    return with_verified_transition_engine(wapt, entry, package_dir, protected_payload_dir, record)
-
-
-def install_fixture(wapt, entry, package_dir, fixture, config_path, install_dir, working_dir):
-    """Exercise the package hook with an explicit fixture adapter only."""
-    from hashlib import sha256
-
-    package_dir = os.path.abspath(package_dir)
-    snapshot = collect_historical_snapshot(config_path, install_dir, working_dir)
-    _authenticate_transition_package(wapt, entry, package_dir)
-    with open(os.path.join(package_dir, 'transition.json'), 'rb') as manifest:
-        contents = manifest.read(65537)
-    if not 0 < len(contents) <= 65536:
-        raise RuntimeError('Invalid transition manifest size')
-    payload = fixture.stage(package_dir, sha256(contents).hexdigest())
-
-    def record(image, approved_digest):
-        fixture.record(image, snapshot, approved_digest)
-
-    with_verified_transition_engine(wapt, entry, package_dir, payload, record)
-    # Recording precedes scheduling so the latter can be retried without package files.
-    return fixture.program()
-
-
 def install():
-    """Stage the transition, suspend Startup shortcuts and arm the boot relay."""
-    import ctypes
-    import subprocess
-
-    # Both deployment checks share the system monotonic clock and deadline.
-    ticks = ctypes.windll.kernel32.GetTickCount64
-    ticks.restype = ctypes.c_uint64
-    deadline = str(ticks() + 5 * 60 * 1000)
-
-    def before_snapshot(engine):
-        subprocess.check_call([engine.encode('mbcs'), '--check-historical-upgrade', deadline],
-                              cwd=basedir, shell=False)
+    """Authenticate and stage the upgrade, then arm its one startup task."""
+    import _winreg
 
     rows = WAPT.waptdb.query(
         "SELECT id FROM wapt_localstatus WHERE package_uuid = ? AND package = ? AND version = ? "
@@ -691,13 +649,20 @@ def install():
     if len(rows) != 1:
         raise RuntimeError('Cannot identify the running transition package installation')
     install_dir = os.path.abspath(WAPT.wapt_base_dir)
-    transition_id = prepare_authenticated_transition(WAPT, control, basedir,
-        WAPT.config_filename, install_dir, install_dir, before_snapshot=before_snapshot,
+    with _winreg.OpenKey(_winreg.HKEY_LOCAL_MACHINE,
+                        r'SYSTEM\CurrentControlSet\Services\WAPTService\Parameters') as service:
+        try:
+            working_dir = _winreg.QueryValueEx(service, 'AppDirectory')[0]
+        except WindowsError as error:
+            if error.winerror != 2:
+                raise
+            working_dir = install_dir
+    working_dir = os.path.abspath(os.path.join(install_dir, os.path.expandvars(working_dir or install_dir)))
+    config_path = os.path.abspath(os.path.join(working_dir, WAPT.config_filename))
+    prepare_authenticated_transition(WAPT, control, basedir,
+        config_path, install_dir, working_dir,
         preparation_row_id=rows[0]['id'], preparation_package=control.package,
         preparation_version=control.version)
-    engine = os.path.join(basedir, 'patchs', 'wapttransition.exe')
-    subprocess.check_call([engine.encode('mbcs'), '--program-historical-relay', transition_id, deadline],
-                          cwd=basedir, shell=False)
 
 
 if __name__ == '__main__':

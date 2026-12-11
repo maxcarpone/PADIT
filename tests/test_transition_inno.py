@@ -1,134 +1,61 @@
-"""Static checks for effects reserved to classic Inno Setup installs."""
+from __future__ import print_function
+
 import os
-import re
 import unittest
 
 
-SETUP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'waptsetup')
-
-
-def recipe(name):
-    with open(os.path.join(SETUP, name), 'rb') as source:
-        return source.read().decode('latin-1')
+def source(path):
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+    with open(os.path.join(root, path), 'r') as stream:
+        return stream.read().replace('\r\n', '\n')
 
 
 class TransitionInnoTest(unittest.TestCase):
-    def assert_classic_entries(self, section, fragment, count=1, criteria=()):
-        entries = [line for line in section.splitlines()
-                   if not line.lstrip().startswith(';') and fragment in line]
-        self.assertEqual(len(entries), count, entries)
-        for line in entries:
-            self.assertRegexCompat(line, r';\s*Check:\s*ClassicInstall\(\)\s*;?\s*$')
-            for criterion in criteria:
-                self.assertIn(criterion, line)
+    def test_upgrade_uses_classic_process_handling_without_gpo_or_session_changes(self):
+        agent = source('waptsetup/wapt.iss')
+        common = source('waptsetup/common.iss')
+        install = agent.split('procedure CurStepChanged', 1)[1]
+        self.assertIn("Exec('net', 'stop waptservice'", install)
+        self.assertIn('TransitionMode() and not TransitionWaptStopped()', install)
+        self.assertIn('CloseApplications=Yes', agent)
+        self.assertIn('Check: CleanAgentRuntime()', agent)
+        self.assertNotIn('TransitionContentMap', common)
+        gpo = next(line for line in common.splitlines() if 'add-upgrade-shutdown' in line)
+        self.assertIn('Check: ClassicInstall()', gpo)
+        self.assertIn('Check: ClassicInstall()', next(line for line in common.splitlines() if 'session-setup ALL' in line))
 
-    def assertRegexCompat(self, text, pattern):
-        self.assertIsNotNone(re.search(pattern, text), text)
+    def test_authenticated_upgrade_can_resume_registration_without_inno(self):
+        engine = source('wapttransition/transitionstate.pas')
+        boot = engine.rsplit('procedure RunUpgrade;', 1)[1]
+        self.assertLess(boot.index('HistoricalUpgradeActive'), boot.index("Plan.Integers['attempts'] := "))
+        self.assertLess(boot.index('LockVerifiedPayload'), boot.index('RunLockedInstaller(Payload'))
+        self.assertLess(boot.index("Plan.Booleans['installed'] := True"), boot.index('confirm-padit-upgrade'))
+        self.assertNotIn('RestoreStartup', boot)
+        self.assertNotIn('NOCLOSEAPPLICATIONS', boot)
+        self.assertIn('/NORESTART', boot)
 
-    def test_transition_excludes_classic_effects_and_keeps_classic_filters(self):
-        agent = recipe('wapt.iss')
-        run = agent.split('[Run]', 1)[1].split('[Icons]', 1)[0]
-        icons = agent.split('[Icons]', 1)[1].split('[Tasks]', 1)[0]
-        files = agent.split('[Files]', 1)[1].split('[Dirs]', 1)[0]
-        self.assert_classic_entries(run, 'Description: "{cm:SetupACL}"', count=3,
-                                    criteria=('Flags: runhidden',))
-        self.assertEqual(sum('MinVersion: 6.1' in line for line in run.splitlines()
-                             if 'Description: "{cm:SetupACL}"' in line), 2)
-        self.assert_classic_entries(run, 'StatusMsg: "{cm:InstallingWAPTservice}"',
-                                    criteria=('Tasks:installService',))
-        self.assert_classic_entries(run, 'StatusMsg: "{cm:UnregisterWaptService}"',
-                                    criteria=('Tasks: not installService',))
-        self.assert_classic_entries(icons, r'{commonstartup}\PADIT tray helper',
-                                    criteria=('Tasks: autorunTray', 'excludefromshowinnewinstall'))
-        self.assert_classic_entries(files, r'cache\icons\unknown.png',
-                                    criteria=(r'DestDir: "{app}\cache\icons"',))
-        self.assertRegexCompat(agent, r'function ClassicInstall\(\): Boolean;\s*begin\s*'
-                               r'Result := not TransitionMode\(\);\s*end;')
 
-    def test_transition_routes_extraction_without_inno_deleting_the_historical_tree(self):
-        agent = recipe('wapt.iss')
-        cleanup = agent.split('[InstallDelete]', 1)[1]
-        entries = [line for line in cleanup.splitlines()
-                   if r'{app}\lib\site-packages' in line and 'Type:' in line]
-        self.assertEqual(len(entries), 1)
-        self.assertIn('Check: ClassicInstall()', entries[0])
-        common = recipe('common.iss')
-        for field in ('destinations', 'names'):
-            self.assertIn("GetIniString('%s'" % field, common)
-        self.assertIn('GetSHA256OfFile(TransitionContentMap())', common)
-        self.assertIn("if ClassicInstall() then Exit;", common)
+    def test_explicit_rearm_reuses_authenticated_plan_and_retained_identity(self):
+        engine = source('wapttransition/transitionstate.pas')
+        prepare = engine.rsplit('procedure PrepareUpgrade(', 1)[1].split('procedure PublishReceipt', 1)[0]
+        self.assertIn('same authenticated upgrade package', prepare)
+        self.assertIn('CheckIdentity(Existing)', prepare)
+        self.assertIn("Existing.Integers['registration_attempts'] := 0", prepare)
+        self.assertIn("Existing.Integers['attempts'] := 0", prepare)
+        self.assertNotIn("Existing.Booleans['installed'] := False", prepare)
 
-    def test_explicit_transition_filename_preserves_classic_fallback(self):
-        code = recipe('common.iss').split('function TransitionContentName', 1)[1]
-        code = code.split('function TransitionPublishedTrust', 1)[0]
-        self.assertRegexCompat(code, r'Result := Original;\s*if ClassicInstall\(\) then Exit;')
-        self.assertIn("GetIniString('names', Copy(Entry, 1, Divider - 1), '',", code)
-        self.assertIn("if (Name = '')", code)
-
-    def test_transition_trust_files_use_native_inno_uninstall(self):
-        common = recipe('common.iss')
-        for filename in ('padit-transition-https.cabundle', 'padit-transition-packages.pem'):
-            entries = [line for line in common.splitlines()
-                       if 'DestName: "%s"' % filename in line]
-            self.assertEqual(len(entries), 1)
-            self.assertIn('Flags: external ignoreversion', entries[0])
-            self.assertIn('Check: TransitionMode()', entries[0])
-        self.assertNotIn('PADIT.ProductUninstall', common)
-
-    def test_production_orchestration_boundaries(self):
-        def unit(name):
-            path = os.path.join(os.path.dirname(SETUP), 'wapttransition', name)
-            with open(path, 'rb') as source:
-                return source.read().decode('utf-8-sig')
-
-        cli = unit('wapttransition.lpr')
-        relay = cli.split('procedure HandleStagedPayload', 1)[1].split('procedure HandlePreparation', 1)[0]
-        self.assertIn('if Store.VerifyHistoricalRelay(ParamStr(2), nil, nil, True) = reaClaim then', relay)
-        self.assertLess(relay.index('Store.RunLocalOrchestrator'), relay.index('Store.Free'))
-        state = unit('transitionstate.pas').split('implementation', 1)[1]
-        resume = state.split('function TTransitionStore.ResumeClaimedOrchestration', 1)[1]
-        resume = resume.split('procedure TTransitionStore.RecordInstallerOutcome', 1)[0]
-        self.assertIn('CheckSettledRelay(nil', resume)
-        self.assertNotIn('ScheduleHistoricalRelay', resume)
-        install = state.split('function TTransitionStore.InstallApprovedPayload', 1)[1]
-        install = install.split('function TTransitionStore.RunFixtureOrchestrator', 1)[0]
-        for first, last in (
-            ('RequireInstallableRestorePlan;', 'OpenStorageFile(MarkerPath'),
-            ('RunLockedInstaller(', 'RecordInstallerOutcome(True);'),
-            ('RecordInstallerOutcome(True);', 'FinishSettledInstaller'),
-            ('RunLockedInstaller(', 'CloseHandle(Map)'),
-        ):
-            self.assertLess(install.index(first), install.index(last))
-        local = state.split('procedure TTransitionStore.CompleteLocalVerification', 1)[1]
-        local = local.split('function TTransitionStore.RunLocalOrchestrator', 1)[0]
-        for first, last in (
-            ('ReconcileInnoFiles(', 'VerifyHistoricalUninstallRegistry('),
-            ('VerifyHistoricalUninstallRegistry(', "Data.Add('local_install_verified'"),
-        ):
-            self.assertLess(local.index(first), local.index(last))
-        failure = install.split('if OutcomeSaved then raise;', 1)[1]
-        self.assertLess(failure.index('RecordInstallerOutcome(False);'),
-                        failure.index('FinishSettledInstaller'))
-        self.assertLess(failure.index('FinishSettledInstaller'),
-                        failure.index('RestoreSettledTransition('))
-        settled = state.split('procedure TTransitionStore.CommitSettledInstaller', 1)[1]
-        settled = settled.split('{$IFDEF N6C3B_FIXTURE}', 1)[0]
-        self.assertLess(settled.index('DeleteFileW'), settled.index('CommitState(tsRollingBack)'))
-        self.assertIn('Activation requires durable local installation verification', state)
-
-    def test_existing_transition_guards(self):
-        common = recipe('common.iss')
-        run = common.split('[Run]', 1)[1].split('[Icons]', 1)[0]
-        for fragment in ('add-upgrade-shutdown', '--use-gui --direct register',
-                         '--direct --update-packages install', '"--direct update"'):
-            self.assert_classic_entries(run, fragment)
-        agent = recipe('wapt.iss')
-        self.assertRegexCompat(agent, r'if TransitionMode\(\) then\s*begin\s*'
-                               r'if CurStep = ssPostInstall then ApplyTransitionConfig\(\);\s*'
-                               r'Exit;\s*end;\s*if CurStep = ssInstall then\s*begin\s*'
-                               r'(?:[^\n]*\n\s*)?InstallAuthenticodeRootCA\(\);')
-        for switch in ('/NOCLOSEAPPLICATIONS', '/NORESTART'):
-            self.assertIn("not HasSetupSwitch('%s')" % switch, common)
+    def test_target_is_published_before_start_and_register_at_retained_identity(self):
+        engine = source('wapttransition/transitionstate.pas')
+        target = engine.split('procedure ApplyTarget', 1)[1].split('procedure CleanupPayload', 1)[0]
+        self.assertLess(target.index('StopWaptForTargetChange'), target.index('ReplaceFileW'))
+        self.assertLess(target.index("Plan.Strings['target_config_sha256'] := Updated"), target.index('ReplaceFileW'))
+        boot = engine.rsplit('procedure RunUpgrade;', 1)[1]
+        self.assertLess(boot.index('PublishReceipt'), boot.index('ApplyTarget'))
+        self.assertLess(boot.index('ApplyTarget'), boot.index('confirm-padit-upgrade'))
+        cli = source('wapt-get.py').split("elif action == 'confirm-padit-upgrade'", 1)[1].split("elif action == 'register'", 1)[0]
+        self.assertLess(cli.index('(actual_uuid, actual_mode)'), cli.index('service_start('))
+        self.assertLess(cli.index('service_start('), cli.index('result = mywapt.register_computer('))
+        self.assertIn('TRANSITION_CONFIG_SHA256', source('waptsetup/common.iss'))
 
 
 if __name__ == '__main__':

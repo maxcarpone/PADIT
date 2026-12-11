@@ -11,20 +11,11 @@ type
   EInstallUncertain = class(ETransitionInstall);
   EInstallNotStarted = class(ETransitionInstall);
 
-const
-  TransitionRestartCode = 3010;
-
-function TransitionSetupArguments(const InstallDir, ConfigPath, PackagesDir, HTTPSCA, PackageCA,
-  ServerURL, RepositoryURL, LogPath: UnicodeString; const ContentMap: UnicodeString = '';
-  const ContentDigest: string = ''): UnicodeString;
-procedure CheckSetupExit(Code: DWORD);
-
 // Keep the verified installer handle open with writes and deletion denied.
-function RunLockedInstaller(const Path, Arguments: UnicodeString; Timeout: DWORD): DWORD;
+function RunLockedInstaller(const Path, Arguments: UnicodeString; Timeout: DWORD;
+  const Directory: UnicodeString = ''): DWORD;
 
 implementation
-
-uses URIParser;
 
 const
   JobBasicAccounting = 1;
@@ -43,73 +34,8 @@ function QueryJob(Job: THandle; InfoClass: Integer; Info: Pointer; Size: DWORD;
   Returned: PDWORD): BOOL; stdcall;
   external 'kernel32.dll' name 'QueryInformationJobObject';
 
-function TransitionSetupArguments(const InstallDir, ConfigPath, PackagesDir, HTTPSCA, PackageCA,
-  ServerURL, RepositoryURL, LogPath: UnicodeString; const ContentMap: UnicodeString;
-  const ContentDigest: string): UnicodeString;
-
-var
-  C: Char;
-
-  function Quoted(const Value: UnicodeString): UnicodeString;
-  var
-    C: WideChar;
-  begin
-    for C in Value do
-      if (C < #32) or (C = '"') then raise ETransitionInstall.Create('Unsafe setup argument');
-    if (Value = '') or (Value[Length(Value)] = '\') then
-      raise ETransitionInstall.Create('Empty or ambiguous setup argument');
-    Result := '"' + Value + '"';
-  end;
-
-  function LocalPath(const Value: UnicodeString): UnicodeString;
-  begin
-    if (Length(Value) <= 3) or not (Value[1] in ['A'..'Z', 'a'..'z']) or
-       (Copy(Value, 2, 2) <> ':\') or (Pos(':', Copy(Value, 3, MaxInt)) <> 0) or
-       not UnicodeSameText(ExpandFileName(Value), Value) then
-      raise ETransitionInstall.Create('Setup requires a canonical local path');
-    Result := Quoted(Value);
-  end;
-
-  function HTTPS(const Value: UnicodeString): UnicodeString;
-  var
-    URI: TURI;
-  begin
-    URI := ParseURI(UTF8Encode(Value), False);
-    if (LowerCase(URI.Protocol) <> 'https') or (URI.Host = '') or (Pos('@', Value) > 0) or
-      (Pos('?', Value) > 0) or (Pos('#', Value) > 0) or (Pos('\', Value) > 0) or
-      (Pos(' ', Value) > 0) then raise ETransitionInstall.Create('Setup requires a credential-free HTTPS URL');
-    Result := Quoted(Value);
-  end;
-
-begin
-  Result := '/TRANSITION=1 /VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /NOCLOSEAPPLICATIONS' +
-    ' /LOG=' + LocalPath(LogPath) + ' /RESTARTEXITCODE=' + UnicodeString(IntToStr(TransitionRestartCode)) +
-    ' /DIR=' + LocalPath(InstallDir) + ' /TRANSITION_INI=' + LocalPath(ConfigPath) +
-    ' /TRANSITION_PACKAGES_DIR=' + LocalPath(PackagesDir) +
-    ' /verify_cert=' + LocalPath(HTTPSCA) + ' /CopyPackagesTrustedCA=' + LocalPath(PackageCA) +
-    ' /wapt_server=' + HTTPS(ServerURL) + ' /repo_url=' + HTTPS(RepositoryURL);
-  if (ContentMap <> '') or (ContentDigest <> '') then
-  begin
-    if Length(ContentDigest) <> 64 then raise ETransitionInstall.Create('Invalid Inno content map digest');
-    for C in ContentDigest do
-      if not (C in ['0'..'9', 'a'..'f']) then raise ETransitionInstall.Create('Invalid Inno content map digest');
-    Result := Result + ' /TRANSITION_CONTENT_MAP=' + LocalPath(ContentMap) +
-      ' /TRANSITION_CONTENT_SHA256=' + UnicodeString(ContentDigest);
-  end;
-end;
-
-procedure CheckSetupExit(Code: DWORD);
-begin
-  case Code of
-    0: Exit;
-    8, 1641, TransitionRestartCode:
-      raise EInstallUncertain.CreateFmt('Installer requires restart (exit code %d)', [Code]);
-    1..7: raise ETransitionInstall.CreateFmt('Installer returned exit code %d', [Code]);
-    else raise EInstallUncertain.CreateFmt('Installer returned an unknown exit code %d', [Code]);
-  end;
-end;
-
-function RunLockedInstaller(const Path, Arguments: UnicodeString; Timeout: DWORD): DWORD;
+function RunLockedInstaller(const Path, Arguments: UnicodeString; Timeout: DWORD;
+  const Directory: UnicodeString): DWORD;
 var
   Job: THandle;
   Startup: TStartupInfoW;
@@ -137,7 +63,8 @@ begin
     Startup.cb := SizeOf(Startup);
     Command := '"' + Path + '" ' + Arguments;
     UniqueString(Command);
-    WorkingDir := ExtractFileDir(Path);
+    WorkingDir := Directory;
+    if WorkingDir = '' then WorkingDir := ExtractFileDir(Path);
     if not CreateProcessW(PWideChar(Path), PWideChar(Command), nil, nil, False,
       CREATE_SUSPENDED or CREATE_NO_WINDOW, nil, PWideChar(WorkingDir), Startup, Process) then
       raise EInstallNotStarted.CreateFmt('Cannot create installer process (%d)', [GetLastError]);

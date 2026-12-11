@@ -647,65 +647,13 @@ begin
   if (Script = '') or (Pos('~', Script) > 0) then Exit;
   if Copy(Script, 2, 2) <> ':\' then Script := AddBackslash(WorkingDir) + Script;
   Result := (CompareText(ExpandFileName(Script), AppPath + '\waptservice\service.py') = 0) and
-    TransitionLocalPath(Script) and FileExists(Script);
+    TransitionLocalPath(ExtractFileDir(Script));
 end;
 
 function CleanAgentRuntime(): Boolean;
 begin
   Result := ClassicInstall() or
-    (RuntimeCleanupApproved and (ExpandConstant('{param:TRANSITION|}') = '1') and ('{#edition}' = 'waptagent'));
-end;
-
-function TransitionContentMap(): String;
-begin
-  Result := ExpandConstant('{param:TRANSITION_CONTENT_MAP|}');
-end;
-
-function TransitionContentDirectory(const Entry: String): String;
-var
-  Divider: Integer;
-  Original, Path: String;
-begin
-  Divider := Pos('|', Entry);
-  if Divider <= 1 then RaiseException('Invalid transition content entry.');
-  Original := Copy(Entry, Divider + 1, MaxInt);
-  Result := ExpandConstant(Original);
-  if ClassicInstall() then Exit;
-  Path := GetIniString('destinations', Copy(Entry, 1, Divider - 1), '', TransitionContentMap());
-  if not TransitionLocalPath(Path) or not DirExists(Path) then
-    RaiseException('Missing or invalid prepared destination for transition content.');
-  Result := Path;
-end;
-
-function TransitionContentName(const Entry: String): String;
-var
-  Divider: Integer;
-  Original, Name: String;
-begin
-  Divider := Pos('|', Entry);
-  if Divider <= 1 then RaiseException('Invalid transition content name.');
-  Original := Copy(Entry, Divider + 1, MaxInt);
-  Result := Original;
-  if ClassicInstall() then Exit;
-  Name := GetIniString('names', Copy(Entry, 1, Divider - 1), '', TransitionContentMap());
-  if (Name = '') or (Name = '.') or (Name = '..') or (ExtractFileName(Name) <> Name) or
-     (Pos(':', Name) <> 0) or (Pos('/', Name) <> 0) or (Pos('\', Name) <> 0) then
-    RaiseException('Invalid prepared name for transition content.');
-  Result := Name;
-end;
-
-function TransitionPublishedTrust(const AppPath, PackagesDir: String): Boolean;
-var
-  HTTPSCA, PackageCA: String;
-begin
-  HTTPSCA := AppPath + '\padit-transition-https.cabundle';
-  PackageCA := PackagesDir + '\padit-transition-packages.pem';
-  Result := TransitionLocalPath(HTTPSCA) and FileExists(HTTPSCA) and
-    TransitionLocalPath(PackageCA) and FileExists(PackageCA) and
-    (CompareText(GetSHA256OfFile(HTTPSCA),
-      GetSHA256OfFile(ExpandConstant('{param:verify_cert|}'))) = 0) and
-    (CompareText(GetSHA256OfFile(PackageCA),
-      GetSHA256OfFile(ExpandConstant('{param:CopyPackagesTrustedCA|}'))) = 0);
+    (RuntimeCleanupApproved and (ExpandConstant('{param:PADITUPGRADE|}') = '1') and ('{#edition}' = 'waptagent'));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -714,23 +662,24 @@ var
 begin
   Result := '';
   if ClassicInstall() then Exit;
-  Result := 'Transition requires the supported agent installer and silent no-close/no-restart switches.';
-  if (ExpandConstant('{param:TRANSITION|}') <> '1') or
+  Result := 'PADIT upgrade requires the agent installer, silent mode and no forced restart.';
+  if (ExpandConstant('{param:PADITUPGRADE|}') <> '1') or
     ('{#edition}' <> 'waptagent') or not runningSilently() or
-    not HasSetupSwitch('/NOCLOSEAPPLICATIONS') or not HasSetupSwitch('/NORESTART') or
-    HasSetupSwitch('/FORCECLOSEAPPLICATIONS') or HasSetupSwitch('/CLOSEAPPLICATIONS') or
+    not HasSetupSwitch('/NORESTART') or HasSetupSwitch('/NOCLOSEAPPLICATIONS') or
     HasSetupSwitch('/RESTARTAPPLICATIONS') then Exit;
 
   AppPath := ExpandConstant('{app}');
   ConfigPath := ExpandConstant('{param:TRANSITION_INI|}');
   PackagesDir := ExpandConstant('{param:TRANSITION_PACKAGES_DIR|}');
   Result := 'Transition requires the existing agent and explicit historical configuration paths.';
-  if not TransitionLocalPath(AppPath) or not FileExists(AppPath + '\wapt-get.exe') or
+  if not TransitionLocalPath(AppPath) or
      not TransitionLocalPath(ConfigPath) or not FileExists(ConfigPath) or
      not TransitionLocalPath(PackagesDir) or not DirExists(PackagesDir) then Exit;
 
   if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\WAPTService\Parameters',
     'AppDirectory', WorkingDir) or (WorkingDir = '') then WorkingDir := AppPath;
+  Result := 'The historical configuration changed since preparation.';
+  if CompareText(GetSHA256OfFile(ConfigPath), ExpandConstant('{param:TRANSITION_CONFIG_SHA256|}')) <> 0 then Exit;
   Result := 'Historical service must use the agent runtime and the supported service.py entry point.';
   if not TransitionLocalPath(WorkingDir) or not DirExists(WorkingDir) or
     not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\WAPTService\Parameters',
@@ -744,37 +693,14 @@ begin
   if not TransitionHttpsURL(ExpandConstant('{param:wapt_server|}')) or
      not TransitionHttpsURL(ExpandConstant('{param:repo_url|}')) or
      not TransitionCA('verify_cert') or not TransitionCA('CopyPackagesTrustedCA') then Exit;
-  Result := 'The protected transition content map is missing or differs from the approved map.';
-  if not TransitionLocalPath(TransitionContentMap()) or not FileExists(TransitionContentMap()) or
-    (CompareText(GetSHA256OfFile(TransitionContentMap()),
-      ExpandConstant('{param:TRANSITION_CONTENT_SHA256|}')) <> 0) then Exit;
 
 #ifdef vcredist
   Result := 'The required VC++ redistributable must be installed before transition.';
   if not VCVersionInstalled(VC_2008_SP1_MFC_SEC_UPD_REDIST_X86) then Exit;
 #endif
 
-  Result := 'WAPTService must already be stopped by the transition engine.';
-  if not TransitionWaptStopped() then Exit;
   RuntimeCleanupApproved := True;
   Result := '';
-end;
-
-procedure ApplyTransitionConfig();
-var
-  ConfigPath, HTTPSCA: String;
-begin
-  // Use the historical INI directly. All normal setup INI entries are disabled.
-  if not TransitionWaptStopped() then RaiseException('WAPTService resumed during transition.');
-  ConfigPath := ExpandConstant('{param:TRANSITION_INI|}');
-  HTTPSCA := ExpandConstant('{app}\padit-transition-https.cabundle');
-  if not TransitionCA('verify_cert') or not TransitionCA('CopyPackagesTrustedCA') or
-     not TransitionPublishedTrust(ExpandConstant('{app}'), ExpandConstant('{param:TRANSITION_PACKAGES_DIR|}')) then
-    RaiseException('Published transition CA files failed revalidation.');
-  if not SetIniString('global', 'verify_cert', HTTPSCA, ConfigPath) or
-     not SetIniString('global', 'wapt_server', ExpandConstant('{param:wapt_server|}'), ConfigPath) or
-     not SetIniString('global', 'repo_url', ExpandConstant('{param:repo_url|}'), ConfigPath) then
-    RaiseException('Cannot write transition endpoints to the historical configuration.');
 end;
 
 function InstallCertCheck:Boolean;
@@ -1045,6 +971,5 @@ procedure killtask(name:String);
 var
   errorcode:integer;
 begin
-  if TransitionMode() then Exit;
   shellexec('','taskkill','/t /im "'+name+'" /f','',sw_Hide,ewWaitUntilTerminated,Errorcode);
 end;

@@ -1191,6 +1191,65 @@ def main():
                 else:
                     print(u"Removed files : \n%s" % "\n".join(["  %s" % p for p in result]))
 
+            elif action == 'confirm-padit-upgrade':
+                if sys.platform != 'win32' or not setuphelpers.running_as_system() or len(args) != 6:
+                    raise RuntimeError('PADIT upgrade confirmation requires LocalSystem and the retained identity')
+                version, expected_uuid, expected_mode, expected_key, expected_db = args[1:]
+                expected_key = expected_key.decode(sys.getfilesystemencoding())
+                expected_db = expected_db.decode(sys.getfilesystemencoding())
+                if mywapt.forced_uuid:
+                    actual_uuid, actual_mode = mywapt.forced_uuid, 'configured'
+                elif mywapt.use_fqdn_as_uuid:
+                    actual_uuid, actual_mode = setuphelpers.get_hostname(), 'fqdn'
+                else:
+                    try:
+                        actual_uuid = setuphelpers.wmi_info_basic()['System_Information']['UUID']
+                    except Exception:
+                        if mywapt.read_param('hostname') != setuphelpers.get_hostname():
+                            raise RuntimeError('The retained UUID fallback is no longer applicable')
+                        actual_uuid, actual_mode = mywapt.read_param('uuid'), 'stored'
+                    else:
+                        actual_mode = 'hardware'
+                # Check before migration_id() or register_computer() can resolve and write a different UUID.
+                effective_key = os.path.abspath(os.path.join(mywapt.private_dir, expected_uuid + '.pem'))
+                if ((actual_uuid, actual_mode) != (expected_uuid, expected_mode)
+                        or os.path.normcase(effective_key) != os.path.normcase(expected_key)
+                        or os.path.normcase(os.path.abspath(mywapt.dbpath)) != os.path.normcase(expected_db)):
+                    raise RuntimeError('Effective identity or SQLite location differs from retained historical data')
+                migration = mywapt.migration_id()
+                if not migration:
+                    raise RuntimeError('PADIT upgrade identity receipt is missing')
+                if mywapt.wapt_status().get('wapt-exe-version') != version:
+                    raise RuntimeError('The installed PADIT version does not match the upgrade')
+                if not setuphelpers.service_is_running('WAPTService'):
+                    setuphelpers.service_start('WAPTService', timeout=30)
+                import requests
+                import time
+                port = mywapt.config.getint('global', 'waptservice_port') if mywapt.config.has_option('global', 'waptservice_port') else 8088
+                local = requests.Session()
+                local.trust_env = False
+                try:
+                    deadline = time.time() + 30
+                    while True:
+                        try:
+                            reply = local.get('http://127.0.0.1:%d/tasks.json' % port, timeout=2, allow_redirects=False)
+                            if reply.status_code == 200 and 'pending' in reply.json():
+                                break
+                        except (requests.RequestException, ValueError):
+                            pass
+                        if time.time() >= deadline:
+                            raise RuntimeError('The installed PADIT service did not become ready')
+                        time.sleep(1)
+                finally:
+                    local.close()
+                if mywapt.read_param('padit_migration_inventory') != migration:
+                    result = mywapt.register_computer()
+                    if not result or not result.get('success'):
+                        raise RuntimeError('The target server refused registration')
+                    mywapt.update_server_status(force=True)
+                    if mywapt.read_param('padit_migration_inventory') != migration:
+                        raise RuntimeError('The target server did not confirm the migration inventory')
+
             elif action == 'register':
                 reload_needed = False
                 result = {}
