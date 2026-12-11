@@ -13,7 +13,7 @@ type
 
 // Keep the verified installer handle open with writes and deletion denied.
 function RunLockedInstaller(const Path, Arguments: UnicodeString; Timeout: DWORD;
-  const Directory: UnicodeString = ''): DWORD;
+  const Directory: UnicodeString = ''; Output: THandle = 0): DWORD;
 
 implementation
 
@@ -35,9 +35,10 @@ function QueryJob(Job: THandle; InfoClass: Integer; Info: Pointer; Size: DWORD;
   external 'kernel32.dll' name 'QueryInformationJobObject';
 
 function RunLockedInstaller(const Path, Arguments: UnicodeString; Timeout: DWORD;
-  const Directory: UnicodeString): DWORD;
+  const Directory: UnicodeString; Output: THandle): DWORD;
 var
-  Job: THandle;
+  Job, ChildOutput, ChildInput: THandle;
+  Security: TSecurityAttributes;
   Startup: TStartupInfoW;
   Process: TProcessInformation;
   Command, WorkingDir: UnicodeString;
@@ -58,14 +59,32 @@ begin
     raise EInstallNotStarted.Create('Invalid installer launch settings');
   Job := NewJob(nil, nil);
   if Job = 0 then raise EInstallNotStarted.Create('Cannot create installer tracking job');
+  ChildOutput := 0;
+  ChildInput := INVALID_HANDLE_VALUE;
   try
     FillChar(Startup, SizeOf(Startup), 0);
     Startup.cb := SizeOf(Startup);
+    if Output <> 0 then
+    begin
+      if not DuplicateHandle(GetCurrentProcess, Output, GetCurrentProcess, @ChildOutput,
+        0, True, DUPLICATE_SAME_ACCESS) then
+        RaiseLastOSError;
+      FillChar(Security, SizeOf(Security), 0);
+      Security.nLength := SizeOf(Security);
+      Security.bInheritHandle := True;
+      ChildInput := CreateFileW('NUL', GENERIC_READ, FILE_SHARE_READ or FILE_SHARE_WRITE,
+        @Security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+      if ChildInput = INVALID_HANDLE_VALUE then RaiseLastOSError;
+      Startup.dwFlags := STARTF_USESTDHANDLES;
+      Startup.hStdInput := ChildInput;
+      Startup.hStdOutput := ChildOutput;
+      Startup.hStdError := ChildOutput;
+    end;
     Command := '"' + Path + '" ' + Arguments;
     UniqueString(Command);
     WorkingDir := Directory;
     if WorkingDir = '' then WorkingDir := ExtractFileDir(Path);
-    if not CreateProcessW(PWideChar(Path), PWideChar(Command), nil, nil, False,
+    if not CreateProcessW(PWideChar(Path), PWideChar(Command), nil, nil, Output <> 0,
       CREATE_SUSPENDED or CREATE_NO_WINDOW, nil, PWideChar(WorkingDir), Startup, Process) then
       raise EInstallNotStarted.CreateFmt('Cannot create installer process (%d)', [GetLastError]);
     try
@@ -88,6 +107,8 @@ begin
     end;
   finally
     // Closing a job without KILL_ON_JOB_CLOSE leaves active processes alone.
+    if ChildInput <> INVALID_HANDLE_VALUE then CloseHandle(ChildInput);
+    if ChildOutput <> 0 then CloseHandle(ChildOutput);
     CloseHandle(Job);
   end;
 end;

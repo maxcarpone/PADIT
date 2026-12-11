@@ -228,7 +228,7 @@ Filename: "{app}\wapt-get.exe"; Parameters: "--direct update"; Flags: runhidden;
 #endif
 
 [Icons]
-Name: "{commonstartup}\PADIT session setup"; Filename: "{app}\wapt-get.exe"; Parameters: "session-setup ALL"; Flags: runminimized excludefromshowinnewinstall; Check: ClassicInstall()
+Name: "{commonstartup}\PADIT session setup"; Filename: "{app}\wapt-get.exe"; Parameters: "session-setup ALL"; Flags: runminimized excludefromshowinnewinstall;
 
 #if edition != "waptstarter"
 Name: "{group}\{cm:WAPTConsole}"; Filename: "{app}\waptconsole.exe"; WorkingDir: "{app}"; Check: ClassicInstall() and Not IsWaptAgent();

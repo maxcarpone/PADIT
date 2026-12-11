@@ -11,7 +11,7 @@ def source(path):
 
 
 class TransitionInnoTest(unittest.TestCase):
-    def test_upgrade_uses_classic_process_handling_without_gpo_or_session_changes(self):
+    def test_upgrade_uses_classic_process_handling_without_gpo_changes(self):
         agent = source('waptsetup/wapt.iss')
         common = source('waptsetup/common.iss')
         install = agent.split('procedure CurStepChanged', 1)[1]
@@ -22,7 +22,21 @@ class TransitionInnoTest(unittest.TestCase):
         self.assertNotIn('TransitionContentMap', common)
         gpo = next(line for line in common.splitlines() if 'add-upgrade-shutdown' in line)
         self.assertIn('Check: ClassicInstall()', gpo)
-        self.assertIn('Check: ClassicInstall()', next(line for line in common.splitlines() if 'session-setup ALL' in line))
+
+    def test_startup_shortcut_rename_applies_to_classic_install_and_transition(self):
+        agent = source('waptsetup/wapt.iss')
+        common = source('waptsetup/common.iss')
+        deletes = agent.split('[InstallDelete]', 1)[1].split('[UninstallRun]', 1)[0]
+        self.assertEqual([line for line in deletes.splitlines() if '{commonstartup}' in line], [
+            r'Type: files; Name: "{commonstartup}\WAPT tray helper.lnk";',
+            r'Type: files; Name: "{commonstartup}\WAPT session setup.lnk";',
+        ])
+        tray = next(line for line in agent.splitlines() if r'{commonstartup}\PADIT tray helper' in line)
+        session = next(line for line in common.splitlines() if r'{commonstartup}\PADIT session setup' in line)
+        self.assertIn('Tasks: autorunTray;', tray)
+        self.assertIn('Parameters: "session-setup ALL";', session)
+        self.assertNotIn('Check:', tray)
+        self.assertNotIn('Check:', session)
 
     def test_authenticated_upgrade_can_resume_registration_without_inno(self):
         engine = source('wapttransition/transitionstate.pas')

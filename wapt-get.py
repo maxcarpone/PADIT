@@ -1219,8 +1219,11 @@ def main():
                 migration = mywapt.migration_id()
                 if not migration:
                     raise RuntimeError('PADIT upgrade identity receipt is missing')
-                if mywapt.wapt_status().get('wapt-exe-version') != version:
-                    raise RuntimeError('The installed PADIT version does not match the upgrade')
+                agent_exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wapt-get.exe')
+                installed_version = setuphelpers.get_file_properties(agent_exe).get('FileVersion')
+                if installed_version != version:
+                    raise RuntimeError('Installed PADIT version %r does not match expected version %r' %
+                                       (installed_version, version))
                 if not setuphelpers.service_is_running('WAPTService'):
                     setuphelpers.service_start('WAPTService', timeout=30)
                 import requests
@@ -1233,12 +1236,17 @@ def main():
                     while True:
                         try:
                             reply = local.get('http://127.0.0.1:%d/tasks.json' % port, timeout=2, allow_redirects=False)
-                            if reply.status_code == 200 and 'pending' in reply.json():
-                                break
-                        except (requests.RequestException, ValueError):
-                            pass
+                            if reply.status_code == 200:
+                                tasks = reply.json()
+                                if isinstance(tasks, dict) and 'pending' in tasks:
+                                    break
+                                readiness = 'tasks.json has no task status yet'
+                            else:
+                                readiness = 'tasks.json returned HTTP %d' % reply.status_code
+                        except (requests.RequestException, ValueError) as error:
+                            readiness = str(error)
                         if time.time() >= deadline:
-                            raise RuntimeError('The installed PADIT service did not become ready')
+                            raise RuntimeError('The installed PADIT service did not become ready: %s' % readiness)
                         time.sleep(1)
                 finally:
                     local.close()
@@ -1249,6 +1257,7 @@ def main():
                     mywapt.update_server_status(force=True)
                     if mywapt.read_param('padit_migration_inventory') != migration:
                         raise RuntimeError('The target server did not confirm the migration inventory')
+                print('PADIT service ready and target migration inventory confirmed')
 
             elif action == 'register':
                 reload_needed = False

@@ -221,7 +221,7 @@ Filename: "{app}\wapttray.exe"; Tasks: autorunTray; Flags: runminimized nowait r
 
 
 [Icons]
-Name: "{commonstartup}\PADIT tray helper"; Tasks: autorunTray; Filename: "{app}\wapttray.exe"; Flags: excludefromshowinnewinstall; Check: ClassicInstall()
+Name: "{commonstartup}\PADIT tray helper"; Tasks: autorunTray; Filename: "{app}\wapttray.exe"; Flags: excludefromshowinnewinstall;
 
 [Tasks]
 Name: installService; Description: "{cm:InstallWAPTservice}";  GroupDescription: "Base";
@@ -240,6 +240,8 @@ Name: EnableWaptServiceNoPassword; Description: "{cm:EnableWaptServiceNoPassword
 #endif
 
 [InstallDelete]
+Type: files; Name: "{commonstartup}\WAPT tray helper.lnk";
+Type: files; Name: "{commonstartup}\WAPT session setup.lnk";
 #ifndef FastDebug
 Type: filesandordirs; Name: "{app}\lib\site-packages"; Check: CleanAgentRuntime()
 #endif FastDebug

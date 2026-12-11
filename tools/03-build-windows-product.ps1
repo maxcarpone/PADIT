@@ -49,6 +49,51 @@ function Assert-File {
     }
 }
 
+function Install-ProductPythonSources {
+    param([string]$Source, [string]$Commit, [string]$Destination)
+
+    $Trees = @('templates', 'languages', 'waptupgrade', 'waptservice')
+    $Modules = @(
+        'common.py', 'custom_zip.py', 'keyfinder.py', 'setuphelpers.py',
+        'setuphelpers_linux.py', 'setuphelpers_macos.py', 'setuphelpers_unix.py',
+        'setuphelpers_windows.py', 'wapt-get.py', 'wapt-scanpackages.py',
+        'wapt-signpackages.py', 'waptcrypto.py', 'waptdevutils.py',
+        'waptpackage.py', 'waptutils.py', 'windnsquery.py'
+    )
+
+    # The reused assembly tree can contain Python files no longer shipped by the product.
+    $StalePython = @(
+        Get-ChildItem -LiteralPath $Destination -File -Force |
+            Where-Object { $_.Extension -in '.pyc', '.pyo' }
+        foreach ($Tree in $Trees) {
+            $Path = Join-Path $Destination $Tree
+            if (Test-Path -LiteralPath $Path) {
+                Get-ChildItem -LiteralPath $Path -File -Force -Recurse |
+                    Where-Object { $_.Extension -in '.py', '.pyc', '.pyo' }
+            }
+        }
+    )
+    foreach ($File in $StalePython) {
+        Remove-Item -LiteralPath $File.FullName -Force
+    }
+
+    # Export product sources from the commit, independently of the runtime and checkout contents.
+    $Archive = Join-Path ([IO.Path]::GetTempPath()) ("padit-app-{0}.tar" -f [Guid]::NewGuid())
+    try {
+        & git -C $Source archive --format=tar "--output=$Archive" $Commit -- @Modules @Trees
+        if ($LASTEXITCODE -ne 0) { throw "Cannot export product sources from $Commit." }
+        & tar.exe -xf $Archive -C $Destination
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot extract product sources.' }
+    }
+    finally {
+        if (Test-Path -LiteralPath $Archive) { Remove-Item -LiteralPath $Archive -Force }
+    }
+
+    foreach ($Module in $Modules) {
+        Assert-File (Join-Path $Destination $Module)
+    }
+}
+
 function Assert-Directory {
     param(
         [Parameter(Mandatory=$true)][string]$Path
@@ -887,42 +932,9 @@ Copy-Item -Path (Join-Path $Runtime '*') `
           -Destination $Output `
           -Recurse -Force
 
-# Synchronize keyfinder with the current product sources.
-# The autonomous runtime may contain an older keyfinder.py/pyc.
-Write-Host "Installing Git-controlled keyfinder..."
+Write-Host "Installing Git-controlled application sources from $SourceCommit..."
+Install-ProductPythonSources -Source $ProductSource -Commit $SourceCommit -Destination $Output
 
-$KeyfinderSource = Join-Path $Worktree 'keyfinder.py'
-$KeyfinderTarget = Join-Path $Output 'keyfinder.py'
-$KeyfinderPyc = Join-Path $Output 'keyfinder.pyc'
-
-Assert-File $KeyfinderSource
-
-Copy-Item -LiteralPath $KeyfinderSource `
-    -Destination $KeyfinderTarget -Force
-
-# Never ship the cached bytecode of an older keyfinder.
-if (Test-Path -LiteralPath $KeyfinderPyc) {
-    Remove-Item -LiteralPath $KeyfinderPyc -Force
-}
-
-& $BuildPython -c `
-    'import py_compile,sys; py_compile.compile(sys.argv[1],cfile=sys.argv[2],doraise=True)' `
-    $KeyfinderTarget $KeyfinderPyc
-
-if ($LASTEXITCODE -ne 0) {
-    throw "keyfinder.py bytecode compilation failed."
-}
-
-Assert-File $KeyfinderPyc
-
-$SourceHash = (Get-FileHash -LiteralPath $KeyfinderSource -Algorithm SHA256).Hash
-$TargetHash = (Get-FileHash -LiteralPath $KeyfinderTarget -Algorithm SHA256).Hash
-
-if ($SourceHash -ne $TargetHash) {
-    throw "keyfinder.py source mismatch after product assembly."
-}
-
-Write-Host "[PASS] Git-controlled keyfinder.py and Python 2.7 bytecode installed."
 # Controlled external binaries.
 Write-Host "Installing controlled external binaries..."
 
@@ -980,21 +992,6 @@ if ($ProductSdkSignature.Status -ne 'Valid' -or
 }
 Write-Host "[PASS] SDK SignTool copied and validated for dynamic agent signing."
 
-# Product source trees required by Inno Setup.
-Write-Host "Copying Git-controlled product trees..."
-
-foreach ($dir in @(
-    'templates',
-    'languages',
-    'waptupgrade',
-    'waptservice'
-)) {
-    Copy-Item `
-        -LiteralPath (Join-Path $ProductSource $dir) `
-        -Destination $Output `
-        -Recurse -Force
-}
-
 # Replace NSSM with the controlled build-kit copies.
 Write-Host "Installing controlled NSSM binaries..."
 
@@ -1015,15 +1012,11 @@ foreach ($file in @(
     'COPYING.txt',
     'tranquilit.bmp',
     'wapt.ico',
-    'common.py',
-    'waptdevutils.py',
     'cache\icons\unknown.png',
     'wapt-get.exe.manifest',
     'waptconsole.exe.manifest',
     'wapt-scanpackages.bat',
-    'wapt-scanpackages.py',
     'wapt-signpackages.bat',
-    'wapt-signpackages.py',
     'runwaptservice.bat',
     'wapt.psproj',
     'devwapt.bat',
@@ -1041,12 +1034,6 @@ foreach ($file in @(
     }
 
     Copy-Item -LiteralPath $src -Destination $dst -Force
-}
-
-# Discard bytecode inherited from the autonomous runtime.
-$CommonPyc = Join-Path $Output 'common.pyc'
-if (Test-Path -LiteralPath $CommonPyc) {
-    Remove-Item -LiteralPath $CommonPyc -Force
 }
 
 # ----------------------------------------------------------------------

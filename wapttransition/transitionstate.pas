@@ -816,9 +816,9 @@ end;
 
 procedure RunUpgrade;
 var
-  Root, Payload, Engine, InstallDir, Runtime, CodePath, Args: UnicodeString;
+  Root, Payload, Engine, InstallDir, Runtime, CodePath, Args, ConfirmationLog: UnicodeString;
   Pins: TDirectoryPins;
-  Lock: THandle;
+  Lock, ConfirmationOutput: THandle;
   Locks: TPayloadLocks;
   Plan, Manifest: TJSONObject;
   Id: TGUID;
@@ -919,12 +919,24 @@ begin
               ApplyTarget(Root, Payload, Plan, Manifest);
               Runtime := InstallDir + 'waptpython.exe';
               CodePath := InstallDir + 'wapt-get.py';
-              Code := RunLockedInstaller(Runtime, '-B -E ' + Quote(CodePath) + ' --direct -c ' +
-                Quote(W(Plan, 'config_path')) + ' confirm-padit-upgrade ' +
-                UTF8Decode(Manifest.Strings['agent_version']) + ' ' + Quote(W(Plan, 'uuid')) +
-                ' ' + Quote(W(Plan, 'identification_mode')) + ' ' + Quote(W(Plan, 'key_path')) +
-                ' ' + Quote(W(Plan, 'database_path')), 120000, W(Plan, 'working_dir'));
-              Require(Code = 0, 'PADIT registration or service verification incomplete; retrying registration at next boot');
+              OleCheck(CreateGUID(LogID));
+              ConfirmationLog := 'confirm-' + UnicodeString(GUIDToString(LogID)) + '.log';
+              ConfirmationOutput := OpenStorageFile(Root + ConfirmationLog, GENERIC_WRITE, FILE_SHARE_READ, CREATE_NEW);
+              if ConfirmationOutput = INVALID_HANDLE_VALUE then
+                RaiseNTFSError(Root + ConfirmationLog, 'open confirmation log');
+              try
+                Log(Root, 'Running confirm-padit-upgrade; stdout and stderr: ' + UTF8Encode(ConfirmationLog));
+                Code := RunLockedInstaller(Runtime, '-u -B -E ' + Quote(CodePath) + ' --direct -c ' +
+                  Quote(W(Plan, 'config_path')) + ' confirm-padit-upgrade ' +
+                  UTF8Decode(Manifest.Strings['agent_version']) + ' ' + Quote(W(Plan, 'uuid')) +
+                  ' ' + Quote(W(Plan, 'identification_mode')) + ' ' + Quote(W(Plan, 'key_path')) +
+                  ' ' + Quote(W(Plan, 'database_path')), 120000, W(Plan, 'working_dir'), ConfirmationOutput);
+                Log(Root, Format('confirm-padit-upgrade exit code %d', [Code]));
+                Require(Code = 0, Format('PADIT confirmation failed (exit %d); see %s; retrying registration at next boot',
+                  [Code, UTF8Encode(ConfirmationLog)]));
+              finally
+                CloseHandle(ConfirmationOutput);
+              end;
             finally
               Manifest.Free;
             end;
