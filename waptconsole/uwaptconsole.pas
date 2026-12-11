@@ -1065,7 +1065,6 @@ type
     procedure ActSoftwaresNormalizationExecute(Sender: TObject);
   private
     { private declarations }
-    procedure ApplyAdvancedMode;
     FCurrentVisLoading: TVisLoading;
     FCurrentPackageForGridHostsForPackage: ISuperObject;
     SelectedHostsPackagesStatus: ISuperObject;
@@ -1079,6 +1078,7 @@ type
     FGridHostsPlugins: ISuperObject;
     IsRulesUpdated:Boolean;
 
+    procedure ApplyAdvancedMode;
     procedure DoProgress(ASender: TObject);
     function EditHostPackageEntry(host: ISuperObject): Variant;
     procedure ExecuteHostsGruidPlugin(Sender: TObject);
