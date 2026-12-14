@@ -1,7 +1,7 @@
 #!/bin/bash
 set -u
 
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 
 ok()   { echo "[ OK ] $*"; }
 warn() { echo "[WARN] $*" >&2; }
@@ -72,16 +72,14 @@ create_target_safety_backup() {
         echo "db_owner=${TARGET_DB_OWNER}"
         echo "db_marker=${TARGET_DB_MARKER}"
         echo "repository_payload_copied=no"
+        echo "previous_repository=$REPO_TRANSACTION/repository"
+        echo "previous_host_repository=$HOST_REPO_TRANSACTION/repository"
     } > "$SAFETY_WORK/metadata/target.txt"
 
-    if [ -d /var/www/wapt ]; then
-        find /var/www/wapt -type f \
-            -printf '%m|%u|%g|%s|%p\n' | sort \
-            > "$SAFETY_WORK/metadata/repository-inventory.txt" || \
-            fail "Unable to inventory target repository"
-    else
-        : > "$SAFETY_WORK/metadata/repository-inventory.txt"
-    fi
+    (
+        set -o pipefail
+        find "$TARGET_REPO" "$TARGET_HOST_REPO" -type f -printf '%m|%u|%g|%s|%p\n' | sort
+    ) > "$SAFETY_WORK/metadata/repository-inventory.txt" || fail "Unable to inventory target repositories"
 
     find "$SAFETY_WORK" -type d -exec chmod 0700 {} + || \
         fail "Unable to secure safety-backup directories"
@@ -436,6 +434,7 @@ from pathlib import Path
 
 ARTIFACTS = ("waptsetup-tis.exe", "waptdeploy.exe", "Thouet-Software-Signing-Root-CA.cer")
 REPOSITORY = "repository/wapt"
+HOST_REPOSITORY = "repository/wapt-host"
 AGENT = "waptagent.exe"
 MARGIN = 2 * 1024**3
 
@@ -467,8 +466,8 @@ def inventory(archive):
         require(member.isdir() or (member.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
                                     and member.sparse is None),
                 f"TAR links, sparse files and special files are forbidden: {name!r}")
-        require(not relative.startswith("repository/") or relative == REPOSITORY
-                or relative.startswith(REPOSITORY + "/"), "Unexpected repository path in bundle")
+        require(not relative.startswith("repository/") or repository_member(relative),
+                "Unexpected repository path in bundle")
         members[relative] = member
     require(root is not None, "Empty DR archive")
     for name in members:
@@ -521,7 +520,7 @@ def extract_member(archive, member, destination):
 
 
 def repository_member(name):
-    return name == REPOSITORY or name.startswith(REPOSITORY + "/")
+    return any(name == repo or name.startswith(repo + "/") for repo in (REPOSITORY, HOST_REPOSITORY))
 
 
 def verify_metadata(members, bundle):
@@ -550,7 +549,7 @@ def layout(live, transaction, receipt):
     raise ValueError("Repository state changed since preparation; retained directories require review")
 
 
-def read_receipt(path, ready=False):
+def read_receipt(path, ready=False, host=False):
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Ambiguous repository receipt type")
     try:
@@ -566,7 +565,7 @@ def read_receipt(path, ready=False):
     require(receipt["original"] != receipt["prepared"], "Repository receipt aliases the original")
     if ready:
         artifacts = receipt["artifacts"]
-        require(isinstance(artifacts, dict) and artifacts.keys() == set(ARTIFACTS) and
+        require(isinstance(artifacts, dict) and artifacts.keys() == (set() if host else set(ARTIFACTS)) and
                 all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
                     for value in [receipt["manifest"], *artifacts.values()]), "Ambiguous repository receipt hashes")
     return receipt
@@ -581,7 +580,7 @@ def repository_state(live, transaction):
     building = read_receipt(transaction / "building.json") if "building.json" in names else None
     if "ready.json" in names:
         require("ready.pending" not in names, "Ambiguous pending ready receipt; staging retained")
-        receipt = read_receipt(transaction / "ready.json", ready=True)
+        receipt = read_receipt(transaction / "ready.json", ready=True, host=live.name == "wapt-host")
         require(building is None or all(receipt[key] == value for key, value in building.items()),
                 "Inconsistent repository receipts; staging retained")
         return layout(live, transaction, receipt), receipt
@@ -652,7 +651,6 @@ def require_no_agent(repo):
 
 
 def verify_repository(repo, expected):
-    require_no_agent(repo)
     actual = set()
     for parent, dirs, files in os.walk(repo, onerror=lambda err: require(False, str(err))):
         for name in dirs:
@@ -704,19 +702,33 @@ def prepare(archive, members, bundle, live, transaction, checks, manifest_count,
     staged = transaction / "repository"
     sums = verify_metadata(members, bundle)
     source = checksums(checks)
-    prefix = REPOSITORY + "/"
+    host = live.name == "wapt-host"
+    repository = HOST_REPOSITORY if host else REPOSITORY
+    prefix = repository + "/"
     require(source == {name[len(prefix):]: checksum for name, checksum in sums.items()
                        if name.startswith(prefix)}, "Repository manifest and bundle SHA256SUMS disagree")
-    require(len(source) == int(manifest_count) and "Packages" in source
-            and all(name in source for name in ARTIFACTS[:2]), "Unexpected repository manifest contents")
-    final_source = {name: checksum for name, checksum in source.items() if name != AGENT}
+    require(len(source) == int(manifest_count), "Repository manifest file count mismatch")
+    modes = {}
+    if host:
+        require(repository in members and members[repository].isdir(), "Machine repository payload is missing")
+        modes = {name[len(prefix):]: member.mode for name, member in members.items()
+                 if name.startswith(prefix)}
+        modes["."] = members[repository].mode
+        require(all(0 <= mode <= 0o777 for mode in modes.values()), "Unsupported machine repository mode")
+    else:
+        require("Packages" in source and all(name in source for name in ARTIFACTS[:2]),
+                "Unexpected repository manifest contents")
+    final_source = source if host else {name: checksum for name, checksum in source.items() if name != AGENT}
     manifest_id = digest(bundle / "SHA256SUMS")
     state, receipt = repository_state(live, transaction)
     if state in ("prepared", "switched"):
         require(receipt["manifest"] == manifest_id, "Prepared repository belongs to a different bundle")
         original, candidate = (live, staged) if state == "prepared" else (staged, live)
-        require(package_hashes(original) == receipt["artifacts"], "Original PADIT artifacts changed")
+        if not host:
+            require(package_hashes(original) == receipt["artifacts"], "Original PADIT artifacts changed")
         verify_repository(candidate, {**final_source, **receipt["artifacts"]})
+        require(all(stat.S_IMODE((candidate / name).lstat().st_mode) == mode
+                    for name, mode in modes.items()), "Machine repository permissions changed")
         return state
 
     if state == "empty":
@@ -727,27 +739,27 @@ def prepare(archive, members, bundle, live, transaction, checks, manifest_count,
         require(not any(staged.iterdir()) and not (transaction / "ready.pending").exists(),
                 "Identified preparation must be cleared before extraction")
         building = receipt
-    preserved = package_hashes(live)
+    preserved = {} if host else package_hashes(live)
     for name, member in members.items():
         if not name.startswith(prefix):
             continue
         relative = name[len(prefix):]
-        if relative == AGENT or relative in preserved:
+        if not host and (relative == AGENT or relative in preserved):
             require(member.isfile(), f"Expected a regular historical repository file: {relative}")
             with archive.extractfile(member) as stream:
                 require(stream_digest(stream) == source[relative], f"Historical SHA256 mismatch: {relative}")
         else:
             extract_member(archive, member, staged / relative)
-    for name in ARTIFACTS:
+    for name in preserved:
         shutil.copyfile(live / name, staged / name)
     verify_repository(staged, {**final_source, **preserved})
     for parent, _, files in os.walk(staged, onerror=lambda err: require(False, str(err))):
         os.chown(parent, uid, gid)
-        os.chmod(parent, 0o750)
+        os.chmod(parent, modes.get(Path(parent).relative_to(staged).as_posix(), 0o750))
         for name in files:
             path = Path(parent) / name
             os.chown(path, uid, gid)
-            os.chmod(path, 0o640)
+            os.chmod(path, modes.get(path.relative_to(staged).as_posix(), 0o640))
     require(layout(live, transaction, building) == "prepared", "Repository changed during preparation")
     receipt = {**building, "manifest": manifest_id, "artifacts": preserved}
     os.sync()
@@ -793,12 +805,15 @@ def main(args):
         state, receipt = repository_state(live, transaction)
         require(state in ("prepared", "switched"), "Repository is not ready for activation")
         staged = transaction / "repository"
+        host = live.name == "wapt-host"
         if state == "prepared":
-            require(package_hashes(live) == receipt["artifacts"], "Live PADIT artifacts changed before switch")
-            require_no_agent(staged)
+            if not host:
+                require(package_hashes(live) == receipt["artifacts"], "Live PADIT artifacts changed before switch")
+                require_no_agent(staged)
             exchange(live, staged)
         require(layout(live, transaction, receipt) == "switched", "Repository exchange did not complete")
-        require_no_agent(live)
+        if not host:
+            require_no_agent(live)
         sync_directory(live.parent)
         sync_directory(transaction)
         print(f"Previous repository retained at {staged}")
@@ -808,8 +823,13 @@ def main(args):
         root, members = inventory(archive)
         if action == "scan":
             work = sum(member.size + 4096 for name, member in members.items() if not repository_member(name))
-            repo = sum(member.size + 4096 for name, member in members.items() if repository_member(name))
-            print(root, work, repo)
+            require(HOST_REPOSITORY in members and members[HOST_REPOSITORY].isdir(),
+                    "Machine repository absent: recreate the backup with wapt-host")
+            repo = sum(member.size + 4096 for name, member in members.items()
+                       if name == REPOSITORY or name.startswith(REPOSITORY + "/"))
+            host = sum(member.size + 4096 for name, member in members.items()
+                       if name == HOST_REPOSITORY or name.startswith(HOST_REPOSITORY + "/"))
+            print(root, work, repo, host)
         elif action == "metadata":
             bundle = Path(args[0])
             bundle.mkdir(mode=0o700)
@@ -835,6 +855,7 @@ PY
 
 open_restore_repository() {
     TARGET_REPO="/var/www/wapt"
+    TARGET_HOST_REPO="/var/www/wapt-host"
     REPO_STATE_ROOT="/var/www/.wapt-dr-repository"
     (
         WORK_PARENT=/var/www
@@ -845,10 +866,13 @@ open_restore_repository() {
     [[ "$owner_mode" =~ ^0:([0-7]{3,4})$ ]] &&
         (( (8#${BASH_REMATCH[1]} & 0022) == 0 )) ||
         fail "Target repository parent must be root-owned and protected from group/other writes"
-    [ -d "$TARGET_REPO" ] && [ ! -L "$TARGET_REPO" ] || fail "Unsafe or missing target repository"
-    local mount_status=0
-    mountpoint -q -- "$TARGET_REPO" || mount_status=$?
-    [ "$mount_status" -eq 32 ] || fail "Target repository must be a directory on its parent's volume, not a mount point"
+    local repository mount_status
+    for repository in "$TARGET_REPO" "$TARGET_HOST_REPO"; do
+        [ -d "$repository" ] && [ ! -L "$repository" ] || fail "Unsafe or missing target repository: $repository"
+        mount_status=0
+        mountpoint -q -- "$repository" || mount_status=$?
+        [ "$mount_status" -eq 32 ] || fail "Target repository must not be a mount point: $repository"
+    done
 
     if [ ! -e "$REPO_STATE_ROOT" ]; then
         mkdir -m 0700 -- "$REPO_STATE_ROOT" || fail "Unable to create repository recovery directory"
@@ -861,12 +885,16 @@ open_restore_repository() {
     restore_repository_tool probe "$REPO_STATE_ROOT" || fail "Repository volume does not support atomic directory exchange"
 
     REPO_TRANSACTION="$REPO_STATE_ROOT/$RESTORE_ARCHIVE_SHA"
-    if [ ! -e "$REPO_TRANSACTION" ]; then
-        mkdir -m 0700 -- "$REPO_TRANSACTION" || fail "Unable to create repository preparation directory"
-    fi
-    [ ! -L "$REPO_TRANSACTION" ] && [ -d "$REPO_TRANSACTION" ] &&
-        [ "$(stat -c '%u:%a:%d' -- "$REPO_TRANSACTION")" = "0:700:$(stat -c %d -- "$TARGET_REPO")" ] ||
-        fail "Unsafe repository preparation directory"
+    HOST_REPO_TRANSACTION="$REPO_TRANSACTION-host"
+    local transaction
+    for transaction in "$REPO_TRANSACTION" "$HOST_REPO_TRANSACTION"; do
+        if [ ! -e "$transaction" ]; then
+            mkdir -m 0700 -- "$transaction" || fail "Unable to create repository preparation directory"
+        fi
+        [ ! -L "$transaction" ] && [ -d "$transaction" ] &&
+            [ "$(stat -c '%u:%a:%d' -- "$transaction")" = "0:700:$(stat -c %d -- "$TARGET_HOST_REPO")" ] ||
+            fail "Unsafe repository preparation directory or machine repository volume mismatch"
+    done
     if [ -e /var/www/padit-backups ] || [ -L /var/www/padit-backups ]; then
         [ ! -L /var/www/padit-backups ] && [ -d /var/www/padit-backups ] &&
             [ "$(stat -c '%u:%a' -- /var/www/padit-backups)" = "0:700" ] ||
@@ -875,7 +903,7 @@ open_restore_repository() {
 }
 
 prepare_restore_repository() {
-    local pg_disk pg_data pg_bytes dump_bytes artifact_bytes config_bytes safety_volume repo_bytes reset uid gid
+    local pg_disk pg_data pg_bytes dump_bytes artifact_bytes config_bytes safety_volume repo_bytes host_bytes reset host_reset uid gid
     local -a space_budget
     pg_disk="$(cd / && runuser -u postgres -- psql -p "$TARGET_PG_PORT" -d wapt -Atq -F '|' \
         -c "SELECT current_setting('data_directory'), pg_database_size(current_database());")" ||
@@ -891,17 +919,23 @@ prepare_restore_repository() {
     [ ! -d /var/www/padit-backups ] || safety_volume=/var/www/padit-backups
     repo_bytes="$(restore_repository_tool reservation "$TARGET_REPO" "$REPO_TRANSACTION" "$((RESTORE_REPO_BYTES + artifact_bytes))")" ||
         fail "Unable to estimate repository staging space"
+    host_bytes="$(restore_repository_tool reservation "$TARGET_HOST_REPO" "$HOST_REPO_TRANSACTION" "$RESTORE_HOST_REPO_BYTES")" ||
+        fail "Unable to estimate machine repository staging space"
     space_budget=(
         "$safety_volume" "$((2 * (pg_bytes + config_bytes + artifact_bytes)))"
         "$pg_data" "$((2 * (pg_bytes > dump_bytes ? pg_bytes : dump_bytes)))"
     )
-    restore_repository_tool space "$TARGET_REPO" "$repo_bytes" "${space_budget[@]}" ||
+    restore_repository_tool space "$TARGET_REPO" "$repo_bytes" "$TARGET_HOST_REPO" "$host_bytes" "${space_budget[@]}" ||
         fail "Restore disk estimate failed before PostgreSQL changes"
     reset="$(restore_repository_tool clear-incomplete "$TARGET_REPO" "$REPO_TRANSACTION")" ||
         fail "Unable to reset the proven incomplete preparation before PostgreSQL changes"
-    if [ "$reset" = "cleared" ]; then
+    host_reset="$(restore_repository_tool clear-incomplete "$TARGET_HOST_REPO" "$HOST_REPO_TRANSACTION")" ||
+        fail "Unable to reset the proven incomplete machine repository preparation"
+    if [ "$reset" = "cleared" ] || [ "$host_reset" = "cleared" ]; then
         ok "Identified incomplete repository preparation cleared"
-        restore_repository_tool space "$TARGET_REPO" "$((RESTORE_REPO_BYTES + artifact_bytes))" "${space_budget[@]}" ||
+        [ "$reset" != "cleared" ] || repo_bytes="$((RESTORE_REPO_BYTES + artifact_bytes))"
+        [ "$host_reset" != "cleared" ] || host_bytes="$RESTORE_HOST_REPO_BYTES"
+        restore_repository_tool space "$TARGET_REPO" "$repo_bytes" "$TARGET_HOST_REPO" "$host_bytes" "${space_budget[@]}" ||
             fail "Actual free space after staging reset is insufficient before PostgreSQL changes"
     fi
     warn "Disk estimate groups shared volumes and uses current free space; PostgreSQL expansion, WAL and external tablespaces can require more space"
@@ -911,14 +945,18 @@ prepare_restore_repository() {
     REPO_STAGE_STATE="$(restore_repository_tool prepare "$RESTORE_ARCHIVE" "$BUNDLE" "$TARGET_REPO" \
         "$REPO_TRANSACTION" "$REPO_MANIFEST" "$REPO_FILES" "$uid" "$gid")" ||
         fail "Repository preparation failed before PostgreSQL changes"
-    ok "Repository and PADIT artifacts validated ($REPO_STAGE_STATE)"
+    HOST_REPO_STAGE_STATE="$(restore_repository_tool prepare "$RESTORE_ARCHIVE" "$BUNDLE" "$TARGET_HOST_REPO" \
+        "$HOST_REPO_TRANSACTION" "$HOST_REPO_MANIFEST" "$HOST_REPO_FILES" "$uid" "$gid")" ||
+        fail "Machine repository preparation failed before PostgreSQL changes"
+    ok "Repository and PADIT artifacts validated ($REPO_STAGE_STATE); machine repository validated ($HOST_REPO_STAGE_STATE)"
 }
 
 restore_target_repository() {
     systemctl is-active --quiet waptserver && fail "waptserver must be stopped before repository activation"
     systemctl is-active --quiet postgresql || fail "PostgreSQL unexpectedly inactive before repository activation"
     restore_repository_tool switch "$TARGET_REPO" "$REPO_TRANSACTION" || fail "Unable to activate prepared repository"
-    ok "Validated repository active; previous repository retained"
+    restore_repository_tool switch "$TARGET_HOST_REPO" "$HOST_REPO_TRANSACTION" || fail "Unable to activate prepared machine repository"
+    ok "Validated repositories active; both previous repositories retained"
 }
 
 validate_and_start_services() {
@@ -1244,7 +1282,7 @@ fi
 
 if [ "$MODE" = "--restore" ]; then
     RESTORE_INVENTORY="$(restore_repository_tool scan "$RESTORE_ARCHIVE")" || fail "Invalid restore archive"
-    read -r BUNDLE_ROOT RESTORE_WORK_BYTES RESTORE_REPO_BYTES <<< "$RESTORE_INVENTORY"
+    read -r BUNDLE_ROOT RESTORE_WORK_BYTES RESTORE_REPO_BYTES RESTORE_HOST_REPO_BYTES <<< "$RESTORE_INVENTORY"
     ok "Single bundle root found: $BUNDLE_ROOT"
 else
 tar -tf "$ARCHIVE" >/dev/null || fail "Tar archive is not readable"
@@ -1366,7 +1404,6 @@ if [ "$MODE" = "--restore" ]; then
     case "$WORK_PARENT/" in
         /var/www/.wapt-dr-repository/*) fail "Work directory must be outside repository recovery state" ;;
     esac
-    open_restore_repository
 fi
 
 WORKDIR=""
@@ -1425,6 +1462,9 @@ PRE_FORMAT_VERSION="$(ini_get_file "$MANIFEST_PRECHECK" backup format_version)"
 PRE_REPO_INCLUDED="$(ini_get_file "$MANIFEST_PRECHECK" repository included)"
 case "$PRE_REPO_INCLUDED" in yes|no) ;; *) fail "Invalid repository included value in manifest: ${PRE_REPO_INCLUDED:-missing}" ;; esac
 
+[ "$(ini_get_file "$MANIFEST_PRECHECK" host_repository included)" = "yes" ] ||
+    fail "Machine repository absent: recreate the backup with wapt-host"
+
 PRE_REPO_MANIFEST="$(ini_get_file "$MANIFEST_PRECHECK" repository manifest_file)"
 [ "$PRE_REPO_MANIFEST" = "metadata/repository-manifest.sha256" ] || \
     fail "Unsupported repository manifest path: ${PRE_REPO_MANIFEST:-missing}"
@@ -1451,7 +1491,8 @@ for f in \
     metadata/packages.txt \
     metadata/database.txt \
     metadata/repository.txt \
-    metadata/repository-manifest.sha256
+    metadata/repository-manifest.sha256 \
+    metadata/host-repository-manifest.sha256
 do
     [ -f "$BUNDLE/$f" ] || fail "Required bundle file missing: $f"
 done
@@ -1515,8 +1556,29 @@ ACTUAL_REPO_MANIFEST_SHA="$(sha256sum "$REPO_MANIFEST" | awk '{print $1}')"
     fail "Repository manifest SHA256 mismatch"
 ok "Repository manifest SHA256 validated"
 
+HOST_REPO_FILES="$(ini_get host_repository files)"
+HOST_REPO_MANIFEST="$BUNDLE/metadata/host-repository-manifest.sha256"
+[[ "$HOST_REPO_FILES" =~ ^[0-9]+$ ]] || fail "Invalid machine repository file count"
+[ "$(sha256sum "$HOST_REPO_MANIFEST" | awk '{print $1}')" = "$(ini_get host_repository manifest_sha256)" ] ||
+    fail "Machine repository manifest SHA256 mismatch"
+if [ "$MODE" = "--check" ]; then
+    [ -d "$BUNDLE/repository/wapt-host" ] && [ ! -L "$BUNDLE/repository/wapt-host" ] ||
+        fail "Machine repository payload is missing or unsafe"
+    HOST_UNSAFE_ENTRY="$(find "$BUNDLE/repository/wapt-host" \( ! -type d ! -type f -o -perm /7000 \) -print -quit)" ||
+        fail "Unable to inventory extracted machine repository"
+    [ -z "$HOST_UNSAFE_ENTRY" ] || fail "Unsupported entry in machine repository: $HOST_UNSAFE_ENTRY"
+    (
+        set -o pipefail
+        cd "$BUNDLE/repository/wapt-host" || exit 1
+        find . -type f -print0 | sort -z | xargs -0 -r sha256sum
+    ) > "$WORKDIR/host-check.sha256" || fail "Unable to verify machine repository files"
+    [ "$(wc -l < "$WORKDIR/host-check.sha256")" -eq "$HOST_REPO_FILES" ] &&
+        cmp -s "$HOST_REPO_MANIFEST" "$WORKDIR/host-check.sha256" || fail "Machine repository file count or SHA256 mismatch"
+    ok "Machine repository validated: $HOST_REPO_FILES files"
+fi
+
 if [ "$MODE" = "--restore" ]; then
-    [ "$REPO_INCLUDED" = "yes" ] || fail "Source backup does not contain repository payload"
+    [ "$REPO_INCLUDED" = "yes" ] || fail "Main repository payload is absent; machine packages alone are insufficient for restore"
 else
 case "$REPO_INCLUDED" in
     yes)
@@ -1687,11 +1749,14 @@ EOF
     echo "Restore state:          $RESTORE_STATE"
     echo
     record_target_https_identity
+    open_restore_repository
     prepare_restore_repository
-    if [ "$REPO_STAGE_STATE" = "switched" ]; then
+    if [ "$REPO_STAGE_STATE" = "switched" ] || [ "$HOST_REPO_STAGE_STATE" = "switched" ]; then
         validate_post_database_state || fail "Repository is already switched but PostgreSQL does not match; retained repository requires review"
         RESTORE_STATE="post-database"
         if [ "$TARGET_WAPTSERVER_ACTIVE" = "yes" ]; then
+            [ "$REPO_STAGE_STATE" = "switched" ] && [ "$HOST_REPO_STAGE_STATE" = "switched" ] ||
+                fail "Only one repository was switched while waptserver is active; retained repositories require review"
             validate_and_start_services
             exit 3
         fi
@@ -1742,7 +1807,7 @@ else
 
     echo
     echo "REPOSITORY RESTORE PASSED"
-    echo "Historical repository payload and Packages index have been restored."
+    echo "Historical main and machine repositories have been restored, including their available indexes."
     echo "Target waptsetup-tis.exe, waptdeploy.exe and signing Root CA were preserved and SHA256-validated."
     echo "waptserver/wapttasks remain stopped intentionally."
     echo "Target nginx configuration was preserved."

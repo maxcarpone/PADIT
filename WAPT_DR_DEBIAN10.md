@@ -147,12 +147,15 @@ cd /var/www/wapt-release-7494
 sudo bash ./waptserver-backup.sh backup-no-repository
 ```
 
-This mode does not include the repository files in the archive. It still
-includes `metadata/repository-manifest.sha256`, which records the SHA256 of
-each repository file for subsequent validation.
+This mode excludes the main repository (`/var/www/wapt`). Its per-file
+SHA256 manifest remains available for separate transfer validation. Both modes
+include `/var/www/wapt-host` and its own SHA256 manifest. The machine packages
+carry host assignments, so this repository is required even if it is empty.
 
-A `backup-no-repository` archive is not by itself a complete DR backup. The
-repository payload must also be preserved and transferred separately.
+`--check` validates such a bundle, but automated `--restore` still requires
+the main repository payload. For automated migration, use a full backup.
+Both commands reject old archives without `wapt-host`. Make a new backup on
+the source server to recover machine assignments.
 
 ### 3.4 Backup integrity and contents
 
@@ -172,16 +175,23 @@ wapt-dr-<hostname>-<timestamp>/
 |-- certificates/client-ca/
 |-- certificates/server-tls/
 |-- repository/wapt/
+|-- repository/wapt-host/
 `-- metadata/
     |-- system.txt
     |-- packages.txt
     |-- database.txt
     |-- repository.txt
-    `-- repository-manifest.sha256
+    |-- repository-manifest.sha256
+    `-- host-repository-manifest.sha256
 ```
 
-The bundle is normalized to `root:root`, with directories mode `0700` and
-files mode `0600`. The final `.tar` and `.tar.sha256` are also mode `0600`.
+The backup directory is root-owned with mode `0700`. The final `.tar` and
+`.tar.sha256` have mode `0600`. The TAR retains the machine repository's
+POSIX permission bits and the original file bytes, including package signatures
+and any index. On restore, ownership uses the target `wapt:www-data` accounts
+and permissions are restored from the TAR. Both live directories are switched
+while WAPT services are stopped. The previous directories are retained in the
+protected recovery area and referenced by the target safety backup.
 
 Before transferring or using a DR archive, verify its external checksum.
 The command below assumes the archive and checksum file have been copied to

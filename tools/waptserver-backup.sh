@@ -1,13 +1,14 @@
 #!/bin/bash
 set -u
 
-SCRIPT_VERSION="1.1"
+SCRIPT_VERSION="1.2"
 BACKUP_FORMAT_VERSION="1"
 SUPPORTED_DEBIAN_MAJORS="10 11 12"
 
 WAPT_CONFIG="/opt/wapt/conf/waptserver.ini"
 NGINX_CONFIG="/etc/nginx/sites-available/wapt.conf"
 WAPT_REPOSITORY="/var/www/wapt"
+HOST_REPOSITORY="${WAPT_REPOSITORY}-host"
 BACKUP_ROOT="/var/www/padit-backups"
 
 ok()    { echo "[ OK ] $*"; }
@@ -87,15 +88,16 @@ detect_package_prefix() {
 }
 
 generate_repository_manifest() {
-    local output="$1"
-    ( cd "$WAPT_REPOSITORY" && find . -type f -print0 | sort -z | xargs -0 sha256sum ) > "$output"
+    local output="$1" repository="${2:-$WAPT_REPOSITORY}"
+    ( set -o pipefail; cd "$repository" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum ) > "$output"
 }
 
 normalize_bundle_security() {
     local d="$1"
-    chown -R root:root "$d"
-    find "$d" -type d -exec chmod 0700 {} +
-    find "$d" -type f -exec chmod 0600 {} +
+    # The bundle root and final archive protect the machine payload; keep its original modes.
+    find "$d" -path "$d/repository/wapt-host" -prune -o -exec chown root:root {} + || return 1
+    find "$d" -path "$d/repository/wapt-host" -prune -o -type d -exec chmod 0700 {} + || return 1
+    find "$d" -path "$d/repository/wapt-host" -prune -o -type f -exec chmod 0600 {} +
 }
 
 copy_repository_into_bundle() {
@@ -122,7 +124,7 @@ create_final_archive() {
     parent="$(dirname "$final_dir")"
     base="$(basename "$final_dir")"
 
-    tar -C "$parent" -cf "$archive_path" "$base" || die "Final tar creation failed"
+    tar --hard-dereference -C "$parent" -cf "$archive_path" "$base" || die "Final tar creation failed"
     [ -s "$archive_path" ] || die "Final tar archive is empty"
     tar -tf "$archive_path" >/dev/null || die "Final tar archive validation failed"
 
@@ -165,7 +167,7 @@ precheck() {
     [ -f "$NGINX_CONFIG" ] && ok "nginx WAPT configuration found: $NGINX_CONFIG" \
         || block "nginx WAPT configuration missing: $NGINX_CONFIG"
 
-    for cmd in pg_dump pg_restore psql sha256sum tar openssl dpkg-query runuser stat df hostname find du sed grep awk mktemp cp date sort xargs tr wc; do
+    for cmd in pg_dump pg_restore psql sha256sum tar openssl dpkg-query runuser stat df hostname find du sed grep awk mktemp cp date sort xargs tr wc cmp; do
         command -v "$cmd" >/dev/null 2>&1 && ok "Tool available: $cmd" || block "Required tool missing: $cmd"
     done
 
@@ -251,20 +253,32 @@ backup_bundle() {
     precheck || die "Backup aborted because precheck failed"
 
     local timestamp hostname_short bundle_name work_parent bundle_dir final_dir server_uuid
+    local report available_bytes required_bytes repository_bytes=0 host_bytes host_entries host_manifest
+    [ -d "$HOST_REPOSITORY" ] && [ ! -L "$HOST_REPOSITORY" ] || die "Missing or unsafe machine repository: $HOST_REPOSITORY"
+    host_entries="$(find "$HOST_REPOSITORY" \( ! -type d ! -type f -o -perm /7000 \) -print -quit)" || die "Unable to inventory machine repository"
+    [ -z "$host_entries" ] || die "Unsupported entry in machine repository: $host_entries"
+    host_bytes="$(du -sb -- "$HOST_REPOSITORY")" || die "Unable to size machine repository"
+    host_bytes="${host_bytes%%[[:space:]]*}"
+    [[ "$host_bytes" =~ ^[0-9]+$ && "$REPO_SIZE_BYTES" =~ ^[0-9]+$ ]] || die "Invalid repository size"
+    umask 077
+    if [ ! -e "$BACKUP_ROOT" ]; then
+        mkdir -m 0700 -- "$BACKUP_ROOT" || die "Unable to create $BACKUP_ROOT"
+    fi
+    [ -d "$BACKUP_ROOT" ] && [ ! -L "$BACKUP_ROOT" ] &&
+        [ "$(stat -c '%u:%a' -- "$BACKUP_ROOT")" = "0:700" ] || die "Unsafe backup directory: $BACKUP_ROOT"
     timestamp="$(date -u +%Y%m%d-%H%M%S)"
     hostname_short="$(hostname -s)"
     bundle_name="wapt-dr-${hostname_short}-${timestamp}"
-    if [ "$include_repository" = "yes" ]; then
-        # One repository staging copy + final tar + 2 GiB safety margin.
-        local available_bytes required_bytes safety_bytes
-        available_bytes="$(df -PB1 "$BACKUP_ROOT" | awk 'NR==2 {print $4}')"
-        safety_bytes=$((2 * 1024 * 1024 * 1024))
-        required_bytes=$((2 * REPO_SIZE_BYTES + safety_bytes))
-        echo "Backup filesystem free bytes : $available_bytes"
-        echo "Required free bytes           : $required_bytes"
-        [ "$available_bytes" -ge "$required_bytes" ] || die "Insufficient free space on backup filesystem before repository backup"
-        ok "Sufficient free space on backup filesystem"
-    fi
+    [ "$include_repository" != "yes" ] || repository_bytes="$REPO_SIZE_BYTES"
+    # One staging copy and one final TAR for each included depot.
+    report="$(LC_ALL=C df -PB1 -- "$BACKUP_ROOT")" || die "Unable to measure free space on $BACKUP_ROOT (df failed)"
+    available_bytes="$(awk 'NR==2 {print $4}' <<< "$report")"
+    [[ "$available_bytes" =~ ^[0-9]+$ ]] || die "Invalid free-space report from df for $BACKUP_ROOT"
+    required_bytes=$((2 * (repository_bytes + host_bytes) + 2 * 1024 * 1024 * 1024))
+    echo "Backup filesystem free bytes : $available_bytes"
+    echo "Required free bytes           : $required_bytes"
+    [ "$available_bytes" -ge "$required_bytes" ] || die "Insufficient free space on backup filesystem before repository backup"
+    ok "Sufficient free space on backup filesystem"
 
     work_parent="$(mktemp -d "${BACKUP_ROOT}/.wapt-dr-work.XXXXXXXX")" || die "Unable to create temporary work directory in $BACKUP_ROOT"
     bundle_dir="${work_parent}/${bundle_name}"
@@ -357,6 +371,14 @@ backup_bundle() {
         fi
     } > "$bundle_dir/metadata/repository.txt"
 
+    host_manifest="$bundle_dir/metadata/host-repository-manifest.sha256"
+    generate_repository_manifest "$host_manifest" "$HOST_REPOSITORY" || die "Machine repository SHA256 manifest generation failed"
+    mkdir -p "$bundle_dir/repository" || die "Unable to create repository staging"
+    cp -a -- "$HOST_REPOSITORY" "$bundle_dir/repository/wapt-host" || die "Machine repository copy failed"
+    generate_repository_manifest "$work_parent/host-copy.sha256" "$bundle_dir/repository/wapt-host" &&
+        cmp -s "$host_manifest" "$work_parent/host-copy.sha256" || die "Machine repository copy SHA256 mismatch"
+    ok "Machine repository copied and SHA256-validated"
+
     server_uuid="$(read_ini_value server_uuid "$WAPT_CONFIG")"
     cat > "$bundle_dir/manifest.ini" <<EOF
 [backup]
@@ -387,6 +409,11 @@ manifest_generated = yes
 manifest_file = metadata/repository-manifest.sha256
 manifest_sha256 = ${REPO_MANIFEST_SHA256}
 
+[host_repository]
+included = yes
+files = $(wc -l < "$host_manifest")
+manifest_sha256 = $(sha256sum "$host_manifest" | awk '{print $1}')
+
 [site]
 package_prefix = ${PACKAGE_PREFIX}
 package_prefix_status = ${PACKAGE_PREFIX_STATUS}
@@ -405,18 +432,17 @@ preserve_target_signing_root_ca = yes
 regenerate_waptagent_after_restore = yes
 EOF
 
-    normalize_bundle_security "$bundle_dir"
-    ok "Bundle permissions normalized: root:root, directories 0700, files 0600"
+    normalize_bundle_security "$bundle_dir" || die "Unable to secure bundle"
+    ok "Bundle access restricted; machine repository modes preserved"
 
     (
         cd "$bundle_dir" || exit 1
-        find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+        find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
         chmod 0600 SHA256SUMS
         sha256sum -c SHA256SUMS >/dev/null
     ) || die "Bundle SHA256 validation failed"
     ok "Bundle SHA256SUMS created and validated"
 
-    mkdir -p "$BACKUP_ROOT" || die "Unable to create $BACKUP_ROOT"
     final_dir="${BACKUP_ROOT}/${bundle_name}"
     [ ! -e "$final_dir" ] || die "Final backup path already exists: $final_dir"
     mv "$bundle_dir" "$final_dir"
@@ -436,12 +462,13 @@ EOF
     ok "BACKUP PASSED"
     echo "Final archive       : $FINAL_ARCHIVE"
     echo "Archive SHA256      : $FINAL_ARCHIVE_SHA256"
-    echo "Repository included : $(printf '%s' "$REPOSITORY_INCLUDED" | tr '[:lower:]' '[:upper:]')"
+    echo "Main repository included : $(printf '%s' "$REPOSITORY_INCLUDED" | tr '[:lower:]' '[:upper:]')"
+    echo "Machine repository included : YES"
 
     if [ "$REPOSITORY_INCLUDED" = "no" ]; then
         echo
         echo "IMPORTANT:"
-        echo "  Repository content is not inside the archive."
+        echo "  The main repository content is not inside the archive."
         echo "  Its per-file SHA256 manifest is included for separate repository validation."
     fi
 }
