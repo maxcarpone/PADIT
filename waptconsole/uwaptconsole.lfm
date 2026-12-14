@@ -3278,7 +3278,7 @@ object VisWaptGUI: TVisWaptGUI
             end          
             item
               MaxWidth = 400
-              Options = [coAllowClick, coDraggable, coEnabled, coParentBidiMode, coParentColor, coResizable, coShowDropMark, coAllowFocus]
+              Options = [coAllowClick, coDraggable, coEnabled, coParentBidiMode, coParentColor, coResizable, coShowDropMark, coVisible, coAllowFocus]
               Position = 14
               Tag = 14
               Text = 'MAC address'
@@ -3397,6 +3397,7 @@ object VisWaptGUI: TVisWaptGUI
               PropertyName = 'repositories'
             end
             item
+              Options = [coAllowClick, coDraggable, coEnabled, coParentBidiMode, coParentColor, coResizable, coShowDropMark, coVisible, coFixed, coAllowFocus]
               Position = 3
               Text = 'Transition'
               Width = 90

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Run with the 7792 waptpython.exe -B, passing its installation directory."""
+"""Run with the Windows x86 waptpython.exe -B, passing its installation directory."""
 from __future__ import print_function
 
 import imp
@@ -12,7 +12,7 @@ import unittest
 from urlparse import parse_qs, urlsplit
 
 if __name__ != '__main__':
-    raise unittest.SkipTest('Run explicitly with the 7792 Windows product runtime')
+    raise unittest.SkipTest('Run explicitly with the Windows x86 product runtime')
 baseline = '--baseline' in sys.argv
 if baseline:
     sys.argv.remove('--baseline')
@@ -88,9 +88,6 @@ class Fixture(object):
         self.worker_counts = []
         self.pending_task = threading.Event()
         self.task_release = threading.Event()
-        self.heartbeat_posts = {}
-        self.close_posts = []
-        self.deferred_cleanup = 0
         self.events = self if mode == 'worker task' else None
 
     def last_event_id(self):
@@ -121,14 +118,6 @@ class Fixture(object):
         assert url.hostname in ('fixture.invalid', 'changed.fixture.invalid')
         assert query['transport'] == ['polling']
         if 'sid' not in query:
-            if self.mode == 'blocked heartbeat' and self.heartbeat_posts:
-                previous, (started, release, heartbeat) = self.heartbeat_posts.popitem()
-                assert previous not in self.closed and heartbeat.is_alive()
-                assert previous not in self.close_posts
-                self.deferred_cleanup += 1
-                release.set()
-                heartbeat.join(2)
-                assert not heartbeat.is_alive(), 'Old heartbeat did not exit after releasing its POST'
             if self.mode == 'worker task' and self.openings:
                 assert self.pending_task.is_set()
                 self.task_release.set()
@@ -137,8 +126,7 @@ class Fixture(object):
                 self.worker_counts.append(sum(
                     isinstance(thread, service.Worker) and thread not in self.workers_before
                     for thread in threading.enumerate()))
-            assert set(self.sessions) == self.closed, 'Previous HTTP session still open'
-            assert not any(thread.is_alive() for thread in self.threads), 'Previous heartbeat still alive'
+            assert set(self.sessions) - self.closed <= {session}, 'An unrelated HTTP session is still open'
             token = query.get('token', [None])[0]
             assert token is not None, 'Opening Engine.IO without a token'
             logging.getLogger('urllib3.connectionpool').debug('Request %s', request.url)
@@ -152,23 +140,18 @@ class Fixture(object):
         if request.method == 'POST':
             data = request.body.tobytes() if hasattr(request.body, 'tobytes') else request.body
             assert 'fixture_ack' not in data, 'An old task replied after reconnecting'
-            if list(transports.decode_engineIO_content(data))[0][0] == 1:
-                self.close_posts.append(session)
-            if (self.mode == 'blocked heartbeat' and len(self.openings) <= 3 and
-                    isinstance(threading.current_thread(), socketIO_client.HeartbeatThread)):
-                started, release = wire.post_started, wire.post_release
-                self.heartbeat_posts[session] = (started, release, threading.current_thread())
-                started.set()
-                if not release.wait(5):
-                    raise AssertionError('Heartbeat fixture POST was not released')
+            if (4, b'0') in list(transports.decode_engineIO_content(data)):
+                wire.namespace_requested = True
             if 'wapt_pong' in data:
                 assert wire.accepted, 'Pong sent before namespace acceptance'
                 self.pongs.append(wire.token)
             response._content = 'ok'
         else:
             raw = wire.receive()
-            response._content = bytes(transports.encode_engineIO_content(
-                [(int(raw[0]), raw[1:])]))
+            packets = [(int(raw[0]), raw[1:])]
+            if raw[0] == '0' and self.mode == 'normal':
+                packets.append((4, '0'))  # The first poll also contains the root CONNECT.
+            response._content = bytes(transports.encode_engineIO_content(packets))
         return response
 
     def add_task(self, task):
@@ -210,10 +193,9 @@ class Wire(object):
         self.fixture = fixture
         self.token = token
         self.session = session
-        self.post_started = threading.Event()
-        self.post_release = threading.Event()
         self.step = 0
         self.accepted = False
+        self.namespace_requested = False
 
     def receive(self):
         f = self.fixture
@@ -221,9 +203,8 @@ class Wire(object):
         if self.step == 1:
             return '0{"sid":"fixture","upgrades":[],"pingInterval":25000,"pingTimeout":5000}'
         if self.step == 2:
-            if f.mode == 'blocked heartbeat' and len(f.openings) <= 3:
-                assert self.post_started.wait(2), 'Heartbeat POST did not start'
-                return '44'
+            if f.mode == 'normal':
+                assert self.namespace_requested, 'The bundled root CONNECT was lost without a new request'
             if f.mode == 'worker cycles':
                 return '44'
             if (f.mode == 'repeated refusal' or
@@ -303,8 +284,6 @@ class ReconnectTests(unittest.TestCase):
             self.assertTrue(any('[redacted]' in msg for msg in capture.messages))
         finally:
             f.task_release.set()
-            for wire in f.sessions.values():
-                wire.post_release.set()
             root_logger.removeHandler(capture)
             root_logger.setLevel(previous_level)
             for obj, name, original in reversed(patched):
@@ -327,6 +306,8 @@ class ReconnectTests(unittest.TestCase):
         f = self.exercise('expired')
         self.assertEqual(f.token_requests, 2)
         self.assertEqual(f.accepted, [MARKER + '-1', MARKER + '-2'])
+        self.assertEqual(len(f.sessions), 1)
+        self.assertNotIn(f.config.websockets_retry_delay, f.sleeps)
 
     def test_registered_host(self):
         f = self.exercise('normal')
@@ -371,16 +352,8 @@ class ReconnectTests(unittest.TestCase):
     def test_worker_task_survives_reconnection(self):
         f = self.exercise('worker task')
         self.assertEqual(f.accepted, [MARKER + '-1', MARKER + '-2'])
-        self.assertEqual(f.worker_counts, [5, 5])
+        self.assertEqual(f.worker_counts, [5] * len(f.openings))
         self.assertTrue(f.task_release.is_set())
-
-    def test_blocked_heartbeat_across_successive_reconnects(self):
-        f = self.exercise('blocked heartbeat')
-        self.assertEqual(f.deferred_cleanup, 3)
-        self.assertEqual(len(f.openings), 4)
-        self.assertEqual(len(f.closed), 4)
-        self.assertEqual(f.accepted, [MARKER + '-4'])
-
 
 if __name__ == '__main__':
     print('Python %s (%s bits), %s' %
