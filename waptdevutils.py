@@ -104,7 +104,7 @@ _AGENT_INVENTORY = 'agent-inventory.json'
 _INVENTORY_MARKER = 'PI1-'
 _UPGRADE_INSTALLER_CONTRACT = 'PADIT upgrade retains the historical service and configuration'
 _INVENTORY_LIMIT = 4 * 1024 * 1024
-_INVENTORY_CODE_SHA256 = 'c29332fa75ca52f0e64fd7d68aa1fb091110ea2090a5b35cb95d2c5512d06a29'
+_INVENTORY_CODE_SHA256 = '8958efcf629e7925c3991667a8a9cf04851fb0ab14f858495b03f3d144d39aa3'
 
 _INVENTORY_DYNAMIC_EFFECTS = [
     r'Inno transition trust: install {app}\padit-transition-https.cabundle',
@@ -114,6 +114,18 @@ _INVENTORY_DYNAMIC_EFFECTS = [
     'Inno stops WAPT processes on both upgrade paths',
     _UPGRADE_INSTALLER_CONTRACT,
 ]
+
+
+_PRIVATE_VC9_FILES = frozenset(('vcredist_x86.exe', 'mfc90.dll', 'mfc90u.dll',
+                                 'mfcm90.dll', 'mfcm90u.dll', 'microsoft.vc90.mfc.manifest'))
+
+
+def _check_vc9_payload(effects):
+    # Also reject an older agent when publishing or preparing a transition.
+    for effect in effects:
+        for path in effect.get('files', []):
+            if os.path.basename(path).lower() in _PRIVATE_VC9_FILES:
+                raise ValueError('Agent contains a private VC9 component: %s' % path)
 
 
 def _inventory_json(data):
@@ -284,7 +296,7 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
         if not sep or key.lower() in setup:
             raise ValueError('Unsupported Inno setup directive')
         setup[key.lower()] = value.strip()
-    expected = dict(appid='WAPT', closeapplications='Yes', restartapplications='No',
+    expected = dict(appid='WAPT', setuplogging='yes', closeapplications='Yes', restartapplications='No',
                     restartifneededbyrun='False', changesenvironment='True',
                     outputbasefilename='waptagent', privilegesrequired='admin')
     metadata = set('appname appversion uninstalldisplayname versioninfoversion versioninfotextversion appcopyright defaultgroupname apppublisher outputdir solidcompression apppublisherurl appsupporturl minversion licensefile setupiconfile appvername defaultdirname disableprogramgrouppage'.split())
@@ -461,6 +473,7 @@ def _describe_agent_recipe(text, recipe_dir, frozen=None, lock_input=None):
             frozen.extend(replacements.get(index, [line]))
         if directory_entries:
             frozen.extend(['[Dirs]'] + directory_entries)
+    _check_vc9_payload(effects)
     return dict(schema_version=3, effects=effects, dynamic=list(_INVENTORY_DYNAMIC_EFFECTS))
 
 
@@ -554,7 +567,7 @@ def _finish_agent_inventory(agent):
         with open(pending, 'rb') as stream:
             inventory = json.load(stream)
         if properties.get('OriginalFilename') != _inventory_pe_reference(inventory):
-            raise ValueError('Compiled agent does not authenticate its inventory')
+            raise ValueError('Compiled agent does not match its inventory')
         envelope = dict(schema_version=1, agent_sha256=sha256_for_file(agent),
                         agent_version=properties['FileVersion'], inventory=inventory)
         raw = _inventory_json(envelope)
@@ -571,7 +584,7 @@ def _read_agent_inventory(agent, properties, digest):
     if not os.path.isfile(sidecar):
         sidecar = os.path.join(_agent_inventory_store(digest), 'waptagent.exe.inventory.json')
         if not os.path.isfile(sidecar):
-            raise ValueError('Signed agent inventory is required')
+            raise ValueError('Agent inventory is required')
     with open(sidecar, 'rb') as stream:
         raw = stream.read(_INVENTORY_LIMIT + 1)
     if not raw or len(raw) > _INVENTORY_LIMIT:
@@ -586,16 +599,17 @@ def _read_agent_inventory(agent, properties, digest):
             inventory['schema_version'] != 3 or not inventory.get('effects') or not inventory.get('dynamic')):
         raise ValueError('Incomplete agent inventory')
     if properties.get('OriginalFilename') != _inventory_pe_reference(inventory) or raw != _inventory_json(envelope):
-        raise ValueError('Agent inventory differs from the signed PE reference')
+        raise ValueError('Agent inventory differs from the PE reference')
+    _check_vc9_payload(inventory['effects'])
     return raw
 
 
 
 def validate_agent_inventory(agent):
-    """Require the publishable sidecar alongside its signed PE."""
+    """Require the publishable sidecar alongside its PE."""
     sidecar, _ = _inventory_paths(agent)
     if not os.path.isfile(sidecar):
-        raise ValueError('Signed agent inventory is required for publication')
+        raise ValueError('Agent inventory is required for publication')
     with _lock_transition_input(agent), _lock_transition_input(sidecar):
         _read_agent_inventory(agent, get_file_properties(agent), sha256_for_file(agent))
     return True
@@ -929,8 +943,76 @@ def duplicate_from_file(package_filename,new_prefix='test',target_directory=None
     return result
 
 
+def _check_upgrade_payload(sources, agent_proof=None):
+    """Check the exact installer selected by waptupgrade/setup.py, including fallback."""
+    with open(os.path.join(sources, 'waptagent.sha256'), 'rb') as stream:
+        first = stream.readline(257)
+    fields = first.split()
+    if len(first) > 256 or not fields or not re.match(r'\A[0-9a-f]{64}\Z', fields[0]):
+        raise ValueError('Invalid waptagent.sha256')
+    expected = fields[0]
+    agents = {}
+    for directory, _, filenames in os.walk(sources):
+        for name in filenames:
+            if name.lower() in _PRIVATE_VC9_FILES:
+                raise ValueError('Private VC9 file in upgrade sources: %s' % name)
+            if name.lower() == 'waptagent.exe':
+                path = os.path.join(directory, name)
+                agents[os.path.relpath(path, sources).replace('\\', '/').lower()] = path
+
+    # A deferred agent stays outside the package. Its local reference PE binds
+    # the inventory to the requested digest, independently of Authenticode.
+    deferred = 'waptagent.exe' not in agents
+    if deferred:
+        if not agent_proof or not os.path.isfile(agent_proof):
+            raise ValueError('Deferred upgrade requires a local reference agent and inventory')
+        agents['waptagent.exe'] = agent_proof
+    checked = {}
+    for member, agent in agents.items():
+        with _lock_transition_input(agent):
+            digest = sha256_for_file(agent)
+            if member == 'waptagent.exe' and digest != expected:
+                raise ValueError('waptagent.sha256 does not match the reference installer')
+            _read_agent_inventory(agent, get_file_properties(agent), digest)
+            checked[member] = digest
+    if deferred:
+        del checked['waptagent.exe']
+    return first, checked
+
+
+def _check_packaged_upgrade(path, first, checked):
+    """Check the actual archive before WAPT signing and publication."""
+    from zipfile import ZipFile
+    found = {}
+    lines = []
+    with ZipFile(path) as package:
+        for item in package.infolist():
+            name = item.filename.replace('\\', '/').lower()
+            leaf = name.rsplit('/', 1)[-1]
+            if leaf in _PRIVATE_VC9_FILES:
+                raise ValueError('Private VC9 file in upgrade package: %s' % name)
+            if name == 'waptagent.sha256':
+                with package.open(item) as stream:
+                    lines.append(stream.readline(257))
+            if leaf == 'waptagent.exe':
+                if name in found:
+                    raise ValueError('Duplicate packaged agent')
+                digest = hashlib.sha256()
+                with package.open(item) as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), ''):
+                        digest.update(block)
+                found[name] = digest.hexdigest()
+    if lines != [first] or found != checked:
+        raise ValueError('Packaged upgrade differs from the checked agent or SHA256')
+
+
 def build_waptupgrade_package(wapt,mainrepo,sources_directory=None, target_directory=None,
-        wapt_server_user=None,wapt_server_passwd=None,key_password=None,sign_digests=None,priority='critical'):
+        wapt_server_user=None,wapt_server_passwd=None,key_password=None,sign_digests=None,priority='critical',
+        agent_proof=None):
+    """Build a WAPT-signed package. For deferred download pass the local agent
+    as agent_proof. The inventory checks consistency, not publisher identity.
+    Signing the executable with Authenticode is optional for ordinary upgrades.
+    """
     if target_directory is None:
         target_directory = tempfile.gettempdir()
 
@@ -950,6 +1032,7 @@ def build_waptupgrade_package(wapt,mainrepo,sources_directory=None, target_direc
     waptget = get_file_properties('wapt-get.exe')
     if sources_directory is None:
         sources_directory = makepath(wapt.wapt_base_dir,'waptupgrade')
+    first, checked = _check_upgrade_payload(sources_directory, agent_proof)
     entry = PackageEntry(waptfile = sources_directory)
     patchs_dir = makepath(entry.sourcespath,'patchs')
     mkdirs(patchs_dir)
@@ -966,6 +1049,7 @@ def build_waptupgrade_package(wapt,mainrepo,sources_directory=None, target_direc
     entry.priority = priority
     entry.save_control_to_wapt()
     entry.build_package(target_directory=target_directory)
+    _check_packaged_upgrade(entry.localpath, first, checked)
     certs = wapt.personal_certificate()
     key = wapt.private_key(private_key_password=key_password)
     if not certs[0].is_code_signing:

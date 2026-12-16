@@ -175,7 +175,6 @@ Write-Host ""
 # Controlled inputs
 # ----------------------------------------------------------------------
 
-$Vc9Redist = Join-Path $BuildKit 'runtime\vc_redist\vcredist_x86.exe'
 $Tools = Join-Path $BuildKit 'runtime\tools'
 $Nssm = Join-Path $BuildKit 'runtime\nssm'
 
@@ -188,15 +187,8 @@ Assert-File $BuildPython
 Assert-File (Join-Path $Lazarus 'lazbuild.exe')
 Assert-File (Join-Path $Runtime 'waptpython.exe')
 
-Assert-File $Vc9Redist '8742BCBF24EF328A72D2A27B693CC7071E38D3BB4B9B44DEC42AA3D2C8D61D92'
-$Vc9Signature = Get-AuthenticodeSignature -LiteralPath $Vc9Redist
-if ($Vc9Signature.Status -ne 'Valid' -or
-    $Vc9Signature.SignerCertificate.Subject -notmatch '(?:^|, )CN=Microsoft Corporation(?:,|$)') {
-    throw 'The VC9 x86 redistributable must have a valid Microsoft signature.'
-}
-
 Assert-File (Join-Path $Tools 'dmidecode.exe') `
-    '7E14292571834665F0788C1BDE495421F704FAB74679127CBE35AF65714587F2'
+    '2DAB3CE4F121F041737E578F71E645EBF2671488311E6DECFB84DD068A13E0D5'
 
 Assert-File (Join-Path $Nssm 'win32\nssm.exe') `
     'BCE355F89B95D9F7C7441563D03A6CE6CD429DB865920F66561C0D90D1E0E285'
@@ -940,9 +932,24 @@ foreach ($file in 'msvcr90.dll', 'msvcp90.dll', 'msvcm90.dll', 'Microsoft.VC90.C
         Remove-Item -LiteralPath $privateVc9 -Force
     }
 }
-$Vc9Target = Join-Path $Output 'vc_redist'
-New-Item -ItemType Directory -Path $Vc9Target -Force | Out-Null
-Copy-Item -LiteralPath $Vc9Redist -Destination (Join-Path $Vc9Target 'vcredist_x86.exe') -Force
+
+# Only prune staging copies, including those left by a previous build.
+$PrivateMfc90 = @('mfc90.dll', 'mfc90u.dll', 'mfcm90.dll', 'mfcm90u.dll', 'Microsoft.VC90.MFC.manifest')
+$Vc9StagingFiles = @('vc_redist\vcredist_x86.exe') + @(
+    foreach ($Name in $PrivateMfc90) { "Lib\site-packages\pythonwin\$Name" }
+)
+foreach ($Relative in $Vc9StagingFiles) {
+    $Path = Join-Path $Output $Relative
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+    }
+}
+
+# Modify only staged copies. The autonomous runtime and original wheel stay intact.
+$PreparePythonWin = Join-Path $ProductSource 'tools\prepare_pythonwin.py'
+Assert-File $PreparePythonWin
+& (Join-Path $Runtime 'waptpython.exe') -E -B $PreparePythonWin (Join-Path $Output 'Lib\site-packages\pythonwin')
+if ($LASTEXITCODE -ne 0) { throw 'PyWin32 228 activation manifest verification failed' }
 
 Copy-Item (Join-Path $Tools 'dmidecode.exe') $Output
 
@@ -1049,6 +1056,7 @@ New-Item -ItemType Directory -Path $WaptSetupTarget -Force | Out-Null
 $InnoScripts = @(
     'common.iss',
     'services.iss',
+    'vc90-check.manifest',
     'wapt.iss',
     'waptagent.iss',
     'waptserversetup.iss',
@@ -1317,6 +1325,11 @@ $SetupExe = Join-Path $Output 'waptsetup\waptsetup.exe'
 
 Assert-File $IsccExe
 Assert-File $SetupIss
+# Refuse unexpected copies under other recursive Inno sources as well.
+$ForbiddenVc9 = $PrivateMfc90 + @('vcredist_x86.exe')
+Get-ChildItem -LiteralPath $Output -Recurse -File -Force -ErrorAction Stop |
+    Where-Object { $_.Name -in $ForbiddenVc9 } |
+    ForEach-Object { throw "Private VC9 component in product output: $($_.FullName)" }
 foreach ($template in $RequiredTransitionTemplates) {
     Assert-File (Join-Path $Output $template)
 }

@@ -42,7 +42,25 @@ class TransitionInnoTest(unittest.TestCase):
         agent = source('waptsetup/wapt.iss')
         common = source('waptsetup/common.iss')
         vc9 = agent.split('function PrepareVc9', 1)[1].split('function TransitionWaptStopped', 1)[0]
-        self.assertLess(vc9.index('if Vc9Available() then Exit'), vc9.index('vcredist_x86.exe'))
+        self.assertLess(vc9.index('if Vc9PrerequisitesAvailable() then Exit'), vc9.index('vcredist_x86.exe'))
+        self.assertNotIn("ExtractTemporaryFile('vcredist_x86.exe')", agent)
+        self.assertNotIn('vc_redist\\vcredist_x86.exe"; DestDir:', agent)
+        self.assertIn('SetupLogging=yes', agent)
+        self.assertIn('https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe', agent)
+        self.assertIn('8742BCBF24EF328A72D2A27B693CC7071E38D3BB4B9B44DEC42AA3D2C8D61D92', agent)
+        probe = agent.split('function Vc9PrerequisitesAvailable', 1)[1].split('const\n', 1)[0]
+        self.assertIn('CrtOk := Vc9Available()', probe)
+        self.assertIn('--check-mfc90', probe)
+        self.assertIn('Result := CrtOk and MfcOk', probe)
+        self.assertIn("ExtractTemporaryFile('vc90-check.manifest')", vc9)
+        fetch = vc9.index("DownloadTemporaryFile(Vc9Url, 'vcredist_x86.exe', Vc9Sha256, nil)")
+        launch = vc9.index("if not Exec(")
+        self.assertLess(vc9.index('if Vc9PrerequisitesAvailable() then Exit'), fetch)
+        self.assertIn('Size <> 4483040', vc9[fetch:launch])
+        self.assertIn('Exit;', vc9[fetch:launch].split('except', 1)[1])
+        self.assertIn('(Code = 3010) or (Code = 1641)', vc9[launch:])
+        self.assertIn('else if not Vc9PrerequisitesAvailable()', vc9[launch:])
+        self.assertNotIn('MsgBox', vc9)
         self.assertIn("'/q /norestart'", vc9)
         self.assertIn('NeedsRestart := True', vc9)
         prepare = common.split('function PrepareToInstall', 1)[1].split('function InstallCertCheck', 1)[0]
@@ -51,6 +69,20 @@ class TransitionInnoTest(unittest.TestCase):
         for filename in ('msvcr90.dll', 'msvcp90.dll', 'msvcm90.dll', 'Microsoft.VC90.CRT.manifest'):
             self.assertIn('Type: files; Name: "{app}\\%s"; Check: CleanAgentRuntime()' % filename, agent)
         self.assertIn('BeforeInstall: RequirePrivateVc9Removed', agent)
+
+    def test_private_mfc_exclusions_and_staging(self):
+        agent = source('waptsetup/wapt.iss')
+        build = source('tools/03-build-windows-product.ps1')
+        self.assertNotIn('$Vc9Redist', build)
+        self.assertNotIn(r'runtime\vc_redist', build)
+        self.assertLess(build.index('$ForbiddenVc9 ='), build.index("& $IsccExe '--define=waptcommunity'"))
+        excludes = next(line for line in agent.splitlines() if line.startswith('#define PrivateVc9Excludes ",'))
+        self.assertIn('pydoc_data{#PrivateVc9Excludes}', agent)
+        for name in ('vcredist_x86.exe', 'mfc90.dll', 'mfc90u.dll', 'mfcm90.dll',
+                     'mfcm90u.dll', 'Microsoft.VC90.MFC.manifest'):
+            self.assertIn(name, excludes)
+            self.assertIn(name, build)
+            self.assertNotIn(name, agent.split('[InstallDelete]', 1)[1].split('[UninstallRun]', 1)[0])
 
     def test_prerequisite_restart_preserves_installation_phase(self):
         engine = source('wapttransition/transitionstate.pas')

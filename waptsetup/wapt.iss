@@ -7,6 +7,7 @@
 #if (edition == "waptsetup" || edition == "waptagent") && !Defined(waptenterprise)
 #ifndef FastDebug
 #define paditvc9
+#define PrivateVc9Excludes ",vcredist_x86.exe,mfc90.dll,mfc90u.dll,mfcm90.dll,mfcm90u.dll,Microsoft.VC90.MFC.manifest"
 #endif
 #else
 #define msvcrt90
@@ -34,7 +35,10 @@ Source: "{#wapt_base_dir}pywintypes27.dll"; DestDir: "{app}"; Flags: ignoreversi
 Source: "{#wapt_base_dir}Scripts\*"; DestDir: "{app}\Scripts"; Flags: createallsubdirs recursesubdirs skipifsourcedoesntexist;
 
 ; additional python modules
-Source: "{#wapt_base_dir}lib\*"; DestDir: "{app}\lib"; Flags: createallsubdirs recursesubdirs ; Excludes: "*.dist-info,*.pyc,*.pyo,test,*.~*,bson,*.chm,testsuite,Demos,tests,examples,HTML,scintilla,idle,idlelib,pylint,isort,mccabe*,*.whl,pydoc_data"
+#ifndef PrivateVc9Excludes
+#define PrivateVc9Excludes ""
+#endif
+Source: "{#wapt_base_dir}lib\*"; DestDir: "{app}\lib"; Flags: createallsubdirs recursesubdirs ; Excludes: "*.dist-info,*.pyc,*.pyo,test,*.~*,bson,*.chm,testsuite,Demos,tests,examples,HTML,scintilla,idle,idlelib,pylint,isort,mccabe*,*.whl,pydoc_data{#PrivateVc9Excludes}"
 
 
 
@@ -130,11 +134,7 @@ Source: "{#wapt_base_dir}languages\*"; DestDir: "{app}\languages\"; Flags: creat
 ; local package cache
 Source: "{#wapt_base_dir}cache\icons\unknown.png"; DestDir: "{app}\cache\icons"; Check: ClassicInstall()
 
-; for python : Visual C++ 2008 redistributable
-#ifdef paditvc9
-; Keep the original Microsoft EXE available to customize an agent on this console.
-Source: "{#wapt_base_dir}vc_redist\vcredist_x86.exe"; DestDir: "{app}\vc_redist"; Flags: ignoreversion
-#else
+#ifndef paditvc9
 #ifdef vcredist
 Source: "{#wapt_base_dir}vc_redist\*"; DestDir: "{app}\vc_redist";
 #endif
@@ -166,6 +166,9 @@ Name: "{app}\licences"
 #endif
 
 [Setup]
+#ifdef paditvc9
+SetupLogging=yes
+#endif
 AppName={#AppName}
 #ifdef AppId
 AppId={#AppId}
@@ -280,6 +283,14 @@ Filename: "sc"; Parameters: "delete waptservice"; Flags: runhidden; StatusMsg: "
 Filename: "taskkill"; Parameters: "/t /im ""waptpython.exe"" /f"; Flags: runhidden; StatusMsg: "Arrêt de waptpython"; RunOnceId: "PADIT_StopPython"
 
 [CustomMessages]
+#ifdef paditvc9
+en.Vc9Notice=If required, PADIT will download and install Microsoft Visual C++ 2008 SP1 x86 (CRT/MFC, KB2538243) from Microsoft. By continuing, you confirm that you are authorized to accept the Microsoft license terms for this installation. To review them first, cancel and run the Microsoft installer manually.
+fr.Vc9Notice=Si nécessaire, PADIT téléchargera et installera Microsoft Visual C++ 2008 SP1 x86 (CRT/MFC, KB2538243) depuis Microsoft. En continuant, vous confirmez être habilité à accepter les conditions de licence Microsoft pour cette installation. Pour les consulter au préalable, annulez et lancez manuellement l’installeur Microsoft.
+de.Vc9Notice=Bei Bedarf lädt PADIT Microsoft Visual C++ 2008 SP1 x86 (CRT/MFC, KB2538243) von Microsoft herunter und installiert es. Wenn Sie fortfahren, bestätigen Sie, dass Sie die Microsoft-Lizenzbedingungen für diese Installation akzeptieren dürfen. Um sie zuerst zu lesen, brechen Sie ab und starten Sie das Microsoft-Setup manuell.
+en.Vc9Manual=Install Microsoft Visual C++ 2008 SP1 x86 (CRT/MFC, KB2538243) from Microsoft before restarting PADIT Setup.
+fr.Vc9Manual=Installez Microsoft Visual C++ 2008 SP1 x86 (CRT/MFC, KB2538243) depuis Microsoft avant de relancer l’installation de PADIT.
+de.Vc9Manual=Installieren Sie Microsoft Visual C++ 2008 SP1 x86 (CRT/MFC, KB2538243) von Microsoft und starten Sie danach das PADIT-Setup erneut.
+#endif
 ;French translations here
 fr.InstallWAPTservice=Installer le service PADIT
 fr.InstallingWAPTservice=Installation du service PADIT...
@@ -486,15 +497,49 @@ begin
     ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
+function Vc9PrerequisitesAvailable(): Boolean;
+var
+  Code: Integer;
+  CrtOk, MfcOk: Boolean;
+begin
+  CrtOk := Vc9Available();
+  MfcOk := Exec(ExpandConstant('{tmp}\wapttransition.exe'),
+    '--check-mfc90 "' + ExpandConstant('{tmp}\vc90-check.manifest') + '"',
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if not CrtOk then Log('VC9 x86 CRT check failed.');
+  if not MfcOk then Log('VC9 x86 MFC check failed (exit/error ' + IntToStr(Code) + ').');
+  Result := CrtOk and MfcOk;
+end;
+
+const
+  Vc9Page = 'https://www.microsoft.com/en-us/download/details.aspx?id=26368';
+  Vc9Url = 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe';
+  Vc9Sha256 = '8742BCBF24EF328A72D2A27B693CC7071E38D3BB4B9B44DEC42AA3D2C8D61D92';
+
 function PrepareVc9(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
+  Size: Int64;
 begin
   Result := '';
   ExtractTemporaryFile('wapttransition.exe');
   ExtractTemporaryFile('waptconsole.exe.manifest');
-  if Vc9Available() then Exit;
-  ExtractTemporaryFile('vcredist_x86.exe');
+  ExtractTemporaryFile('vc90-check.manifest');
+  if Vc9PrerequisitesAvailable() then Exit;
+  Log('VC9 x86 unavailable. Downloading KB2538243 from Microsoft.');
+  try
+    // Inno also verifies the pinned hash when reusing a file on Retry.
+    DownloadTemporaryFile(Vc9Url, 'vcredist_x86.exe', Vc9Sha256, nil);
+    if not FileSize64(ExpandConstant('{tmp}\vcredist_x86.exe'), Size) or
+       (Size <> 4483040) then
+      RaiseException('Unexpected file size for KB2538243.');
+  except
+    Result := 'VC9 x86 download or verification failed: ' + GetExceptionMessage + #13#10 +
+      CustomMessage('Vc9Manual') + #13#10 + Vc9Page;
+    Log(Result);
+    Exit;
+  end;
+  Log('KB2538243 SHA-256 verified. Installing Microsoft VC9 x86.');
   if not Exec(ExpandConstant('{tmp}\vcredist_x86.exe'), '/q /norestart',
       ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
     Result := 'Cannot start the Microsoft VC9 x86 redistributable: ' + IntToStr(Code)
@@ -505,8 +550,14 @@ begin
   end
   else if Code <> 0 then
     Result := 'Microsoft VC9 x86 redistributable failed (exit ' + IntToStr(Code) + ').'
-  else if not Vc9Available() then
-    Result := 'Microsoft VC9 x86 could not be resolved from WinSxS after installation.';
+  else if not Vc9PrerequisitesAvailable() then
+    Result := 'Microsoft VC9 x86 CRT or MFC could not be resolved from WinSxS after installation.';
+  if Result <> '' then
+  begin
+    if not NeedsRestart then
+      Result := Result + #13#10 + CustomMessage('Vc9Manual') + #13#10 + Vc9Page;
+    Log(Result);
+  end;
 end;
 #endif
 

@@ -17,7 +17,75 @@ function FindDllBinding(Flags: DWORD; Extension: Pointer; Section: ULONG;
   Name: PWideChar; Data: PActCtxSectionKeyedData): BOOL; stdcall;
   external 'kernel32.dll' name 'FindActCtxSectionStringW';
 
-procedure CheckVc9(const Manifest: UnicodeString);
+function IsVc9HexSuffix(const Value, Prefix: UnicodeString): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if (Length(Value) <> Length(Prefix) + 16) or (Pos(Prefix, Value) <> 1) then Exit;
+  for I := Length(Prefix) + 1 to Length(Value) do
+    if not (Value[I] in ['0'..'9', 'a'..'f']) then Exit;
+  Result := True;
+end;
+
+function Vc9Version(const Identity, Kind: UnicodeString): UnicodeString;
+var
+  Prefix: UnicodeString;
+  I, Digits, Parts: Integer;
+begin
+  Prefix := 'Microsoft.VC90.' + Kind + ',processorArchitecture="x86",' +
+    'publicKeyToken="1fc8b3b9a1e18e3b",type="win32",version="';
+  if (Pos(Prefix, Identity) <> 1) or (Identity[Length(Identity)] <> '"') then
+    raise Exception.Create('Unexpected VC9 assembly identity');
+  Result := Copy(Identity, Length(Prefix) + 1, Length(Identity) - Length(Prefix) - 1);
+  if Pos('9.0.', Result) <> 1 then raise Exception.Create('Unexpected VC9 version');
+  Digits := 0;
+  Parts := 0;
+  for I := 5 to Length(Result) do
+    if (Result[I] = '.') and (Digits > 0) then
+    begin
+      Inc(Parts);
+      Digits := 0;
+    end
+    else if (Result[I] in ['0'..'9']) and (Digits < 5) then Inc(Digits)
+    else raise Exception.Create('Malformed VC9 version');
+  if (Parts <> 1) or (Digits = 0) then raise Exception.Create('Malformed VC9 version');
+end;
+
+function ValidVc9Paths(const Kind, Version, Directory, Manifest: UnicodeString): Boolean;
+var
+  Prefix, Classic, Fusion, Tail: UnicodeString;
+begin
+  // Only accept the two system store layouts returned by QueryActCtxW.
+  Prefix := 'x86_microsoft.vc90.' + LowerCase(Kind) + '_1fc8b3b9a1e18e3b_';
+  Classic := Prefix + Version + '_none_';
+  if IsVc9HexSuffix(Directory, Classic) then
+    Exit(Manifest = 'manifests\' + Directory + '.manifest');
+  Fusion := 'fusion\' + Prefix + 'none_';
+  Tail := '\9.0\' + Version;
+  Result := IsVc9HexSuffix(Copy(Directory, 1, Length(Fusion) + 16), Fusion) and
+    (Copy(Directory, Length(Fusion) + 17, MaxInt) = Tail) and
+    (Copy(Manifest, Length(Manifest) - 8, 9) = '.manifest') and
+    IsVc9HexSuffix(Copy(Manifest, 1, Length(Manifest) - 9), Directory + '\' + Classic);
+end;
+
+procedure CheckStoreFile(const Root, Relative: UnicodeString);
+var
+  I: Integer;
+  Attributes: DWORD;
+begin
+  for I := 1 to Length(Relative) do
+    if (Relative[I] = '\') or (I = Length(Relative)) then
+    begin
+      Attributes := GetFileAttributesW(PWideChar(Root + Copy(Relative, 1, I - Ord(I < Length(Relative)))));
+      if (Attributes = INVALID_FILE_ATTRIBUTES) or
+        ((Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0) or
+        (((Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) <> (I < Length(Relative))) then
+        raise Exception.Create('Invalid VC9 system store path');
+    end;
+end;
+
+procedure CheckVc9(const Manifest, Kind, DllName: UnicodeString);
 const
   AssemblyDetail = 3;
 var
@@ -30,7 +98,7 @@ var
   Cookie: ULONG_PTR;
   WindowsPath: array[0..MAX_PATH] of WideChar;
   LoadedPath: array[0..MaxExecutablePath - 1] of WideChar;
-  WinSxS, Directory, Runtime: UnicodeString;
+  WinSxS, Directory, Runtime, Version, StoreManifest: UnicodeString;
   PathLength: UINT;
 begin
   PathLength := GetWindowsDirectoryW(@WindowsPath[0], Length(WindowsPath));
@@ -47,7 +115,7 @@ begin
       FillChar(Binding, SizeOf(Binding), 0);
       Binding.cbSize := SizeOf(Binding);
       if not FindDllBinding(0, nil, ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION,
-        'msvcr90.dll', @Binding) then RaiseLastOSError;
+        PWideChar(DllName), @Binding) then RaiseLastOSError;
       Size := 0;
       if QueryActCtxW(0, Handle, @Binding.ulAssemblyRosterIndex, AssemblyDetail, nil, 0, @Size)
         or (GetLastError <> ERROR_INSUFFICIENT_BUFFER) or
@@ -57,13 +125,17 @@ begin
       if not QueryActCtxW(0, Handle, @Binding.ulAssemblyRosterIndex, AssemblyDetail,
         @Buffer[0], Size, @Size) then RaiseLastOSError;
       Details := PActivationContextAssemblyDetailedInformation(@Buffer[0]);
-      Directory := UnicodeString(Details^.lpAssemblyDirectoryName);
-      if (Pos('x86_microsoft.vc90.crt_', LowerCase(Directory)) <> 1) or
-        (ExtractFileName(Directory) <> Directory) or (Pos('/', Directory) <> 0) or
-        not UnicodeSameText(Copy(UnicodeString(Details^.lpAssemblyManifestPath), 1,
-          Length(WinSxS)), WinSxS) then
-        raise Exception.Create('VC9 x86 did not resolve to WinSxS');
-      Runtime := WinSxS + Directory + '\msvcr90.dll';
+      Version := Vc9Version(UnicodeString(Details^.lpAssemblyEncodedAssemblyIdentity), Kind);
+      Directory := LowerCase(UnicodeString(Details^.lpAssemblyDirectoryName));
+      StoreManifest := UnicodeString(Details^.lpAssemblyManifestPath);
+      if not UnicodeSameText(Copy(StoreManifest, 1, Length(WinSxS)), WinSxS) then
+        raise Exception.Create('VC9 manifest outside WinSxS');
+      StoreManifest := LowerCase(Copy(StoreManifest, Length(WinSxS) + 1, MaxInt));
+      if not ValidVc9Paths(Kind, Version, Directory, StoreManifest) then
+        raise Exception.Create('Unexpected VC9 WinSxS layout');
+      CheckStoreFile(WinSxS, StoreManifest);
+      CheckStoreFile(WinSxS, Directory + '\' + DllName);
+      Runtime := WinSxS + Directory + '\' + DllName;
       // Do not load a DLL from the executable directory or PATH as a fallback.
       LibraryHandle := LoadLibraryW(PWideChar(Runtime));
       if LibraryHandle = 0 then RaiseLastOSError;
@@ -201,7 +273,9 @@ begin
     else if (ParamCount = 1) and (ParamStr(1) = '--version') then
       WriteLn('wapttransition ', FileVersion)
     else if (ParamCount = 2) and (ParamStr(1) = '--check-vc9') then
-      CheckVc9(UnicodeString(ParamStr(2)))
+      CheckVc9(UnicodeString(ParamStr(2)), 'CRT', 'msvcr90.dll')
+    else if (ParamCount = 2) and (ParamStr(1) = '--check-mfc90') then
+      CheckVc9(UnicodeString(ParamStr(2)), 'MFC', 'mfc90.dll')
     else if (ParamCount = 5) and (ParamStr(1) = '--verify-isolated-installer') then
     begin
       CheckIsolatedInstallerFiles(UnicodeString(ParamStr(2)), UnicodeString(ParamStr(3)),

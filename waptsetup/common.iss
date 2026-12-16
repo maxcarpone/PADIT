@@ -45,6 +45,9 @@ Source: "{#wapt_base_dir}waptdevutils.py"; DestDir: "{app}";
 
 #if edition == "waptsetup" || edition == "waptagent"
 #ifndef waptenterprise
+#ifdef paditvc9
+Source: "{#wapt_base_dir}waptsetup\vc90-check.manifest"; DestDir: "{app}\waptsetup";
+#endif
 Source: "{#wapt_base_dir}wapttransition.exe"; DestDir: "{app}"; Flags: ignoreversion;
 #endif
 #endif
@@ -950,6 +953,11 @@ procedure CurPageChanged(CurPageID: Integer);
 
 begin
   case CurPageID of
+#ifdef paditvc9
+    wpReady:
+      if not WizardSilent and (Pos(Vc9Page, WizardForm.ReadyMemo.Text) = 0) then
+        WizardForm.ReadyMemo.Lines.Insert(0, CustomMessage('Vc9Notice') + #13#10 + Vc9Page + #13#10);
+#endif
     wpWelcome:
       begin
       end;

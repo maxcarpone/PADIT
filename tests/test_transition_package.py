@@ -94,6 +94,61 @@ class OfflineConsole(object):
                 'msg': '1 Packages uploaded, 0 errors'}
 
 
+class UpgradeInventoryTest(unittest.TestCase):
+    def test_embedded_and_deferred_agent(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        sources = os.path.join(root, 'upgrade')
+        os.mkdir(sources)
+        proof = os.path.join(root, 'reference.exe')
+        embedded = os.path.join(sources, 'waptagent.exe')
+        sha = os.path.join(sources, 'waptagent.sha256')
+        data = 'inert D3 fixture'
+        digest = hashlib.sha256(data).hexdigest()
+        inventory = dict(schema_version=3, effects=[dict(section='files', files=['{app}\\wapt-get.exe'])],
+                         dynamic=list(waptdevutils._INVENTORY_DYNAMIC_EFFECTS))
+
+        def write(path, content):
+            with open(path, 'wb') as stream:
+                stream.write(content)
+
+        def sidecar(agent):
+            write(agent + '.inventory.json', waptdevutils._inventory_json(dict(
+                schema_version=1, agent_version='1.8.3.7808', agent_sha256=digest, inventory=inventory)))
+
+        check = waptdevutils._check_upgrade_payload
+        write(sha, digest + '  waptagent.exe\n')
+        write(proof, data)
+        sidecar(proof)
+        self.assertRaises(ValueError, check, sources)
+        self.addCleanup(setattr, waptdevutils, 'get_file_properties', waptdevutils.get_file_properties)
+        self.addCleanup(setattr, waptdevutils, '_verify_transition_executable',
+                        waptdevutils._verify_transition_executable)
+        waptdevutils.get_file_properties = lambda path: dict(
+            FileVersion='1.8.3.7808', OriginalFilename=waptdevutils._inventory_pe_reference(inventory))
+        waptdevutils._verify_transition_executable = lambda path: self.fail('Unexpected Authenticode check')
+        check(sources, proof)
+        write(sha, '0' * 64)
+        self.assertRaises(ValueError, check, sources, proof)
+        write(embedded, data)
+        sidecar(embedded)
+        self.assertRaises(ValueError, check, sources, proof)
+        write(sha, digest)
+        first, checked = check(sources)
+        archive = os.path.join(root, 'upgrade.wapt')
+        for packed, declared in [(data, digest), ('changed', digest), (data, '0' * 64)]:
+            with zipfile.ZipFile(archive, 'w') as package:
+                package.writestr('waptagent.sha256', declared)
+                package.writestr('waptagent.exe', packed)
+            if packed == data and declared == digest:
+                waptdevutils._check_packaged_upgrade(archive, first, checked)
+            else:
+                self.assertRaises(ValueError, waptdevutils._check_packaged_upgrade, archive, first, checked)
+        inventory['effects'][0]['files'] = [r'{app}\lib\mfc90.dll']
+        sidecar(embedded)
+        self.assertRaises(ValueError, check, sources)
+
+
 class TransitionPackageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -749,7 +804,7 @@ class TransitionPackageTest(unittest.TestCase):
             self.build()
         altered = dict(self.inventory_envelope, inventory=dict(self.inventory, dynamic=['different']))
         self.write('fixture.exe.inventory.json', waptdevutils._inventory_json(altered))
-        with self.assertRaisesRegexp(ValueError, 'signed PE reference'):
+        with self.assertRaisesRegexp(ValueError, 'PE reference'):
             self.build()
         self.assertEqual(os.listdir(self.output), [])
 
@@ -764,7 +819,7 @@ class TransitionPackageTest(unittest.TestCase):
             waptdevutils.validate_agent_inventory(self.agent)
         self.write('fixture.exe.inventory.json', waptdevutils._inventory_json(self.inventory_envelope))
         properties['OriginalFilename'] = ''
-        with self.assertRaisesRegexp(ValueError, 'signed PE reference'):
+        with self.assertRaisesRegexp(ValueError, 'PE reference'):
             waptdevutils.validate_agent_inventory(self.agent)
         os.unlink(self.inventory_file)
         with self.assertRaisesRegexp(ValueError, 'required for publication'):
@@ -850,6 +905,7 @@ class TransitionPackageTest(unittest.TestCase):
 [Setup]
 AppId=WAPT
 CloseApplications=Yes
+SetupLogging=yes
 RestartApplications=No
 RestartIfNeededByRun=False
 ChangesEnvironment=True
@@ -882,6 +938,14 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
         original = waptdevutils._INVENTORY_CODE_SHA256
         try:
             waptdevutils._INVENTORY_CODE_SHA256 = waptdevutils._inventory_code_digest([])
+            with self.assertRaisesRegexp(ValueError, 'Unreviewed Inno setup directives'):
+                waptdevutils._describe_agent_recipe(recipe.replace('SetupLogging=yes', 'SetupLogging=no'),
+                                                   self.root)
+            for name in ('vcredist_x86.exe', 'mfc90.dll', 'mfc90u.dll', 'mfcm90.dll',
+                         'mfcm90u.dll', 'Microsoft.VC90.MFC.manifest'):
+                with self.assertRaisesRegexp(ValueError, 'private VC9 component'):
+                    waptdevutils._describe_agent_recipe(recipe.replace('bootstrap.dll', name.upper()),
+                                                       self.root)
             frozen = []
             result = waptdevutils._describe_agent_recipe(recipe, self.root, frozen)
             self.write('inputs/nested/late.dll', 'appears after expansion')
@@ -1017,7 +1081,8 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
         with open(os.path.join(sources, 'waptagent.exe.inventory.json'), 'wb') as stream:
             stream.write(raw)
         self.write('waptdeploy.exe', 'inert upgrade engine')
-        waptdevutils.get_file_properties = lambda path: {'FileVersion': '1.8.3.7759'}
+        self.write('transfer-upgrade/waptagent.sha256', digest)
+        waptdevutils.get_file_properties = lambda path: properties
         waptdevutils.build_waptupgrade_package(self.console, self.repo, sources_directory=sources,
             target_directory=self.output, key_password='key-password-test',
             wapt_server_user='fixture-admin', wapt_server_passwd='fixture-password')
@@ -1101,9 +1166,11 @@ Type: files; Name: "{app}\*.pyc"; Check: CleanAgentRuntime()
         sources = os.path.join(self.root, 'upgrade')
         shutil.copytree(os.path.join(root, 'waptupgrade'), sources)
         self.write('waptdeploy.exe', 'inert waptdeploy fixture')
-        waptdevutils.get_file_properties = lambda path: {'FileVersion': '1.8.3.7759'}
+        self.write('upgrade/waptagent.sha256', self.inventory_envelope['agent_sha256'])
+        waptdevutils.get_file_properties = lambda path: dict(
+            FileVersion='1.8.3.7759', OriginalFilename=waptdevutils._inventory_pe_reference(self.inventory))
         result = waptdevutils.build_waptupgrade_package(
-            self.console, self.repo, sources_directory=sources,
+            self.console, self.repo, sources_directory=sources, agent_proof=self.agent,
             target_directory=self.output, key_password='key-password-test',
             wapt_server_user='admin-test', wapt_server_passwd='server-password-test')
         self.assertEqual(result['package'], 'test-site-waptupgrade')

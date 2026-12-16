@@ -2961,12 +2961,9 @@ begin
         raise;
       end;
     end;
+    // Bind the inventory to the final executable, with or without Authenticode.
     if inventory_command <> '' then
-    begin
-      if not FileExists(signtool) or not FileExists(p12keypath) then
-        raise Exception.Create('The PADIT agent requires SignTool and a signing P12 file');
       Run(Format('%s --finish-agent-inventory "%s"',[inventory_command,Result]),'',3600000,'','','',OnProgress);
-    end;
     // Create waptagent.sha256
     StringToFile(AppendPathDelim(BuildDir) + 'waptupgrade\waptagent.sha256',SHA256Hash(Result)+'  waptagent.exe');
   except
