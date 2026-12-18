@@ -1,0 +1,32 @@
+﻿dmidecode 3.7 C9 for PADIT Community — Windows x86
+
+Upstream: https://github.com/glpi-project/dmidecode
+Revision: 547034108c8f7bd3935b860d8939282c04735a5a
+Corresponding modified source: W109-344C9-dmidecode-padit-source.zip
+SHA256 328db249ed260bf5d0800e934a34c70bc668016552fc49956bdc8215ee287415
+
+The ZIP already contains the C9 changes, build instructions in the Makefile,
+copyright notices, AUTHORS and LICENSE. Do not apply a second patch.
+The Windows code uses GetSystemFirmwareTable. PADIT retains legacy inventory
+labels, processor fields and UUID casing. C9 includes the processor flags
+and SMBIOS 3.x dump fixes.
+
+Build from the extracted directory containing Makefile, on Debian 12 with
+GNU Make, MinGW-w64 i686-w64-mingw32-gcc 12-win32 and Binutils 2.40.
+Run only the following target.
+
+    make dmidecode.exe
+
+No stripping or signing. This describes the qualified build. The digest below
+identifies that specific executable, not every future rebuild.
+
+Qualified binary: dmidecode-padit-3.7-C9.exe
+BuildKit: runtime/tools/dmidecode.exe
+Installed name: dmidecode.exe
+PE32 Intel i386, 378151 bytes
+SHA256 2dab3ce4f121f041737e578f71e645ebf2671488311e6decfb84dd068a13e0d5
+
+Preserve the copyright, modification, warranty and licensing notices in the
+source. See LICENSE (GNU GPL version 2) and the individual file headers.
+Keep the executable unsigned and provide the complete corresponding modified
+source alongside every public distribution of the executable.

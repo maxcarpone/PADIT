@@ -1,0 +1,6 @@
+binutils-mingw-w64-i686	2.40-2+10.4	binutils-mingw-w64	10.4
+gcc-mingw-w64-base	12.2.0-14+deb12u1+25.2+b1	gcc-mingw-w64	25.2
+gcc-mingw-w64-i686-win32	12.2.0-14+deb12u1+25.2+b1	gcc-mingw-w64	25.2
+gcc-mingw-w64-i686-win32-runtime	12.2.0-14+deb12u1+25.2+b1	gcc-mingw-w64	25.2
+mingw-w64-common	10.0.0-3	mingw-w64	10.0.0-3
+mingw-w64-i686-dev	10.0.0-3	mingw-w64	10.0.0-3
