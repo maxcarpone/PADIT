@@ -23,7 +23,7 @@
 interface
   uses
      Classes, SysUtils, Windows, Interfaces,
-     SuperObject,IdComponent,IdCookieManager,IdSSLOpenSSL,DefaultTranslator,httpsend,
+     SuperObject,IdComponent,IdCookieManager,uwaptopenssl3,DefaultTranslator,httpsend,
      IdAuthentication;
 
   type
@@ -70,26 +70,6 @@ interface
   function WAPTServerJsonGet(action: String;args:Array of const;method:AnsiString='GET';ConnectTimeout:integer=4000;SendTimeout:integer=60000;ReceiveTimeout:integer=60000): ISuperObject; //use global credentials and proxy settings
   function WAPTServerJsonPost(action: String;args:Array of const;data: ISuperObject;method:AnsiString='POST';ConnectTimeout:integer=4000;SendTimeout:integer=60000;ReceiveTimeout:integer=60000): ISuperObject; //use global credentials and proxy settings
   function WAPTServerJsonDelete(action: String; args: array of const): ISuperObject;
-
-  // From https://stackoverflow.com/questions/30441377/how-to-verify-server-hostname
-  type
-    THostnameValidationResult = (hvrMatchNotFound, hvrNoSANPresent, hvrMatchFound);
-
-  var
-    X509_get_ext_d2i: Pointer = nil;
-
-  type
-    TSSLVerifyCert = class(TObject)
-      Hostname:AnsiString;
-    protected
-      function Hostmatch(Pattern: String): Boolean;
-      function ValidateHostname(Certificate: TIdX509): THostnameValidationResult;
-      function MatchesSAN(Certificate: TIdX509): THostnameValidationResult;
-      function MatchesCN(Certificate: TIdX509): THostnameValidationResult;
-    public
-      constructor Create(AHostname:AnsiString);
-      function VerifyPeerCertificate(Certificate: TIdX509; AOk: Boolean; ADepth, AError: Integer): Boolean;
-    end;
 
   // for synapse httpsend auth callback
   type THTTPSendAuthorization=procedure(Sender: THttpSend; var ShouldRetry: Boolean;RetryCount:integer) of object;
@@ -361,7 +341,7 @@ type
     FDNSDomain: String;
     FHttpProxy: String;
     FIsConfigUpdated: Boolean;
-    FOnGetPrivateKeyPassword: TPasswordEvent;
+    FOnGetPrivateKeyPassword: TWaptPasswordEvent;
     FOnGetUserPassword: TLoginCallback;
     FOnHTTPWork: TWorkEvent;
     FOnProgress: TProgressCallback;
@@ -371,12 +351,10 @@ type
     FServerCABundle: String;
     FTimeOut: Double;
     FCookieManager: TIdCookieManager;
-    FSSLHandler: TIdSSLIOHandlerSocketOpenSSL;
-    FSSLCheckCert: TSSLVerifyCert;
+    FSSLHandler: TWaptTLSHandler;
 
     function GetCookieManager: TIdCookieManager;
-    function GetSSLCheckCert: TSSLVerifyCert;
-    function GetSSLHandler: TIdSSLIOHandlerSocketOpenSSL;
+    function GetSSLHandler: TWaptTLSHandler;
     function GetUser: String;
     function GetUserAgent: String;
     function GetUserToken: String;
@@ -386,7 +364,7 @@ type
     procedure SetDNSDomain(AValue: String);
     procedure SetHttpProxy(AValue: String);
     procedure SetIsConfigUpdated(AValue: Boolean);
-    procedure SetOnGetPrivateKeyPassword(AValue: TPasswordEvent);
+    procedure SetOnGetPrivateKeyPassword(AValue: TWaptPasswordEvent);
     procedure SetOnGetUserPassword(AValue: TLoginCallback);
     procedure SetOnHTTPWork(AValue: TWorkEvent);
     procedure SetServerCABundle(AValue: String);
@@ -418,8 +396,7 @@ type
 
   published
     property IsConfigUpdated:Boolean read FIsConfigUpdated write SetIsConfigUpdated;
-    property SSLHandler: TIdSSLIOHandlerSocketOpenSSL read GetSSLHandler;
-    property SSLCheckCert: TSSLVerifyCert read GetSSLCheckCert;
+    property SSLHandler: TWaptTLSHandler read GetSSLHandler;
 
     property UserAgent:String read GetUserAgent;
     property CookieManager:TIdCookieManager read GetCookieManager;
@@ -434,7 +411,7 @@ type
     property User: String read GetUser write SetUser;
     property UserToken:String read GetUserToken write FUserToken;
     property OnGetUserPassword:TLoginCallback read FOnGetUserPassword write SetOnGetUserPassword;
-    property OnGetPrivateKeyPassword:TPasswordEvent read FOnGetPrivateKeyPassword write SetOnGetPrivateKeyPassword;
+    property OnGetPrivateKeyPassword:TWaptPasswordEvent read FOnGetPrivateKeyPassword write SetOnGetPrivateKeyPassword;
     property OnHTTPWork:TWorkEvent read FOnHTTPWork write SetOnHTTPWork;
     property OnProgress:TProgressCallback read FOnProgress write FOnProgress;
     property ProgressReceiver:TObject read FProgressReceiver write FProgressReceiver;
@@ -489,26 +466,22 @@ const
 
   DefaultMaturity:String = '';
 
-  OnWaptGetKeyPassword: TPasswordEvent = Nil;
+  OnWaptGetKeyPassword: TWaptPasswordEvent = Nil;
 
 
 implementation
 
 uses LazFileUtils, LazUTF8, FileUtil, soutils, Variants,uwaptres,waptutils,uwaptcrypto,tisinifiles,tislogging,
   NetworkAdapterInfo, JwaWinsock2, windirs,
-  IdHttp,IdMultipartFormData,IdExceptionCore,IdException,IdURI,IdHeaderList,
+  IdGlobal,IdHttp,IdMultipartFormData,IdExceptionCore,IdException,IdURI,IdHeaderList,
   gettext,IdStack,IdCompressorZLib,
-  IdSSLOpenSSLHeaders,IdCTypes,
-  shfolder,IniFiles,tiscommon,strutils,tisstrings,registry,ssl_openssl,
+  shfolder,IniFiles,tiscommon,strutils,tisstrings,registry,
   base64;
 
 const
   CacheWaptServerUrl: String = 'None';
   wapt_config_filename : String = '';
   AppVersion : String = '0.0.0';
-
-type
-  TX509_get_ext_d2i = function(a: PX509; nid: TIdC_INT; var pcrit: PIdC_INT; var pidx: PIdC_INT): PSTACK_OF_GENERAL_NAME cdecl;
 
 
 function DefaultUserAgent:String;
@@ -643,41 +616,22 @@ begin
   Result := FWaptServerURL;
 end;
 
-function TWaptServer.GetSSLCheckCert: TSSLVerifyCert;
+procedure ConfigureTLS(H: TWaptTLSHandler; const Roots, CertPath, KeyPath: string;
+  Event: TWaptPasswordEvent);
 begin
-  if (FSSLCheckCert=Nil) or (FSSLCheckCert.Hostname <> GetHostFromURL(WaptServerURL)) then
-  begin
-    If Assigned(FSSLCheckCert) then
-      FreeAndNil(FSSLCheckCert);
-    FSSLCheckCert := TSSLVerifyCert.Create(GetHostFromURL(WaptServerURL));
-  end;
-  Result := FSSLCheckCert;
+  if (Roots = '') or (Roots = '0') then
+    H.Configure(False, '', CertPath, KeyPath, Event)
+  else if Roots = '1' then
+    H.Configure(True, CARoot, CertPath, KeyPath, Event)
+  else
+    H.Configure(True, Roots, CertPath, KeyPath, Event);
 end;
 
-function TWaptServer.GetSSLHandler: TIdSSLIOHandlerSocketOpenSSL;
+function TWaptServer.GetSSLHandler: TWaptTLSHandler;
 begin
-  If (FSSLHandler=Nil) or (FSSLHandler.SSLOptions.RootCertFile <> ServerCABundle) Then
-  begin
-    If Assigned(FSSLHandler) then
-      FreeAndNil(FSSLHandler);
-    FSSLHandler := TIdSSLIOHandlerSocketOpenSSL.Create;
-    if (ServerCABundle<>'') and (ServerCABundle <>'0') then
-    begin
-      SSLHandler.SSLOptions.VerifyDepth := 20;
-      SSLHandler.SSLOptions.VerifyMode := [sslvrfPeer];
-      SSLHandler.OnVerifyPeer := @SSLCheckCert.VerifyPeerCertificate;
-      //Self signed
-      if ServerCABundle <> '1' then
-        SSLHandler.SSLOptions.RootCertFile := ServerCABundle
-      else
-      begin
-        if DirectoryExists(CARoot) then
-          SSLHandler.SSLOptions.VerifyDirs := CARoot
-        else
-          SSLHandler.SSLOptions.RootCertFile := CARoot;
-      end
-    end;
-  end;
+  if FSSLHandler = nil then FSSLHandler := TWaptTLSHandler.Create(nil);
+  ConfigureTLS(FSSLHandler, ServerCABundle, FClientCertificatePath,
+    FClientPrivateKeyPath, OnGetPrivateKeyPassword);
   Result := FSSLHandler;
 end;
 
@@ -740,8 +694,6 @@ begin
   if FClientCertificatePath=AValue then Exit;
   FClientCertificatePath:=AValue;
   FIsConfigUpdated := True;
-  if (FClientCertificatePath<>'') then
-    SSLHandler.SSLOptions.CertFile := FClientCertificatePath;
 end;
 
 procedure TWaptServer.SetClientPrivateKeyPath(AValue: String);
@@ -749,11 +701,6 @@ begin
   if FClientPrivateKeyPath=AValue then Exit;
   FClientPrivateKeyPath:=AValue;
   FIsConfigUpdated := True;
-  if (FClientPrivateKeyPath<>'') then
-  begin
-    SSLHandler.SSLOptions.KeyFile:=FClientPrivateKeyPath;
-    SSLHandler.OnGetPassword:=OnGetPrivateKeyPassword;
-  end;
 end;
 
 procedure TWaptServer.SetHttpProxy(AValue: String);
@@ -769,7 +716,7 @@ begin
   FIsConfigUpdated:=AValue;
 end;
 
-procedure TWaptServer.SetOnGetPrivateKeyPassword(AValue: TPasswordEvent);
+procedure TWaptServer.SetOnGetPrivateKeyPassword(AValue: TWaptPasswordEvent);
 begin
   if FOnGetPrivateKeyPassword=AValue then Exit;
   FOnGetPrivateKeyPassword:=AValue;
@@ -790,8 +737,6 @@ end;
 procedure TWaptServer.SetWaptServerURL(AValue: String);
 begin
   if FWaptServerURL=AValue then Exit;
-  If Assigned(FSSLCheckCert) then
-    FreeAndNil(FSSLCheckCert);
   FWaptServerURL:=AValue;
   FIsConfigUpdated := True;
 end;
@@ -829,8 +774,6 @@ destructor TWaptServer.Destroy;
 begin
   if Assigned(FSSLHandler) then
     FreeAndNil(FSSLHandler);
-  if Assigned(FSSLCheckCert) then
-    FreeAndNil(FSSLCheckCert);
   if Assigned(FCookieManager) then
     FreeAndNil(FCookieManager);
   inherited;
@@ -931,7 +874,9 @@ begin
     progress.ProgressReceiver := ProgressReceiver;
 
     try
-      http.ConnectTimeout := round(Timeout*1000);
+      http.ConnectTimeout := Round(Timeout*1000);
+      http.ReadTimeout := IdTimeoutInfinite;
+      FSSLHandler.SendTimeout := IdTimeoutInfinite;
 
       if (User <>'') and (FUserToken<>'') then
         http.Request.CustomHeaders.Values['Authorization'] := 'Basic ' + base64.EncodeStringBase64(User + ':' + FUserToken); {do not localize}    ;
@@ -1023,6 +968,8 @@ begin
 
     try
       http.ConnectTimeout := Round(Timeout*1000);
+      http.ReadTimeout := IdTimeoutInfinite;
+      FSSLHandler.SendTimeout := IdTimeoutInfinite;
       if HttpProxy<>'' then
         IdConfigureProxy(http,HttpProxy);
 
@@ -1317,166 +1264,6 @@ begin
 end;
 
 
-function ExtendIndyCryptoLibrary(): Boolean;
-var
-  hIdCrypto: HMODULE;
-begin
-  Result := False;
-
-  // Try to get handle to Indy used crypto library
-  if not IdSSLOpenSSL.LoadOpenSSLLibrary() then
-    Exit;
-  hIdCrypto := IdSSLOpenSSLHeaders.GetCryptLibHandle();
-  if hIdCrypto = 0 then
-    Exit();
-
-  // Try to get exported methods that are needed additionally
-  X509_get_ext_d2i := GetProcAddress(hIdCrypto, PChar('X509_get_ext_d2i'));
-
-  Result := Assigned(X509_get_ext_d2i);
-end;
-
-
-/// TSSLVerifycert
-
-
-constructor TSSLVerifyCert.Create(AHostname:AnsiString);
-begin
-  Hostname:=AHostname;
-end;
-
-function TSSLVerifyCert.Hostmatch(Pattern: String): Boolean;
-begin
-  Result := IsWild(Hostname,Pattern,True);
-end;
-
-function TSSLVerifyCert.MatchesSAN(Certificate: TIdX509): THostnameValidationResult;
-var
-  pcrit, pidx: PIdC_INT;
-  psan_names: PSTACK_OF_GENERAL_NAME;
-  san_names_nb: Integer;
-  pcurrent_name: PGENERAL_NAME;
-  i: Integer;
-  DnsName: String;
-  FX509_get_ext_d2i: TX509_get_ext_d2i;
-begin
-  Result := hvrMatchNotFound;
-
-  // Try to extract the names within the SAN extension from the certificate
-  pcrit := nil;
-  pidx := nil;
-  // if not transtyped from pointer to TX509_get_ext_d2i, it raises AV ...
-  FX509_get_ext_d2i := TX509_get_ext_d2i(X509_get_ext_d2i);
-  psan_names := FX509_get_ext_d2i(Certificate.Certificate, NID_subject_alt_name, pcrit, pidx);
-  // Check if SAN is present
-  if psan_names <> nil then
-  begin
-    san_names_nb := sk_num(PSTACK(psan_names));
-    // Check each name within the extension
-    for i := 0 to san_names_nb-1 do
-    begin
-      pcurrent_name := PGENERAL_NAME( sk_value(PSTACK(psan_names), i) );
-      if pcurrent_name^._type = GEN_DNS then
-      begin
-        // Current name is a DNS name, let's check it
-        DnsName := String(pcurrent_name^.d.dNSName^.data);
-        // Compare expected Hostname with the DNS name
-        if Hostmatch(DnsName) then
-        begin
-          Result := hvrMatchFound;
-          Break;
-        end;
-      end;
-    end;
-  end
-  else
-    Result := hvrNoSANPresent;
-  // Clean up
-  sk_free(PSTACK(psan_names));
-end;
-
-function TSSLVerifyCert.MatchesCN(Certificate: TIdX509): THostnameValidationResult;
-var
-  TempList: TStringList;
-  Cn: String;
-begin
-  Result := hvrMatchNotFound;
-
-  // Extract CN from Subject
-  TempList := TStringList.Create();
-  try
-    TempList.Delimiter := '/';
-    TempList.DelimitedText := Certificate.Subject.OneLine;
-    Cn := Trim(TempList.Values['CN']);
-  finally
-    FreeAndNil(TempList);
-  end;
-
-  // Compare expected Hostname with the CN
-  if Hostmatch(Cn) then
-    Result := hvrMatchFound;
-end;
-
-function TSSLVerifyCert.ValidateHostname(Certificate: TIdX509): THostnameValidationResult;
-begin
-  // First try the Subject Alternative Names extension
-  Result := MatchesSAN(Certificate);
-  if Result = hvrNoSANPresent then
-  begin
-    // Extension was not found: try the Common Name
-    Result := MatchesCN(Certificate);
-  end;
-end;
-
-function TSSLVerifyCert.VerifyPeerCertificate(Certificate: TIdX509; AOk: Boolean; ADepth, AError: Integer): Boolean;
-begin
-  if ADepth = 0 then
-    Result := AOk and (ValidateHostname(Certificate)=hvrMatchFound)
-  else
-    Result := AOk;
-end;
-
-function GetSSLIOHandler(ForUrl:String;
-      CAPath:String = 'C:\tranquilit\wapt\lib\site-packages\certifi\cacert.pem';
-      ServerCert:String='';
-      ClientCertFilename:String='';
-      ClientKeyFilename:String=''):TIdSSLIOHandlerSocketOpenSSL;
-var
-  SSLCheckCert:TSSLVerifyCert;
-begin
-  Result := TIdSSLIOHandlerSocketOpenSSL.Create;
-  Result.SSLOptions.Method:=sslvSSLv23;
-  Result.SSLOptions.Mode:=sslmClient;
-  Result.SSLOptions.VerifyDirs:=CAPath;
-
-  SSLCheckCert := TSSLVerifyCert.Create(GetHostFromURL(ForUrl));
-  Result.OnVerifyPeer := @SSLCheckCert.VerifyPeerCertificate;
-
-  if (ClientCertFilename<>'') and (ClientKeyFilename<>'') then
-  begin
-    Result.SSLOptions.CertFile:=ClientCertFilename;
-    Result.SSLOptions.KeyFile:=ClientKeyFilename;
-    Result.OnGetPassword:=OnWaptGetKeyPassword;
-  end;
-
-  if (ServerCert<>'') and (ServerCert <>'0') then
-  begin
-    Result.SSLOptions.VerifyMode:=[sslvrfPeer];
-    Result.OnVerifyPeer:=@SSLCheckCert.VerifyPeerCertificate;
-    //Self signed
-    if (CAPath='') or (ServerCert<>'1') then
-      Result.SSLOptions.RootCertFile := ServerCert
-    else
-    begin
-      if DirectoryExists(CAPath) then
-        Result.SSLOptions.VerifyDirs := CAPath
-      else
-        Result.SSLOptions.RootCertFile := CAPath;
-      Result.SSLOptions.VerifyDepth := 20;
-    end
-  end;
-end;
-
 function IdWget(const fileURL, DestFileName: Utf8String; CBReceiver: TObject;
   progressCallback: TProgressCallback; HttpProxy: String='';userAgent:String='';
   VerifyCertificateFilename:String='';
@@ -1486,11 +1273,9 @@ var
   http:TIdHTTP;
   OutputFile:TFileStream;
   progress : TIdProgressProxy;
-  SSLHandler: TIdSSLIOHandlerSocketOpenSSL;
-  SSLCheckCert:TSSLVerifyCert;
+  SSLHandler: TWaptTLSHandler;
 
 begin
-  SSLCheckCert:=Nil;
   SSLHandler:=Nil;
 
   http := TIdHTTP.Create;
@@ -1510,37 +1295,10 @@ begin
   progress.progressCallback:=progressCallback;
   progress.ProgressReceiver:=CBReceiver;
   try
-    // init ssl stack
-    SSLHandler := TIdSSLIOHandlerSocketOpenSSL.Create;
-    SSLHandler.SSLOptions.Method:=sslvSSLv23;
-    SSLHandler.SSLOptions.Mode:=sslmClient;
-    if (ClientCertFilename<>'') and (ClientKeyFilename<>'') then
-    begin
-      SSLHandler.SSLOptions.CertFile:=ClientCertFilename;
-      SSLHandler.SSLOptions.KeyFile:=ClientKeyFilename;
-      SSLHandler.OnGetPassword:=OnWaptGetKeyPassword;
-    end;
-
-  	HTTP.IOHandler := SSLHandler;
-    SSLCheckCert := TSSLVerifyCert.Create(GetHostFromURL(fileurl));
-
-
-    if (VerifyCertificateFilename<>'') and (VerifyCertificateFilename <>'0') then
-    begin
-      SSLHandler.SSLOptions.VerifyDepth:=20;
-      SSLHandler.SSLOptions.VerifyMode:=[sslvrfPeer];
-      SSLHandler.OnVerifyPeer:=@SSLCheckCert.VerifyPeerCertificate;
-      //Self signed
-      if VerifyCertificateFilename<>'1' then
-        SSLHandler.SSLOptions.RootCertFile :=VerifyCertificateFilename
-      else
-      begin
-        if DirectoryExists(CARoot) then
-          SSLHandler.SSLOptions.VerifyDirs := CARoot
-        else
-          SSLHandler.SSLOptions.RootCertFile := CARoot;
-      end
-    end;
+    SSLHandler := TWaptTLSHandler.Create(nil);
+    ConfigureTLS(SSLHandler, VerifyCertificateFilename, ClientCertFilename,
+      ClientKeyFilename, OnWaptGetKeyPassword);
+    http.IOHandler := SSLHandler;
 
     try
       //http.ConnectTimeout := ConnectTimeout;
@@ -1578,8 +1336,6 @@ begin
     http.Free;
     if Assigned(SSLHandler) then
       FreeAndNil(SSLHandler);
-    if Assigned(SSLCheckCert) then
-      FreeAndNil(SSLCheckCert);
   end;
 end;
 
@@ -1589,10 +1345,8 @@ function IdWget_Try(const fileURL: Utf8String; HttpProxy: String='';userAgent:St
       ClientKeyFilename:String=''): boolean;
 var
   http:TIdHTTP;
-  SSLHandler: TIdSSLIOHandlerSocketOpenSSL;
-  SSLCheckCert:TSSLVerifyCert;
+  SSLHandler: TWaptTLSHandler;
 begin
-  SSLCheckCert:=Nil;
   SSLHandler:=Nil;
 
   http := TIdHTTP.Create;
@@ -1607,39 +1361,10 @@ begin
     http.CookieManager := CookieManager;
 
   try
-    // init ssl stack
-    SSLHandler := TIdSSLIOHandlerSocketOpenSSL.Create;
-    SSLHandler.SSLOptions.Method:=sslvSSLv23;
-    if (ClientCertFilename<>'') and (ClientKeyFilename<>'') then
-    begin
-      SSLHandler.SSLOptions.CertFile:=ClientCertFilename;
-      SSLHandler.SSLOptions.KeyFile:=ClientKeyFilename;
-      SSLHandler.OnGetPassword:=OnWaptGetKeyPassword;
-    end;
-
-  	HTTP.IOHandler := SSLHandler;
-    SSLCheckCert := TSSLVerifyCert.Create(GetHostFromURL(fileurl));
-
-    if (VerifyCertificateFilename<>'') and (VerifyCertificateFilename <>'0') then
-    begin
-      SSLHandler.SSLOptions.VerifyDepth:=20;
-      SSLHandler.SSLOptions.VerifyMode:=[sslvrfPeer];
-      SSLHandler.OnVerifyPeer:=@SSLCheckCert.VerifyPeerCertificate;
-      //Self signed
-      if VerifyCertificateFilename<>'1' then
-      begin
-        SSLHandler.SSLOptions.RootCertFile :=VerifyCertificateFilename;
-        //SSLHandler.SSLOptions.CertFile := VerifyCertificateFilename;
-      end
-      else
-      begin
-        if DirectoryExists(CARoot) then
-          SSLHandler.SSLOptions.VerifyDirs := CARoot
-        else
-          SSLHandler.SSLOptions.RootCertFile := CARoot;
-        //SSLHandler.SSLOptions.CertFile := '';
-      end
-    end;
+    SSLHandler := TWaptTLSHandler.Create(nil);
+    ConfigureTLS(SSLHandler, VerifyCertificateFilename, ClientCertFilename,
+      ClientKeyFilename, OnWaptGetKeyPassword);
+    http.IOHandler := SSLHandler;
 
     try
       http.ConnectTimeout := 1000;
@@ -1657,8 +1382,6 @@ begin
     http.Free;
     if Assigned(SSLHandler) then
       FreeAndNil(SSLHandler);
-    if Assigned(SSLCheckCert) then
-      FreeAndNil(SSLCheckCert);
   end;
 end;
 
@@ -1670,10 +1393,8 @@ function IdHttpGetString(const url: ansistring; HttpProxy:String='';
     ClientKeyFilename:String=''):RawByteString;
 var
   http:TIdHTTP;
-  SSLHandler: TIdSSLIOHandlerSocketOpenSSL;
-  SSLCheckCert:TSSLVerifyCert;
+  SSLHandler: TWaptTLSHandler;
 begin
-  SSLCheckCert:=Nil;
   SSLHandler:=Nil;
 
   http := TIdHTTP.Create;
@@ -1690,40 +1411,16 @@ begin
     http.CookieManager := CookieManager;
 
   try
-    // init ssl stack
-    SSLHandler := TIdSSLIOHandlerSocketOpenSSL.Create;
-    SSLHandler.SSLOptions.Method:=sslvSSLv23;
-    if (ClientCertFilename<>'') and (ClientKeyFilename<>'') then
-    begin
-      SSLHandler.SSLOptions.CertFile:=ClientCertFilename;
-      SSLHandler.SSLOptions.KeyFile:=ClientKeyFilename;
-      SSLHandler.OnGetPassword:=OnWaptGetKeyPassword;
-    end;
-
+    SSLHandler := TWaptTLSHandler.Create(nil);
+    ConfigureTLS(SSLHandler, VerifyCertificateFilename, ClientCertFilename,
+      ClientKeyFilename, OnWaptGetKeyPassword);
     http.IOHandler := SSLHandler;
-    SSLCheckCert := TSSLVerifyCert.Create(GetHostFromURL(url));
-
     http.Request.Accept := AcceptType;
 
-    if (VerifyCertificateFilename<>'') and (VerifyCertificateFilename <>'0') then
-    begin
-      SSLHandler.SSLOptions.VerifyDepth:=20;
-      SSLHandler.SSLOptions.VerifyMode:=[sslvrfPeer];
-      SSLHandler.OnVerifyPeer:=@SSLCheckCert.VerifyPeerCertificate;
-      //Self signed
-      if VerifyCertificateFilename<>'1' then
-        SSLHandler.SSLOptions.RootCertFile :=VerifyCertificateFilename
-      else
-      begin
-        if DirectoryExists(CARoot) then
-          SSLHandler.SSLOptions.VerifyDirs := CARoot
-        else
-          SSLHandler.SSLOptions.RootCertFile := CARoot;
-      end
-    end;
-
     try
-      http.ConnectTimeout:=ConnectTimeout;
+      http.ConnectTimeout := ConnectTimeout;
+      http.ReadTimeout := ReceiveTimeout;
+      SSLHandler.SendTimeout := SendTimeout;
 
       if user <>'' then
         http.Request.CustomHeaders.Values['Authorization'] := 'Basic ' + base64.EncodeStringBase64(User + ':' + Password); {do not localize}    ;
@@ -1749,8 +1446,6 @@ begin
     http.Free;
     if Assigned(SSLHandler) then
       FreeAndNil(SSLHandler);
-    if Assigned(SSLCheckCert) then
-      FreeAndNil(SSLCheckCert);
   end;
 end;
 
@@ -1761,10 +1456,8 @@ var
   http:TIdHTTP;
   //DataStream:TStringStream;
   tmpDataStream: Boolean;
-  ssl_handler: TIdSSLIOHandlerSocketOpenSSL;
-  sslCheck:TSSLVerifyCert;
+  ssl_handler: TWaptTLSHandler;
 begin
-  sslCheck:=Nil;
   ssl_handler:=Nil;
 
   http := TIdHTTP.Create;
@@ -1801,49 +1494,15 @@ begin
     tmpDataStream := False;
 
   try
-    // init ssl stack
-    ssl_handler := TIdSSLIOHandlerSocketOpenSSL.Create;
-    ssl_handler.SSLOptions.Method:=sslvSSLv23;
-    if (ClientCertFilename<>'') and (ClientKeyFilename<>'') then
-    begin
-      ssl_handler.SSLOptions.CertFile:=ClientCertFilename;
-      ssl_handler.SSLOptions.KeyFile:=ClientKeyFilename;
-      ssl_handler.OnGetPassword:=OnWaptGetKeyPassword;
-    end;
-
-    HTTP.IOHandler := ssl_handler;
-    sslCheck := TSSLVerifyCert.Create(GetHostFromURL(url));
-
-    if (VerifyCertificateFilename<>'') and (VerifyCertificateFilename <>'0') then
-    begin
-      ssl_handler.SSLOptions.VerifyDepth:=20;
-      if (ClientCertFilename<>'') and (ClientKeyFilename<>'') then
-      begin
-        ssl_handler.SSLOptions.CertFile:=ClientCertFilename;
-        ssl_handler.SSLOptions.KeyFile:=ClientKeyFilename;
-        ssl_handler.OnGetPassword:=OnWaptGetKeyPassword;
-      end;
-
-      ssl_handler.SSLOptions.VerifyMode:=[sslvrfPeer];
-      ssl_handler.OnVerifyPeer:=@sslCheck.VerifyPeerCertificate;
-      //Self signed
-      if VerifyCertificateFilename<>'1' then
-      begin
-        ssl_handler.SSLOptions.RootCertFile :=VerifyCertificateFilename;
-        //ssl_handler.SSLOptions.CertFile := VerifyCertificateFilename;
-      end
-      else
-      begin
-        if DirectoryExists(CARoot) then
-          ssl_handler.SSLOptions.VerifyDirs := CARoot
-        else
-          ssl_handler.SSLOptions.RootCertFile := CARoot;
-        //ssl_handler.SSLOptions.CertFile := '';
-      end
-    end;
+    ssl_handler := TWaptTLSHandler.Create(nil);
+    ConfigureTLS(ssl_handler, VerifyCertificateFilename, ClientCertFilename,
+      ClientKeyFilename, OnWaptGetKeyPassword);
+    http.IOHandler := ssl_handler;
 
     try
       http.ConnectTimeout := ConnectTimeout;
+      http.ReadTimeout := ReceiveTimeout;
+      ssl_handler.SendTimeout := SendTimeout;
       if HttpProxy<>'' then
         IdConfigureProxy(http,HttpProxy);
 
@@ -1879,8 +1538,6 @@ begin
     http.Free;
     if Assigned(ssl_handler) then
       FreeAndNil(ssl_handler);
-    if Assigned(sslCheck) then
-      FreeAndNil(sslCheck);
   end;
 end;
 
@@ -1976,8 +1633,6 @@ begin
       action := '/'+action;
 
     url := GetWaptLocalURL+action;
-    {if pos('https',url)>0 then
-      http.Sock.CreateWithSSL(TSSLOpenSSL);}
 
     StartTime:=GetTickCount;
     Logger(Format('url: %s timeout: %d',[url,timeout]),DEBUG);
@@ -2685,9 +2340,8 @@ function WAPTServerJsonMultipartFilePost(waptserver, action: String;
 var
   res:String;
   http:TIdHTTP;
-  ssl_handler: TIdSSLIOHandlerSocketOpenSSL;
+  ssl_handler: TWaptTLSHandler;
   St:TIdMultiPartFormDataStream;
-  sslCheck:TSSLVerifyCert;
 
 begin
   if StrLeft(action,1)<>'/' then
@@ -2704,39 +2358,10 @@ begin
   if UseProxyForServer then
     IdConfigureProxy(http,HttpProxy);
 
-  ssl_handler := TIdSSLIOHandlerSocketOpenSSL.Create(nil);
-  ssl_handler.SSLOptions.Method:=sslvSSLv23;
-  if (WaptClientCertFilename<>'') and (WaptClientKeyFilename<>'') then
-  begin
-    ssl_handler.SSLOptions.CertFile:=WaptClientCertFilename;
-    ssl_handler.SSLOptions.KeyFile:=WaptClientKeyFilename;
-    ssl_handler.OnGetPassword:=OnWaptGetKeyPassword;
-  end;
-
-  http.IOHandler := ssl_handler;
-
-  sslCheck := TSSLVerifyCert.Create(GetHostFromURL(waptserver));
-
-  if (VerifyCertificateFilename<>'') and (VerifyCertificateFilename <>'0') then
-  begin
-    ssl_handler.SSLOptions.VerifyDepth:=20;
-    ssl_handler.SSLOptions.VerifyMode:=[sslvrfPeer];
-    ssl_handler.OnVerifyPeer:=@sslCheck.VerifyPeerCertificate;
-    //Self signed
-    if VerifyCertificateFilename<>'1' then
-    begin
-      ssl_handler.SSLOptions.RootCertFile :=VerifyCertificateFilename;
-      //ssl_handler.SSLOptions.CertFile := VerifyCertificateFilename;
-    end
-    else
-    begin
-      if DirectoryExists(CARoot) then
-        ssl_handler.SSLOptions.VerifyDirs := CARoot
-      else
-        ssl_handler.SSLOptions.RootCertFile := CARoot;
-      //ssl_handler.SSLOptions.CertFile := '';
-    end
-  end;
+    ssl_handler := TWaptTLSHandler.Create(nil);
+    ConfigureTLS(ssl_handler, VerifyCertificateFilename, WaptClientCertFilename,
+      WaptClientKeyFilename, OnWaptGetKeyPassword);
+    http.IOHandler := ssl_handler;
 
   St := TIdMultiPartFormDataStream.Create;
   try
@@ -3245,7 +2870,6 @@ initialization
 //  if not Succeeded(CoInitializeEx(nil, COINIT_MULTITHREADED)) then;
     //Raise Exception.Create('Unable to initialize ActiveX layer');
   GetLanguageIDs(LanguageFull,Language);
-  ExtendIndyCryptoLibrary();
   AppVersion := GetApplicationVersion();
 
 

@@ -105,7 +105,7 @@ implementation
 {$R *.lfm}
 
 uses
-  Variants,dmwaptpython,IdUri,IdSSLOpenSSLHeaders,uWaptConsoleRes,uWaptRes,
+  Variants,dmwaptpython,IdUri,uwaptopenssl3,uWaptConsoleRes,uWaptRes,
   tiscommon,tisstrings,waptcommon,VarPyth,inifiles,tisinifiles,
   PythonEngine, uWaptPythonUtils;
 
@@ -155,7 +155,7 @@ begin
       end;
       EdServerCertificate.Text := AbsVerifyCertPath;
       except
-        on E:EIdOpenSSLAPICryptoError do
+        on E:EWaptTLS do
         begin
           ShowMessageFmt(rsInvalidServerCertificate, [EdServerCertificate.Text]);
           CanClose:=False;
