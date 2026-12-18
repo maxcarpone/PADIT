@@ -201,6 +201,11 @@ def _inventory_code_digest(lines):
             line = re.sub(r"^result := '[^']*';$", "result := '<value>';", line)
             prefix = re.escape("GetIniString('Global', '%s'," % url_keys[routine])
             line = re.sub(r"(" + prefix + r")'[^']*'(, ExpandConstant)", r"\1'<value>'\2", line)
+        # The console embeds a single certificate filename, never an Inno expression.
+        if routine == 'relocatecertdirwaptbase' and re.match(
+                r"^certdir := ExpandConstant\('\{param:verify_cert\|\{app\}\\ssl\\server\\"
+                r"[\w-][\w .-]*\.[A-Za-z0-9]+\}'\);$", line, re.U):
+            line = "certdir := ExpandConstant('{param:verify_cert|<value>}');"
         if routine in params:
             prefix = re.escape('{param:' + params[routine] + '|')
             line = re.sub(r'(' + prefix + r")[^'{}]*(\})", r"\1<value>\2", line)
