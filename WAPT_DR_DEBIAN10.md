@@ -1,701 +1,284 @@
-# WAPT Debian 10 Disaster Recovery
+# Migration from WAPT Community on Debian 10 to PADIT on Debian 12
+
+[Français](WAPT_DR_DEBIAN10.fr.md) · [Home](README.md) · [Installation](INSTALL.md) · [Agent transition](TRANSITION.md)
 
 ## 1. Purpose and scope
 
-This document is the validated disaster-recovery procedure for a WAPT
-Community server running the Debian 10 / WAPT 1.8.2 lineage.
+This guide describes migration of a WAPT Community 1.8.2 server to PADIT 1.8.3 RC1 by backing up and restoring onto a new Debian 12 amd64 server. The reference scenario is WAPT 1.8.2.7393 on Debian 10 (PostgreSQL 9.6) to PADIT 1.8.3.7808 on Debian 12 (PostgreSQL 15).
 
-The validated recovery model is a service-identity transplant onto a fresh
-target installation. It is not a clone of the source operating system.
+Current target **1.8.3.7812** (`release/1.8.3`, `407c3682`). The restoration scenario documented below remains the one tested at milestone 7808.
 
-The restore preserves the logical WAPT service identity and data required for
-client continuity, including:
+This is neither an in-place Debian upgrade nor a clone of the legacy system. The new server is installed separately. This approach allows the legacy server to be retained while the new server is prepared and validated, before organizing the transition of Windows hosts.
 
-- the WAPT PostgreSQL database;
-- `server_uuid`, `secret_key` and `wapt_password`;
-- the validated WAPT identity and policy settings;
-- the client CA certificate and key when present;
-- the WAPT HTTPS/TLS certificate and key;
-- the historical WAPT repository and `Packages` index.
+> **Warning:** restoration replaces WAPT data on the target server. Do not run it on infrastructure containing data that must be retained without preparing an independent backup and recovery plan.
 
-The target operating-system hostname does not have to be identical to the
-historical server hostname. The historical WAPT service FQDN, DNS, TLS and
-client connectivity requirements are handled separately during cutover.
+This procedure is intended for the Community edition. Enterprise features, particularly the WUA repository, are not covered. Transition of Unix agents is not included in this RC1.
 
-The package-signing private key used by administrators is an external asset.
-It is not included in the server DR backup.
+## 2. Prepare the migration
 
-## 2. Validated DR tooling
+### 2.1 Legacy server
 
-The release distributes Backup V1.0 and Restore V1.0.2. Verify the distributed
-files with the release SHA256SUMS. The references below retain the original
-validated milestones; the Restore V1.0 checksum applies only to that
-historical version, not to the distributed Restore V1.0.2.
+Arrange administrative access to the Debian 10 server, access to PostgreSQL and the WAPT repositories, and a maintenance window appropriate to the fleet size. Avoid changes to packages, assignments and configuration during backup. A VM or system backup independent of the application archive is recommended.
 
-Restore V1.0.2 also preserves the target public Authenticode Root CA during
-repository restoration, as described in sections 5.3 and 9.4.
+Keep the package signing certificate and its private key, held by the administrator, separately. The package signing private key is not included in the server backup.
 
-### Backup V1.0
+### 2.2 Target server
 
-- script: `tools/waptserver-backup.sh`
-- version: `1.0`
-- commit: `226b2cc1`
-- SHA256:
-  `db8f75aa04fad3e7aa1419e446ddcf3fa19716565237e9ef3a7bde3a5fd8eede`
+Install Debian 12 amd64 and PADIT according to the [installation guide](INSTALL.md). Perform initial configuration before restoring.
 
-A normal full backup includes the PostgreSQL database, WAPT configuration,
-certificates, repository and validation metadata.
+The target server must have the `tis-waptserver` and `tis-waptsetup` packages, active PostgreSQL, a `wapt` database owned by role `wapt`, a single online PostgreSQL cluster containing that database and owned by `postgres`, and initialized PADIT and Nginx configurations.
 
-### Historical Restore V1.0 milestone
+The hostname, IP address and HTTPS certificate of the new server may differ from those of the legacy server. Prepare a distinct FQDN, for example `padit.example.org`, and do not redirect production DNS at this stage. Restrict access to the new server to administrators and authorized pilot hosts.
 
-- script: `tools/waptserver-restore.sh`
-- version: `1.0`
-- commit: `50246dd1f95036ebb0b2a7cd27004deadac5a76a`
-- tag: `server-buster-restore-v1.0`
-- SHA256:
-  `06ff15a4b12b1c92b8f7885a5244e64a1859427093fbfcc19a986b77acdd2270`
+### 2.3 Scripts and disk space
 
-Restore V1.0 is the validated V0.7.2 implementation promoted without any
-functional change to the restore logic.
+Use the scripts in the [tools directory at revision 407c3682](https://github.com/maxcarpone/PADIT/tree/407c3682/tools).
 
-## 3. Source server backup
+- `waptserver-backup.sh`: run on the legacy server;
+- `waptserver-restore.sh`: run on the target server.
 
-Run the backup tool with `sudo` on the source WAPT server. The example
-directory below contains the downloaded release files; adjust it to your
-installation.
+[Fix fd1c3b2b](https://github.com/maxcarpone/PADIT/commit/fd1c3b2b) initializes backup directories and preserves the host package repository. Do not reuse older scripts that omitted this repository.
+
+On each of the two servers, create a working directory in the logged-in user's home directory, without prior elevation:
+
+```bash
+mkdir -p "$HOME/padit-migration"
+cd "$HOME/padit-migration"
+```
+
+Place the appropriate script in this directory. Before execution, compare its checksum against a trusted reference for this revision. If a `SHA256SUMS` manifest covers the scripts, verify the relevant entries. Only privileged operations require `sudo`.
+
+Allow sufficient space on the source for staging copies of the repositories, the final archive, the database and metadata. On the target, allow space for the received archive, its extraction, the active repositories and their replacement, and the safety backup. Do not assume that two paths under `/var/www` are on the same filesystem.
+
+```bash
+df -h /var/www /var/www/wapt /var/www/wapt-host
+```
+
+The scripts perform their own capacity checks. Do not bypass an insufficient disk space refusal.
+
+## 3. Back up the legacy server
+
+Run the following commands on **Debian 10**, with root privileges (or via `sudo`).
 
 ### 3.1 Precheck
 
-A standalone non-destructive precheck can be run first:
-
 ```bash
-cd /var/www/wapt-release-7494
+cd "$HOME/padit-migration"
 sudo bash ./waptserver-backup.sh precheck
 ```
 
-Do not continue if the result is not:
+Wait for `PRECHECK PASSED`. If the precheck fails, resolve the reported problem before continuing. Backup mode also performs its own prechecks.
 
-```text
-[ OK ] PRECHECK PASSED
-```
-
-The `backup` and `backup-no-repository` modes also run this precheck
-automatically and abort on a blocking failure.
-
-### 3.2 Full DR backup
-
-The normal and preferred DR backup is:
+### 3.2 Full backup
 
 ```bash
-cd /var/www/wapt-release-7494
 sudo bash ./waptserver-backup.sh backup
 ```
 
-The backup root is:
-
-```text
-/var/www/wapt-backups
-```
-
-For a full backup, the script requires enough free space on that filesystem
-for one repository staging copy, the final tar archive and a 2 GiB safety
-margin:
-
-```text
-required free space = 2 * repository size + 2 GiB
-```
-
-Temporary staging is created on the backup filesystem itself, not in `/tmp`.
-Transferred DR archives should also be kept on a filesystem with enough free
-space; the examples below use `/var/www/wapt-backups/dr-transfer`.
-Check the actual mount layout rather than assuming that all directories under
-`/var/www` share the repository filesystem. A mount at `/var/www/wapt` alone
-does not include its sibling `/var/www/wapt-backups`.
-
-Once the backup directory exists, compare the available space and filesystems:
-
-```bash
-df -h /var/www/wapt
-sudo df -h /var/www/wapt-backups
-```
-
-A successful run ends with:
-
-```text
-[ OK ] BACKUP PASSED
-Final archive       : /var/www/wapt-backups/wapt-dr-<hostname>-<timestamp>.tar
-Archive SHA256      : <sha256>
-Repository included : YES
-```
-
-The administrator-visible backup artifacts are:
+The script produces a TAR archive and its SHA256 checksum file in `/var/www/padit-backups`:
 
 ```text
 wapt-dr-<hostname>-<timestamp>.tar
 wapt-dr-<hostname>-<timestamp>.tar.sha256
 ```
 
-The extracted staging directory is removed only after the final archive has
-been created and validated.
+Wait for `BACKUP PASSED` and record the exact archive path. Check that both repositories are included.
 
-### 3.3 Backup without repository payload
+The full backup includes, in particular:
 
-If the repository payload must be transferred separately:
+| Item | Role |
+|---|---|
+| PostgreSQL database | Hosts, inventories, groups, users and package statuses |
+| Historical configuration | Logical server identity and settings necessary for continuity |
+| Historical server certificates and keys | Client identity and backed-up TLS assets |
+| `/var/www/wapt` | Software packages, signatures and index |
+| `/var/www/wapt-host` | Host packages and individual assignments |
+| Manifests and checksums | Archive and repository integrity verification |
+
+The `wapt-host` repository is essential, even if it is empty. An older archive that does not contain this repository is rejected by the RC1 scripts: recreate the backup rather than trying to reconstruct its contents artificially.
+
+The archive contains sensitive information, including private keys and authentication settings. Keep it in a protected location, restrict access to authorized administrators and use a secure transfer method. Never publish it on GitHub.
+
+### 3.3 Mode without the main repository
 
 ```bash
-cd /var/www/wapt-release-7494
 sudo bash ./waptserver-backup.sh backup-no-repository
 ```
 
-This mode excludes the main repository (`/var/www/wapt`). Its per-file
-SHA256 manifest remains available for separate transfer validation. Both modes
-include `/var/www/wapt-host` and its own SHA256 manifest. The machine packages
-carry host assignments, so this repository is required even if it is empty.
+This mode excludes only the main `wapt` repository. The `wapt-host` repository and manifests remain included. Such an archive can be checked with `--check`, but it does not support a full automated restore with `--restore`. For the migration described here, use `backup` mode.
 
-`--check` validates such a bundle, but automated `--restore` still requires
-the main repository payload. For automated migration, use a full backup.
-Both commands reject old archives without `wapt-host`. Make a new backup on
-the source server to recover machine assignments.
+## 4. Transfer the archive to Debian 12
 
-### 3.4 Backup integrity and contents
+The remaining steps take place on **the target server**. Keep the archive and its `.tar.sha256` file together.
 
-The backup script validates the PostgreSQL dump with `pg_restore -l`, creates
-a per-file repository SHA256 manifest, creates and verifies the internal
-`SHA256SUMS`, and validates the final tar archive.
+### 4.1 Integrated SSH retrieval
 
-A full backup contains:
-
-```text
-wapt-dr-<hostname>-<timestamp>/
-|-- manifest.ini
-|-- SHA256SUMS
-|-- database/wapt.dump
-|-- config/waptserver.ini
-|-- config/nginx/wapt.conf
-|-- certificates/client-ca/
-|-- certificates/server-tls/
-|-- repository/wapt/
-|-- repository/wapt-host/
-`-- metadata/
-    |-- system.txt
-    |-- packages.txt
-    |-- database.txt
-    |-- repository.txt
-    |-- repository-manifest.sha256
-    `-- host-repository-manifest.sha256
-```
-
-The backup directory is root-owned with mode `0700`. The final `.tar` and
-`.tar.sha256` have mode `0600`. The TAR retains the machine repository's
-POSIX permission bits and the original file bytes, including package signatures
-and any index. On restore, ownership uses the target `wapt:www-data` accounts
-and permissions are restored from the TAR. Both live directories are switched
-while WAPT services are stopped. The previous directories are retained in the
-protected recovery area and referenced by the target safety backup.
-
-Before transferring or using a DR archive, verify its external checksum.
-The command below assumes the archive and checksum file have been copied to
-a protected directory accessible through `sudo`. Substitute
-the actual filename:
+The `--fetch` mode retrieves the archive from the legacy server. It requires authorized SSH access to the protected files. Before using it, establish trust in the SSH host key by verifying its fingerprint through an independent channel. Example with root access already authorized on the legacy server:
 
 ```bash
-sudo bash -c 'cd /var/www/wapt-backups/dr-transfer && sha256sum -c wapt-dr-source-server-YYYYMMDD-HHMMSS.tar.sha256'
+sudo ssh root@wapt-old.example.org true
 ```
 
-The result must report `OK`. A checksum failure is a STOP condition: do not
-use that archive for restore.
-
-## 4. Target server prerequisites
-
-The validated recovery target is a fresh Debian 10 WAPT installation prepared
-with the intended target WAPT packages before historical data is restored.
-
-The target must already have:
-
-- `tis-waptserver` installed;
-- `tis-waptsetup` installed;
-- PostgreSQL installed and active;
-- a WAPT database named `wapt`;
-- the `wapt` database owned by PostgreSQL role `wapt`;
-- exactly one online PostgreSQL cluster containing the `wapt` database;
-- that PostgreSQL cluster owned by `postgres`;
-- the target WAPT configuration and nginx configuration created by the target
-  installation.
-
-The restore tool requires the following commands on the target:
-
-```text
-dpkg-query
-pg_lsclusters
-psql
-pg_dump
-pg_restore
-dropdb
-createdb
-runuser
-systemctl
-```
-
-The target operating-system hostname does not have to match the historical
-WAPT server hostname.
-
-Do not reconnect the target to production clients at this stage. Historical
-WAPT service FQDN, DNS, firewall, TLS and client reconnection are separate
-cutover requirements described later in this procedure.
-
-### 4.1 Validate the DR archive
-
-Before starting a restore, run the non-destructive archive check with `sudo`.
-Set backup_archive to the actual archive path:
+Do not enable remote root access merely to bypass a security policy. If necessary, use your organization's authorized administrative transfer method.
 
 ```bash
-cd /var/www/wapt-release-7494
-backup_archive='/var/www/wapt-backups/dr-transfer/wapt-dr-source-server-YYYYMMDD-HHMMSS.tar'
-sudo bash ./waptserver-restore.sh --check "$backup_archive"
+cd "$HOME/padit-migration"
+sudo bash ./waptserver-restore.sh --fetch
 ```
 
-The corresponding `.tar.sha256` file must be present beside the archive.
-
-A successful check ends with:
-
-```text
-CHECK PASSED
-No target WAPT data was modified.
-The `--restore` mode repeats these archive validations before any target or
-destructive phase. Running `--check` separately is therefore a recommended
-non-destructive preflight, not a technical prerequisite for `--restore`.
-```
-
-Do not proceed to `--restore` if `--check` fails.
-
-### 4.2 Automatic target safety backup
-
-When `--restore` is started and the restore-target precheck succeeds, the tool
-creates a lightweight safety backup of the current target before replacing
-the WAPT database.
-
-The safety backup is stored as:
-
-```text
-/var/www/wapt-backups/wapt-target-safety-<hostname>-<timestamp>.tar
-```
-
-It preserves the target WAPT database, WAPT configuration, server TLS
-directory, nginx WAPT configuration when present, target package-owned
-`waptsetup-tis.exe` and `waptdeploy.exe` when present, and target metadata.
-
-The repository package payload is intentionally not copied into this safety
-backup.
-
-The safety archive is structurally validated and retained if the subsequent
-restore proceeds.
-
-## 5. Restore procedure
-
-The restore operation is destructive. An explicit `--check` is recommended
-first as a non-destructive preflight. The `--restore` mode repeats the archive
-validations itself before validating or modifying the target.
-
-Using the same backup_archive variable (set it again if you opened another
-shell), start the restore with:
+Enter the legacy server, SSH account and absolute archive path when the script prompts for them. These arguments can also be supplied directly (replace the examples with actual values):
 
 ```bash
-cd /var/www/wapt-release-7494
-sudo bash ./waptserver-restore.sh --restore "$backup_archive"
+sudo bash ./waptserver-restore.sh --fetch \
+  wapt-old.example.org root \
+  /var/www/padit-backups/wapt-dr-source-YYYYMMDD-HHMMSS.tar
 ```
 
-The restore tool first validates the target and creates the lightweight target
-safety backup described in section 4.
+SSH authentication may be requested more than once for the two files. Record the local path displayed after transfer. The working directory can be chosen according to available space; do not place the archive in a directory publicly served by Nginx.
 
-A successful safety-backup phase reports:
+### 4.2 Manual transfer
 
-```text
-[ OK ] Target safety backup created and structurally validated
-SAFETY BACKUP PASSED
-```
+The two files can also be transferred via another secure channel and placed in a protected directory on the target. For example, `/var/www/padit-transfer` with root-only permissions. Do not rename the archive without updating its checksum file.
 
-Do not manually stop PostgreSQL before running the restore. The tool controls
-the WAPT application services while PostgreSQL remains active.
+## 5. Check the archive without modifying the target
 
-### 5.1 Database restore
-
-During the destructive database phase, the tool stops `waptserver` and
-`wapttasks` when present, while keeping PostgreSQL active.
-
-The target `wapt` database is recreated with owner `wapt`, the default
-`public` schema is removed, and the historical custom-format PostgreSQL dump
-is restored with `pg_restore --no-owner`.
-
-The tool then applies targeted ownership and schema corrections:
-
-- database `wapt` owned by `wapt`;
-- schema `public` owned by `wapt`;
-- `USAGE` and `CREATE` on schema `public` granted to `wapt`;
-- restored public tables owned by `wapt`;
-- restored public sequences owned by `wapt`.
-
-It validates the restored database marker and the essential table counts for:
-
-```text
-hostgroups
-hostpackagesstatus
-hosts
-hostsoftwares
-packages
-waptusers
-```
-
-A successful phase reports:
-
-```text
-DATABASE RESTORE PASSED
-The target WAPT database has been replaced and validated.
-```
-
-The restore tool can also recognize validated interrupted states. An empty or
-partial interrupted database is recreated from scratch. If a validated
-post-database state already matches the source marker, ownership, ACL and
-essential table counts, the destructive database restore is skipped.
-
-### 5.2 Configuration and WAPT identity restore
-
-The historical WAPT identity and policy are merged into the target
-`/opt/wapt/conf/waptserver.ini`.
-
-The following historical values are restored:
-
-```text
-allow_unauthenticated_connect
-allow_unauthenticated_registration
-clients_signing_certificate
-clients_signing_key
-secret_key
-server_uuid
-wapt_password
-```
-
-The target installation remains authoritative for runtime and technical
-settings, including:
-
-```text
-chdir
-gid
-http-socket
-processes
-uid
-wapt_folder
-wapt_huey_db
-wapt_user
-waptwua_folder
-wsgi
-master
-enable-threads
-max-requests
-```
-
-The historical client CA certificate and key are restored to the paths
-declared by the merged target configuration.
-
-The historical HTTPS/TLS certificate and key are restored to the TLS paths
-declared by the target nginx configuration. The target nginx WAPT
-configuration itself is preserved.
-
-A successful phase reports:
-
-```text
-CONFIGURATION / IDENTITY RESTORE PASSED
-Historical WAPT identity and policy have been restored onto the target runtime.
-```
-
-### 5.3 Repository restore
-
-A normal automated restore requires a DR backup containing the repository
-payload.
-
-The historical repository is restored into:
-
-```text
-/var/www/wapt
-```
-
-Three target package-owned distribution artifacts are deliberately preserved
-instead of being replaced by their historical copies:
-
-```text
-/var/www/wapt/waptsetup-tis.exe
-/var/www/wapt/waptdeploy.exe
-/var/www/wapt/Thouet-Software-Signing-Root-CA.cer
-```
-
-Their SHA256 values are recorded before repository replacement and verified
-again afterwards. Preserving the public Authenticode Root CA ensures that a
-historical repository restore cannot replace or remove the trust anchor
-belonging to the installed target WAPT distribution.
-
-All other repository content is validated against the per-file SHA256
-manifest stored in the DR backup.
-
-Final repository permissions are normalized to:
-
-```text
-directories: 0750 wapt:www-data
-files:       0640 wapt:www-data
-```
-
-The `Packages` index must be present after restore.
-
-If the repository already matches the historical source, except for the three
-intentionally preserved target distribution artifacts, the tool accepts that
-resume state and skips copying the repository payload again.
-
-A successful phase reports:
-
-```text
-REPOSITORY RESTORE PASSED
-Historical repository payload and Packages index have been restored.
-Target waptsetup-tis.exe, waptdeploy.exe and signing Root CA were preserved in place and SHA256-validated.
-```
-
-At this point `waptserver` and `wapttasks` intentionally remain stopped. The
-tool then proceeds automatically to the final service, FQDN and TLS validation
-phase described in section 6.
-
-## 6. Post-restore validation
-
-The restore tool performs the final validation automatically after the
-database, configuration/identity and repository phases.
-
-### 6.1 TLS identity
-
-The restored server TLS certificate and private key must match.
-
-The tool also verifies that the restored certificate is currently valid and
-derives the historical WAPT service FQDN from its certificate CN.
-
-The source operating-system FQDN, historical WAPT service FQDN and target
-operating-system FQDN are reported separately. They are not required to be
-identical.
-
-DNS resolution of the historical WAPT service FQDN is informational during
-the isolated DR validation. The restore tool does not modify DNS.
-
-### 6.2 nginx and WAPT services
-
-The target nginx configuration is validated with:
+On Debian 12, enter the path actually returned by the transfer:
 
 ```bash
-sudo nginx -t
+cd "$HOME/padit-migration"
+archive='/actual/path/wapt-dr-source-YYYYMMDD-HHMMSS.tar'
+sudo bash ./waptserver-restore.sh --check "$archive"
 ```
 
-PostgreSQL and nginx must be active before the WAPT application services are
-started.
+If necessary, select a working directory with sufficient space:
 
-The tool starts or validates `waptserver`, allowing up to 10 seconds for the
-service to become active.
-
-If `wapttasks.service` is installed, it is also started or validated, with up
-to 5 seconds allowed for it to become active.
-
-### 6.3 Local HTTPS validation
-
-The restored WAPT service is tested locally through the historical WAPT
-service FQDN without depending on production DNS.
-
-The tool maps that FQDN to `127.0.0.1` for the local HTTPS request and waits
-up to 30 seconds for the endpoint to become ready.
-
-HTTP 2xx, 3xx, 401 and 403 responses are accepted as proof that the local
-HTTPS endpoint is responding.
-
-A successful final validation reports:
-
-```text
-SERVICE / FQDN / TLS VALIDATION PASSED
-The restored WAPT service is running locally with the historical TLS identity.
-
-RESTORE VALIDATION PASSED
-Database, configuration/identity, repository, TLS identity and local WAPT service startup are validated.
+```bash
+sudo bash ./waptserver-restore.sh --check --work-dir /var/www "$archive"
 ```
 
-`RESTORE VALIDATION PASSED` confirms the isolated technical restore. It does
-not authorize production DNS changes or production-client reconnection.
+The check validates, among other things, the external checksum, internal manifests, repositories and readability of the PostgreSQL dump. It does not modify WAPT data on the target. Wait for `CHECK PASSED`. If validation is refused, do not start restoration.
 
-The restore script intentionally exits with status `3` after this successful
-restore-validation result. For this tool, exit status `3` following
-`RESTORE VALIDATION PASSED` represents the completed restore with the
-pre-production cutover barrier still in effect; it must not be interpreted as
-a restore failure.
+## 6. Restore data onto PADIT
 
-## 7. Pre-production cutover barrier
+> **Destructive operation for the target.** Confirm that you are on Debian 12, not the legacy server. Retain an independent backup and do not open access to the production fleet.
 
-A successful restore validation does not authorize production-client
-reconnection.
+```bash
+sudo bash ./waptserver-restore.sh --restore "$archive"
+```
 
-Before production cutover, explicitly validate all of the following:
+If a specific working directory was used for the check, retain that choice:
 
-1. The historical WAPT service FQDN resolves to the intended restored
-   production server.
-2. Network, firewall and ACL rules permit the intended WAPT client traffic.
-3. The TLS identity presented for the historical WAPT service FQDN is the
-   intended restored or renewed certificate.
-4. The authorized WAPT package certificates have been reviewed and are the
-   intended certificates for the restored environment.
-5. The external administrator package-signing private key and certificate are
-   available. This private key is not part of the server DR backup.
-6. Regenerate `waptagent.exe` from the current target WAPT console with the
-   intended authorized certificate(s).
-7. Generate and publish the current `<prefix>-waptupgrade` package for the
-   target WAPT version.
-8. Validate at least one authentic historical client against the restored
-   server before broad production reconnection.
+```bash
+sudo bash ./waptserver-restore.sh --restore --work-dir /var/www "$archive"
+```
 
-The restore tool does not change production DNS and must not be used as an
-implicit authorization to reconnect clients.
+These two commands are alternatives: run only the one appropriate to your configuration.
 
-Check the restored site's actual TLS certificate expiry date and plan its
-renewal or replacement before expiry while preserving the WAPT service FQDN
-semantics.
+The script repeats archive validation before the destructive phase. It checks the target, creates a safety backup of its existing data, stops the WAPT application services during operations and leaves PostgreSQL active. It restores the historical database, applies the necessary adaptations for the target and replaces the repositories while retaining the old directories in a protected recovery area.
 
-## 8. Client reconnection and upgrade
+Do not interrupt the script or stop PostgreSQL manually. Duration depends in particular on repository size and SHA256 operations.
 
-Production clients must remain disconnected until every item in the
-pre-production cutover barrier has been validated.
+### 6.1 What is retained or replaced
 
-Before broad reconnection:
+| Item | Expected result |
+|---|---|
+| Historical WAPT database and data | Restored and adapted to the target schema |
+| `server_uuid` and logical identity | Historical identity preserved |
+| Client CA and associated key | Restored according to the historical configuration |
+| Software and host packages | Restored, with signatures and contents preserved |
+| Repository owners | Adapted to the target's `wapt:www-data` accounts |
+| Nginx configuration and Debian runtime | Target configuration retained |
+| Target server HTTPS certificate | Retained; do not automatically replace it with the old certificate |
+| PADIT installer and distribution components | Retain target distribution components; regenerate the customized agent |
 
-1. Regenerate `waptagent.exe` from the current target WAPT console using the
-   intended authorized certificate(s).
-2. Generate and publish the current `<prefix>-waptupgrade` package.
-3. Select at least one authentic historical client for controlled validation.
-4. Confirm that the client trusts and reaches the restored WAPT service through
-   the historical service FQDN.
-5. Validate the complete client upgrade before reconnecting the wider client
-   population.
+The target safety backup is retained in `/var/www/padit-backups`. The old repositories are retained in the `.wapt-dr-repository` area under `/var/www` in the reference scenario. Record the paths displayed in the log; do not remove these items until the migration is accepted.
 
-The historical Debian 10 DR validation successfully tested an authentic WAPT
-1.8.2.7393 client against the restored server and upgraded it to WAPT
-1.8.2.7402. The resulting client service was running and the client was
-reachable from the console.
+### 6.2 Expected result
 
-Do not use `wapt-get -d` or `wapt-get --dry-run install` as a preflight for a
-real WAPT agent self-upgrade. During validation, this mode could incorrectly
-record the upgrade package as installed in the client's local database without
-performing the actual upgrade.
+Wait for the restore success message and read the verification summary. Technical success does not authorize reconnection of all agents. If the script reports an error, retain logs and backups; do not force a restart or blindly rerun a destructive restore.
 
-If such a diagnostic dry-run has already altered the local package state,
-`wapt-get -f` / `--force` may be required for the subsequent real installation.
+## 7. Validate the restored server
 
-Successful validation of one historical client is a mandatory gate before
-broad production-client reconnection.
+On Debian 12:
 
-## 9. Certificates, trust and external assets
+```bash
+systemctl is-active postgresql nginx waptserver wapttasks
+```
 
-Several distinct trust mechanisms are involved in a restored WAPT
-environment. They must not be confused.
+The services present must be active after successful restoration. Check the web portal on the target FQDN and the following two resources:
 
-### 9.1 WAPT server HTTPS/TLS identity
+- `https://padit.example.org/ping`: JSON response with `success: true` and the expected version;
+- `https://padit.example.org/wapt/Packages`: download of the package index.
 
-The DR backup contains the WAPT server HTTPS/TLS certificate and private key.
+An HTTP 403 response on `/wapt/` alone may be normal if directory listing is prohibited. These checks do not by themselves prove that TLS trust is properly established.
 
-Restore V1.0 restores this historical TLS identity while preserving the target
-nginx configuration. The certificate and private key are validated as a
-matching pair before the restored service is accepted.
+Configure the console using the [installation guide](INSTALL.md). Enable HTTPS verification and check the path to the trusted certificate or bundle for the target server.
 
-The TLS certificate identifies the historical WAPT service FQDN used by
-clients. Its lifecycle is independent from WAPT package signing.
+Compare with the legacy server:
 
-Check the actual restored TLS certificate expiry date and renew or replace
-it before expiry.
+- Number of hosts, groups and associations;
+- Hardware and software inventories;
+- Private repository, package versions and signatures;
+- Host dependencies and direct assignments;
+- Assignments inherited from groups;
+- Server identity and package prefix;
+- Availability of the package signing certificate and its private key on the administrator side.
 
-### 9.2 WAPT client CA identity
+Imported hosts may be visible without being connected: this does not mean that their agents have migrated.
 
-The DR backup contains the client CA certificate and private key referenced by
-the historical WAPT server configuration when present.
+## 8. Prepare the agent transition
 
-Restore V1.0 restores these files together with the corresponding
-`clients_signing_certificate` and `clients_signing_key` configuration values.
+Do not distribute the old agent recovered from the historical data as the PADIT agent. From the target console, select the authorized signing certificates, generate the customized agent for the target FQDN and publish the pair produced by the generator. Check the published version and its availability before any deployment.
 
-These assets participate in WAPT server/client identity and must not be
-confused with the administrator package-signing certificate.
+RC1 provides a dedicated transition mechanism from the legacy server. From the PADIT console, use **Tools → Generate a transition package…**, then import the package into the legacy repository through the WAPT Community console and assign it to a pilot host.
 
-### 9.3 WAPT package-signing identity
+The process, signing requirements, natural host restart and tracking through the Not migrated, Migrated and Native states are described in [TRANSITION.md](TRANSITION.md).
 
-The administrator package-signing private key is an external administrative
-asset and is not included in the server DR backup.
+Avoid simultaneously deploying an incompatible legacy upgrade to a host prepared for transition. Do not globally redirect the historical DNS to the target as a substitute for agent migration.
 
-Before production-client reconnection, verify that the intended package-signing
-certificate is authorized by the restored environment and that its associated
-private key is available to the administrator or WAPT console that will sign
-packages.
+## 9. Organize production rollout
 
-This signing identity is required when regenerating `waptagent.exe` and when
-building and signing the current `<prefix>-waptupgrade` package.
+After validating the target, plan a cutover window consistent with changes made since the backup. A restoration is a snapshot of the data at the time of backup; subsequent changes on the legacy server are not synchronized automatically.
 
-### 9.4 Windows Authenticode
+Before broader rollout:
 
-Windows Authenticode signing is a separate trust mechanism from WAPT package
-signing.
+- Validate restored data and retain independent backups;
+- Check network access, DNS and HTTPS trust policy;
+- Qualify a transition on a pilot host;
+- Verify its registration, inventories, assignments and execution of a remote action;
+- Confirm its Migrated classification in PADIT;
+- Progressively extend deployment to the selected host groups;
+- Retain the legacy server until the migration is accepted.
 
-The current validated Windows distribution uses the private Authenticode
-hierarchy:
+The server backup and old repositories are not an automatic rollback mechanism for migrated hosts. The RC1 transition engine does not perform automatic rollback. Prepare the recovery plan before broader rollout, including restoring the legacy server to service and managing hosts that have already switched.
 
-    Thouet Software Signing Root CA
-    -> Thouet Software Code Signing
-    -> WAPT Windows executable
+## 10. Certificates: distinguish their roles
 
-The public certificate `Thouet-Software-Signing-Root-CA.cer` is a target
-distribution artifact. Restore V1.0.2 deliberately preserves this target
-Root CA during historical repository restoration and verifies that its SHA256
-remains unchanged.
+| Certificate | Use |
+|---|---|
+| Server TLS/HTTPS | Server authentication and establishment of the HTTPS channel |
+| WAPT client CA | Agent identity within the WAPT/PADIT infrastructure |
+| Package signing | Verification of package origin and integrity; administrator private key must be backed up separately |
+| Authenticode | Windows executable signing, distinct from WAPT signing and TLS |
 
-The Root private key is never part of the WAPT server repository or DR backup.
+The target server's TLS certificate must match its own FQDN. Retaining the logical WAPT identity does not mean both servers must share their HTTPS certificate. The PADIT publisher's public certificate replaces neither the trusted HTTPS CA nor the package signing certificate.
 
-WAPTSetup performs the validated Windows Root bootstrap. Interactive
-installation requires explicit administrator consent before adding the Root to
-the Local Machine Trusted Root Certification Authorities store. Silent managed
-installation retains the non-interactive bootstrap behavior.
+## 11. Qualification and limitations
 
-This Authenticode hierarchy is separate from both WAPT package-signing trust
-and HTTPS server-certificate trust.
+On December 14, 2026, a full backup of a WAPT Community 1.8.2.7393 server on Debian 10 was checked and then restored onto a PADIT 1.8.3.7808 server on Debian 12. The scenario included PostgreSQL 9.6 to 15, 676 hosts, 3,056 host/group associations, 869 files in the main repository and 677 files in the host repository. The full archive was approximately 14.1 GB.
 
-## 10. Known limitations and operational notes
+Integrity checks, restoration, service restart and verification of direct and group dependencies in the console succeeded. The corrected restoration was performed on a test target already populated by a first attempt. It does not constitute a second qualification on a clean target or a DNS cutover of the production fleet.
 
-This procedure documents the validated Debian 10 disaster-recovery path for
-the WAPT 1.8.2 lineage. It is not yet the final consolidated WAPT 1.8.3
-procedure.
+Agent 7812 migration tests used server 7808. The subsequent Debian 12 Bookworm amd64 server upgrade from 7808 to 7812 passed (PASS), as did the post-upgrade API and service checks (PASS). Not all historical scenarios were repeated on 7812.
 
-The following operational constraints apply:
+Abrupt interruptions, other filesystems, other WAPT editions and other Debian versions are not covered by this qualification. Broader rollout to the fleet remains the administrator's responsibility.
 
-- Restore V1.0 performs a service-identity and data transplant onto an already
-  installed target WAPT server. It does not clone or recreate the source
-  operating system.
-- The target operating-system hostname and IP address may differ from the
-  historical server. Production DNS, routing, firewall and ACL changes remain
-  explicit administrator responsibilities.
-- Automated repository restoration requires a backup containing the repository
-  payload. A `backup-no-repository` archive requires separate handling and
-  validation of the repository payload.
-- The target nginx WAPT configuration remains authoritative. The historical
-  nginx configuration stored in the backup is retained as a reference only.
-- Target `waptsetup-tis.exe`, `waptdeploy.exe` and
-  `Thouet-Software-Signing-Root-CA.cer` are deliberately preserved during
-  historical repository restoration. Restore V1.0.2 verifies that all three
-  target artifacts remain unchanged by SHA256.
-- Historical `waptagent.exe` must not be treated as the final agent for the
-  restored target. Regenerate it from the current target console with the
-  intended authorized certificate(s).
-- The administrator WAPT package-signing private key is not contained in the
-  server DR backup and must be protected and managed separately.
-- Restore V1.0 derives the historical WAPT service FQDN from the restored TLS
-  certificate CN. A future backup/restore format should record the service
-  FQDN explicitly instead of relying on this derivation.
-- Review the actual restored TLS certificate expiry date and renewal plan.
-- The successful restore exit status `3` is intentional and represents a
-  completed technical restore that remains behind the pre-production cutover
-  barrier.
-- Production reconnection requires a controlled historical-client validation
-  before broad client access is restored.
+## 12. References
 
-The validated Backup V1.0 and Restore V1.0 tools are frozen Debian 10 DR
-milestones. Functional changes to either tool require a new version and a new
-validation cycle.
+- [Installation guide](INSTALL.md)
+- [Agent transition guide](TRANSITION.md)
+- [Release notes](RELEASE_NOTES.md)
+- [Security report](SECURITY_FIXES.md)
+- [Historical migration script fix, fd1c3b2b](https://github.com/maxcarpone/PADIT/tree/fd1c3b2b/tools)
+
+This guide continues the work and historical WAPT Community documentation of Tranquil IT. Historical technical paths and names are retained for compatibility.
