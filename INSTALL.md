@@ -53,7 +53,7 @@ Once the [PADIT release](https://github.com/maxcarpone/PADIT/releases) is availa
 | File | SHA256 |
 |---|---|
 | `padit-waptserver-1.8.3.7812-407c3682-debian-12-amd64.deb` | `866fc94e8dd2bf14f92b2a78018047efd5929e1bc003523b42d2990eae80b8cf` |
-| `tis-waptsetup-windows-1.8.3.7812-407c3682.deb` | `2023f9cb75bd99ab478252bc1f0035120067a3b7daf33dd29add21031c7177bd` |
+| `padit-waptsetup-1.8.3.7812-407c3682-windows.deb` | `2023f9cb75bd99ab478252bc1f0035120067a3b7daf33dd29add21031c7177bd` |
 | `waptsetup-tis.exe` | `1973e02324e2fefea13e2b7eeaf5624898bc8799e288d776978626c0d06cbacf` |
 | `waptdeploy.exe` | `1a2e35ee454a1cefc9181def763cfd5e3475e891bc5c76a9974b0ed24bf41e46` |
 
@@ -72,7 +72,7 @@ Do not proceed if there is a mismatch. Do not add the old WAPT Community APT rep
 From the directory containing both files:
 
 ```bash
-sudo apt install ./padit-waptserver-1.8.3.7812-407c3682-debian-12-amd64.deb ./tis-waptsetup-windows-1.8.3.7812-407c3682.deb
+sudo apt install ./padit-waptserver-1.8.3.7812-407c3682-debian-12-amd64.deb ./padit-waptsetup-1.8.3.7812-407c3682-windows.deb
 ```
 
 Then perform the initial server configuration. The historical post-configuration script is:
